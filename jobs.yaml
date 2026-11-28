@@ -1,0 +1,17 @@
+# Scheduled work of quantdesk-research. quantdesk-infra renders each entry into a qd-<name>.timer systemd unit
+# (OnCalendar in the zone named in the spec; OnFailure pages) and runs the service's image with the command.
+# The scheduler skips non-session days with the broker-checked calendar; a missing input otherwise exits 3.
+version: 1
+jobs:
+  - name: tca
+    calendar: "Mon..Fri *-*-* 17:30:00 America/New_York"
+    service: research
+    command: ["--data", "/data", "--out", "/out", "tca"]
+    timeout: 20m
+    memory: 1g
+  - name: drift
+    calendar: "Mon..Fri *-*-* 17:30:00 America/New_York"
+    service: research
+    command: ["--data", "/data", "--out", "/out", "drift"]
+    timeout: 20m
+    memory: 1g

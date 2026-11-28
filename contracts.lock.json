@@ -1,0 +1,7 @@
+{
+  "core_sha": null,
+  "own": {
+    "src/quantdesk_research/schemas/report.schema.json": "cf4a1a9a47dd94181cb75faa3d6609b08fb157547c5c7b31ecb58224fc2aa6da"
+  },
+  "vendored": {}
+}
