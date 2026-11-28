@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
-from quantdesk_research.registry import execution_differences, load_records
+from quantdesk_research.registry import decision_changes, execution_differences, load_records
 from quantdesk_research.replay import EngineError, ReplayInputError, TraceError, replay_engine
 from quantdesk_research.reports import (
     ReportError,
@@ -173,14 +173,14 @@ def _factory(spec: str) -> Callable[[], Any]:
     return fn  # type: ignore[no-any-return]
 
 
-def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, str]) -> int:
+def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, str], changes: dict[str, str]) -> int:
     try:
         decider = _factory(args.decider)()
     except (ImportError, AttributeError, ValueError, TypeError):
         log("decider_unusable", engine=args.engine)
         return EXIT_USAGE
     try:
-        result = replay_engine(args.data, args.engine, decider, registered, args.required_sessions)
+        result = replay_engine(args.data, args.engine, decider, registered, args.required_sessions, changes)
         write_report(
             args.out / "replay_parity" / args.engine / f"{now.date().isoformat()}.json",
             parity_report(result, now),
@@ -220,6 +220,6 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         log("registry_unreadable", issues=len(record_issues), registered=len(registered))
         return EXIT_UNREADABLE
     if args.cmd == "replay":
-        return _replay(args, stamp, registered)
+        return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()
     return _job(args.cmd, args.data, args.out, day, stamp, registered)

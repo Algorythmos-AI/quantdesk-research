@@ -138,12 +138,14 @@ def parity_report(report: ParityReport, now: dt.datetime) -> dict[str, Any]:
                     "missing": c.missing,
                     "extra": c.extra,
                     "changed": c.changed,
+                    "excused": c.excused,
                 }
                 for name, c in s.categories.items()
             },
             "level_changes": dict(s.level_changes),
             "execution_counts": dict(s.execution_counts),
             "unregistered_counts": dict(s.unregistered_counts),
+            "decision_change_counts": dict(s.decision_change_counts),
         }
         for s in report.sessions
     ]
@@ -155,6 +157,7 @@ def parity_report(report: ParityReport, now: dt.datetime) -> dict[str, Any]:
         "sessions_identical": sum(s.identical for s in report.sessions),
         "sessions_passed": sum(s.passed for s in report.sessions),
         "registered_codes": list(report.registered_codes),
+        "registered_decision_changes": list(report.registered_decision_changes),
     }
     return _checked(doc)
 

@@ -125,6 +125,7 @@ difference under a registered code, and at least `--required-sessions` sessions,
 
 - Candidates, signals, entry decisions, and the entry, stop and target levels must be identical. A difference in any of
   them fails the session, whatever code an engine attaches.
+- A decision-change code (the second list in QD-DEC-0001) on a key excuses that key's decision-field differences; they are counted as `excused` in each category and listed per code, never hidden.
 - Execution notes are counted per code from QD-DEC-0001 and are never failures. A code not registered there fails the
   session.
 - Fewer sessions than required is `insufficient`, not a pass.

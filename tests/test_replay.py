@@ -247,3 +247,39 @@ def test_a_trace_for_another_session_is_refused(tmp_path: Path) -> None:
 def test_registered_codes_come_from_the_decision_record(repo_root: Path) -> None:
     codes = execution_differences(load_records(repo_root)[0])
     assert {"oto_stop_leg", "collared_exit", "blocking_quote_check", "standalone_stop_after_partial"} <= set(codes)
+
+
+CHANGES = {"quote_max_age": "Quote age blocks an entry"}
+
+
+def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None:
+    t = trace()
+    flipped = TraceData(
+        t.engine,
+        t.session,
+        t.candidates,
+        t.signals,
+        (EntryDecision("k1", T0, False, "stale_quote"), t.entries[1]),
+        (ExecutionNote("k1", "quote_max_age"),),
+    )
+    p = compare(t, flipped, REGISTERED, CHANGES)
+    assert p.passed
+    assert p.categories["entry_decisions"].excused == 1 and p.categories["entry_decisions"].changed == 0
+    assert p.decision_change_counts == {"quote_max_age": 1} and not p.unregistered_counts
+    # without the registered change the same trace fails, and the note on another key excuses nothing
+    assert not compare(t, flipped, REGISTERED).passed
+    other = TraceData(
+        t.engine, t.session, t.candidates, t.signals, flipped.entries, (ExecutionNote("k2", "quote_max_age"),)
+    )
+    assert not compare(t, other, REGISTERED, CHANGES).passed
+
+
+def test_an_excused_level_difference_is_counted_as_excused() -> None:
+    t = trace()
+    e = t.entries[0]
+    moved = EntryDecision(e.key, e.at, e.enter, e.reason, e.side, e.entry_level, Decimal("9.00"), e.target_level)
+    c = TraceData(
+        t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), (ExecutionNote("k1", "quote_max_age"),)
+    )
+    p = compare(t, c, REGISTERED, CHANGES)
+    assert p.passed and p.categories["levels"].excused == 1 and p.level_changes["stop"] == 0

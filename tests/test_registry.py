@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from quantdesk_research.registry import RecordKind, load_records, next_id, validate_repo
+from quantdesk_research.registry import RecordKind, execution_differences, load_records, next_id, validate_repo
 from quantdesk_research.registry.cli import main as registry_main
 from quantdesk_research.registry.forbidden import shingle_hashes
 
@@ -202,3 +202,23 @@ def test_dec_0001_registers_the_four_plan_items_and_dec_0002_the_gate_fields(rep
         "Standalone stop after a partial fill",
     } <= heads
     assert {"metric", "sample_size", "threshold"} <= set(by["QD-DEC-0002"].meta["gate_fields"])
+
+
+def test_dec_0001_registers_the_decision_changes_with_definition_and_reference(repo_root: Path) -> None:
+    from quantdesk_research.registry import decision_changes
+
+    recs, _ = load_records(repo_root)
+    codes = decision_changes(recs)
+    assert {
+        "shock_pause",
+        "halt_pause",
+        "expiry_cutoff",
+        "quote_max_age",
+        "usable_flag",
+        "skew_enforced",
+        "macro_row_fail_closed",
+        "journal_fail_closed",
+    } <= set(codes)
+    dec = next(r for r in recs if r.id == "QD-DEC-0001")
+    assert all(i["definition"] and "96b66c09" in i["reference"] for i in dec.meta["decision_changes"])
+    assert not set(codes) & set(execution_differences(recs))

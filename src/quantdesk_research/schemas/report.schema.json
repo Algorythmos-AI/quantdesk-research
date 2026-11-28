@@ -533,7 +533,8 @@
         "categories",
         "level_changes",
         "execution_counts",
-        "unregistered_counts"
+        "unregistered_counts",
+        "decision_change_counts"
       ],
       "properties": {
         "day": {
@@ -566,7 +567,8 @@
                 "matched",
                 "missing",
                 "extra",
-                "changed"
+                "changed",
+                "excused"
               ],
               "properties": {
                 "reference": {
@@ -590,6 +592,10 @@
                   "minimum": 0
                 },
                 "changed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "excused": {
                   "type": "integer",
                   "minimum": 0
                 }
@@ -604,7 +610,8 @@
                 "matched",
                 "missing",
                 "extra",
-                "changed"
+                "changed",
+                "excused"
               ],
               "properties": {
                 "reference": {
@@ -628,6 +635,10 @@
                   "minimum": 0
                 },
                 "changed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "excused": {
                   "type": "integer",
                   "minimum": 0
                 }
@@ -642,7 +653,8 @@
                 "matched",
                 "missing",
                 "extra",
-                "changed"
+                "changed",
+                "excused"
               ],
               "properties": {
                 "reference": {
@@ -666,6 +678,10 @@
                   "minimum": 0
                 },
                 "changed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "excused": {
                   "type": "integer",
                   "minimum": 0
                 }
@@ -680,7 +696,8 @@
                 "matched",
                 "missing",
                 "extra",
-                "changed"
+                "changed",
+                "excused"
               ],
               "properties": {
                 "reference": {
@@ -704,6 +721,10 @@
                   "minimum": 0
                 },
                 "changed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "excused": {
                   "type": "integer",
                   "minimum": 0
                 }
@@ -753,6 +774,16 @@
               "minimum": 0
             }
           }
+        },
+        "decision_change_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{1,80}$": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },
@@ -765,7 +796,8 @@
         "sessions_total",
         "sessions_identical",
         "sessions_passed",
-        "registered_codes"
+        "registered_codes",
+        "registered_decision_changes"
       ],
       "properties": {
         "verdict": {
@@ -792,6 +824,14 @@
           "minimum": 0
         },
         "registered_codes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,80}$"
+          },
+          "uniqueItems": true
+        },
+        "registered_decision_changes": {
           "type": "array",
           "items": {
             "type": "string",

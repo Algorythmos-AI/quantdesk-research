@@ -20,6 +20,51 @@ execution_differences:
     heading: Flat before the close
   - code: unknown_position_refusal
     heading: Unknown positions are never adopted
+decision_changes:
+- code: shock_pause
+  heading: Shock pause
+  definition: No entry in a name for the configured minutes after a bar whose range exceeds the shock multiple of ATR (`shock_pause_min` now enforced).
+  reference: 'config/options_clone.yaml gates.shock_pause_min (line 80): configured and never read; src/wt/live/runner_o.py reads only gates.shock_bar_atr (lines 735, 1259) at 96b66c09.'
+- code: halt_pause
+  heading: Halt pause
+  definition: No entry in a halted name, a name whose halt state cannot be read, or one that resumed less than the configured minutes ago (`halt_pause_min` now enforced).
+  reference: 'config/options_clone.yaml gates.halt_pause_min (line 81): configured and never read at 96b66c09.'
+- code: expiry_cutoff
+  heading: Expiry-day entry cutoff
+  definition: On a contract's last trading day no opening from close minus 60 minutes and flat from close minus 50 minutes.
+  reference: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
+- code: quote_max_age
+  heading: Quote age blocks an entry
+  definition: An option quote older than 5 seconds is not an entry candidate; this replaces the 60-second stale-flat limit.
+  reference: 'config/options_clone.yaml feeds.quote_stale_flat_s: 60 (line 45), used at src/wt/live/runner_o.py lines 814 and 1369 and src/wt/options/chain.py line 166 at 96b66c09.'
+- code: future_dated_quote
+  heading: Future-dated quote is never fresh
+  definition: A quote stamped more than 2 seconds ahead of the clock is never fresh.
+  reference: src/wt/live/runner_o.py line 814 at 96b66c09 compares `age <= limit`, so a negative age counts as fresh.
+- code: usable_flag
+  heading: Usable flag required to enter
+  definition: 'An entry needs market-data''s `usable: true` on the option quote; absent or false refuses it.'
+  reference: No such flag is read at 96b66c09; the entry gate in src/wt/live/runner_o.py (line 814) reads only the quote's age.
+- code: skew_enforced
+  heading: Clock skew turns entries off
+  definition: Over the configured skew, or with it unreadable, entries are off until the clock is back inside (transient, never a latch).
+  reference: 'config/options_clone.yaml feeds.max_skew_s: 2 (line 50): configured and never read at 96b66c09.'
+- code: macro_row_fail_closed
+  heading: Malformed event row fails closed
+  definition: A malformed macro or earnings row refuses the whole file and keeps entries off for the day or the name.
+  reference: src/wt/options/session.py (event_block, called from src/wt/live/runner_o.py around line 988) at 96b66c09 does not refuse a file for one bad row; this is the fail-closed rule of the plan's rule list (PR 725).
+- code: journal_fail_closed
+  heading: Journal write failure stops entries
+  definition: A failed journal write stops entries; exits go on.
+  reference: 'src/wt/live/runner_o.py lines 84 to 98 at 96b66c09: the journal ''never raises'' and the runner goes on (plan audit item H4).'
+- code: entry_stop_level
+  heading: Entry stop level from the limit
+  definition: The intent's stop level is 25% under the entry limit, because the fill is not known when the intent is sent.
+  reference: 'config/options_clone.yaml premium_stop_pct: 25 (line 106) and broker_stop: try (line 111) at 96b66c09: the paper stop is 25% under the fill.'
+- code: calendar_mismatch_off
+  heading: Calendar disagreement turns entries off
+  definition: A disagreement between the engine's session table and the broker's calendar turns entries off.
+  reference: The paper desk trusts its own session table (src/wt/live/runner_o.py at 96b66c09); no broker check.
 ---
 
 ## Context
@@ -32,19 +77,21 @@ be explained away as "execution". This record fixes the list before the first re
 
 ## Decision
 
-Eight execution differences are registered below, each under its own heading and its own code. They are the only
+Eight execution differences and eleven decision changes are registered below, each under its own heading and its own code. They are the only
 differences a golden replay may report as execution differences.
 
 The rule that applies them:
 
 1. A replay compares four things between a reference trace and a candidate trace: the candidates, the signals, the
    entry decisions, and the stop and target levels. They must be identical. They are decision fields.
-2. A difference in a decision field is a failure, whatever code an engine attaches to it. A code never excuses a
-   decision field.
+2. A difference in a decision field is a failure, whatever code an engine attaches to it. A code from the execution
+   list never excuses a decision field. The one exception is a code from the decision-change list below, and it
+   excuses only the differences on the key it is attached to; the replay counts them as `excused`, session by
+   session, so the owner sees how many decisions were changed on purpose.
 3. Everything else is an execution field: order structure, order timing, order quantity, and what the gateway
    refuses to send. A difference there is counted under the code of the heading below that explains it, and is not a
    failure.
-4. A difference with a code that is not in this record is a failure. Adding a code needs a new decision record,
+4. A difference with a code that is in neither list of this record is a failure. Adding a code needs a new decision record,
    accepted before the replay that uses it.
 5. Quantity is an execution field; the decision to enter, the side, the entry level, the stop level and the target
    level are decision fields.
@@ -98,6 +145,54 @@ expiry-day handling). Code: `flat_deadline`.
 
 A position or fill the engine did not open is never adopted, sold, or managed; entries go off and the owner is
 paged. The stock paper desk sells any long it did not open (audit item C5). Code: `unknown_position_refusal`.
+
+## Decision changes
+
+These codes name deliberate differences in a decision field: the live engine decides differently from the paper desk on purpose. Each heading below gives a one-line definition, its code, and the paper-desk reference at `96b66c09`.
+
+## Shock pause
+
+No entry in a name for the configured minutes after a bar whose range exceeds the shock multiple of ATR (`shock_pause_min` now enforced). Code: `shock_pause`. Paper desk: config/options_clone.yaml gates.shock_pause_min (line 80): configured and never read; src/wt/live/runner_o.py reads only gates.shock_bar_atr (lines 735, 1259) at 96b66c09.
+
+## Halt pause
+
+No entry in a halted name, a name whose halt state cannot be read, or one that resumed less than the configured minutes ago (`halt_pause_min` now enforced). Code: `halt_pause`. Paper desk: config/options_clone.yaml gates.halt_pause_min (line 81): configured and never read at 96b66c09.
+
+## Expiry-day entry cutoff
+
+On a contract's last trading day no opening from close minus 60 minutes and flat from close minus 50 minutes. Code: `expiry_cutoff`. Paper desk: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
+
+## Quote age blocks an entry
+
+An option quote older than 5 seconds is not an entry candidate; this replaces the 60-second stale-flat limit. Code: `quote_max_age`. Paper desk: config/options_clone.yaml feeds.quote_stale_flat_s: 60 (line 45), used at src/wt/live/runner_o.py lines 814 and 1369 and src/wt/options/chain.py line 166 at 96b66c09.
+
+## Future-dated quote is never fresh
+
+A quote stamped more than 2 seconds ahead of the clock is never fresh. Code: `future_dated_quote`. Paper desk: src/wt/live/runner_o.py line 814 at 96b66c09 compares `age <= limit`, so a negative age counts as fresh.
+
+## Usable flag required to enter
+
+An entry needs market-data's `usable: true` on the option quote; absent or false refuses it. Code: `usable_flag`. Paper desk: No such flag is read at 96b66c09; the entry gate in src/wt/live/runner_o.py (line 814) reads only the quote's age.
+
+## Clock skew turns entries off
+
+Over the configured skew, or with it unreadable, entries are off until the clock is back inside (transient, never a latch). Code: `skew_enforced`. Paper desk: config/options_clone.yaml feeds.max_skew_s: 2 (line 50): configured and never read at 96b66c09.
+
+## Malformed event row fails closed
+
+A malformed macro or earnings row refuses the whole file and keeps entries off for the day or the name. Code: `macro_row_fail_closed`. Paper desk: src/wt/options/session.py (event_block, called from src/wt/live/runner_o.py around line 988) at 96b66c09 does not refuse a file for one bad row; this is the fail-closed rule of the plan's rule list (PR 725).
+
+## Journal write failure stops entries
+
+A failed journal write stops entries; exits go on. Code: `journal_fail_closed`. Paper desk: src/wt/live/runner_o.py lines 84 to 98 at 96b66c09: the journal 'never raises' and the runner goes on (plan audit item H4).
+
+## Entry stop level from the limit
+
+The intent's stop level is 25% under the entry limit, because the fill is not known when the intent is sent. Code: `entry_stop_level`. Paper desk: config/options_clone.yaml premium_stop_pct: 25 (line 106) and broker_stop: try (line 111) at 96b66c09: the paper stop is 25% under the fill.
+
+## Calendar disagreement turns entries off
+
+A disagreement between the engine's session table and the broker's calendar turns entries off. Code: `calendar_mismatch_off`. Paper desk: The paper desk trusts its own session table (src/wt/live/runner_o.py at 96b66c09); no broker check.
 
 ## Consequences
 

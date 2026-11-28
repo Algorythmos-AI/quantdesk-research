@@ -2,6 +2,7 @@
 
 from quantdesk_research.registry.model import Issue, Record, RecordKind, Status
 from quantdesk_research.registry.validate import (
+    decision_changes,
     execution_differences,
     load_records,
     next_id,
@@ -13,6 +14,7 @@ __all__ = [
     "Record",
     "RecordKind",
     "Status",
+    "decision_changes",
     "execution_differences",
     "load_records",
     "next_id",

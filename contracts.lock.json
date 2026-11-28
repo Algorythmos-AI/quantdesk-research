@@ -1,7 +1,7 @@
 {
   "core_sha": "bee9247ec35bec6dbc9809bcd70e440ed2dfeb7d",
   "own": {
-    "src/quantdesk_research/schemas/report.schema.json": "cf4a1a9a47dd94181cb75faa3d6609b08fb157547c5c7b31ecb58224fc2aa6da"
+    "src/quantdesk_research/schemas/report.schema.json": "0b933edb4e5b97a446db3d679a526d97035cf8d3ef2a8837e295f5d05236e9ac"
   },
   "vendored": {
     "src/quantdesk_research/schemas/core/control.schema.json": "9a64678e8be46124ef7724abcf8e8c39f57210280befa378d66628085b98ddfd",

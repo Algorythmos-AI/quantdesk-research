@@ -17,7 +17,11 @@ class EngineError(Exception):
 
 
 def run_session(
-    decider: SessionDecider, inputs: SessionInputs, registered: Mapping[str, str], reference_dir: Path
+    decider: SessionDecider,
+    inputs: SessionInputs,
+    registered: Mapping[str, str],
+    reference_dir: Path,
+    decision_changes: Mapping[str, str] | None = None,
 ) -> SessionParity:
     first = freeze(decider.decide(inputs))
     second = freeze(decider.decide(inputs))
@@ -25,7 +29,7 @@ def run_session(
         raise EngineError("nondeterministic")
     if (first.engine, first.session) != (inputs.engine, inputs.session):
         raise EngineError("wrong_engine_or_session")
-    return compare(load_reference(reference_dir), first, registered)
+    return compare(load_reference(reference_dir), first, registered, decision_changes)
 
 
 def replay_engine(
@@ -34,13 +38,16 @@ def replay_engine(
     decider: SessionDecider,
     registered: Mapping[str, str],
     required_sessions: int = REQUIRED_SESSIONS,
+    decision_changes: Mapping[str, str] | None = None,
 ) -> ParityReport:
     """Replay every session directory under `root/<engine>/` in date order."""
     results: list[SessionParity] = []
     for day_dir in list_sessions(root, engine):
         inputs = load_session(day_dir)
-        results.append(run_session(decider, inputs, registered, day_dir))
-    return ParityReport(engine, tuple(results), required_sessions, tuple(sorted(registered)))
+        results.append(run_session(decider, inputs, registered, day_dir, decision_changes))
+    return ParityReport(
+        engine, tuple(results), required_sessions, tuple(sorted(registered)), tuple(sorted(decision_changes or {}))
+    )
 
 
 __all__ = ["REQUIRED_SESSIONS", "EngineError", "TraceError", "replay_engine", "run_session"]

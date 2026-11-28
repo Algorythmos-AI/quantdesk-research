@@ -120,33 +120,54 @@ def _sequence(records: Iterable[Record]) -> list[Issue]:
     return issues
 
 
+LISTS = ("execution_differences", "decision_changes")
+
+
 def _differences(rec: Record) -> list[Issue]:
-    raw = rec.meta.get("execution_differences")
-    if raw is None:
-        return []
     issues: list[Issue] = []
-    if not isinstance(raw, list):
-        return [Issue("bad-execution-difference", rec.id, "not a list")]
     codes: set[str] = set()
-    for item in raw:
-        code = item.get("code") if isinstance(item, dict) else None
-        heading = item.get("heading") if isinstance(item, dict) else None
-        if not isinstance(code, str) or not CODE_RE.match(code) or not isinstance(heading, str) or code in codes:
-            issues.append(Issue("bad-execution-difference", rec.id, "entry"))
+    for field in LISTS:
+        raw = rec.meta.get(field)
+        if raw is None:
             continue
-        codes.add(code)
-        if f"\n## {heading}\n" not in "\n" + rec.body:
-            issues.append(Issue("bad-execution-difference", rec.id, f"no heading for {code}"))
+        if not isinstance(raw, list):
+            issues.append(Issue("bad-execution-difference", rec.id, "not a list"))
+            continue
+        for item in raw:
+            ok = isinstance(item, dict)
+            code = item.get("code") if ok else None
+            heading = item.get("heading") if ok else None
+            if (
+                not isinstance(code, str)
+                or not CODE_RE.match(code)
+                or not isinstance(heading, str)
+                or code in codes
+                or (field == "decision_changes" and not (item.get("definition") and item.get("reference")))
+            ):
+                issues.append(Issue("bad-execution-difference", rec.id, "entry"))
+                continue
+            codes.add(code)
+            if f"\n## {heading}\n" not in "\n" + rec.body:
+                issues.append(Issue("bad-execution-difference", rec.id, f"no heading for {code}"))
     return issues
 
 
-def execution_differences(records: Iterable[Record], decision_id: str = "QD-DEC-0001") -> dict[str, str]:
-    """{code: heading} registered by a decision record (QD-DEC-0001 by default)."""
+def _listed(records: Iterable[Record], decision_id: str, field: str) -> dict[str, str]:
     for r in records:
         if r.id == decision_id:
-            raw = r.meta.get("execution_differences") or []
+            raw = r.meta.get(field) or []
             return {str(i["code"]): str(i["heading"]) for i in raw if isinstance(i, dict)}
     return {}
+
+
+def execution_differences(records: Iterable[Record], decision_id: str = "QD-DEC-0001") -> dict[str, str]:
+    """{code: heading} of the execution differences a decision record registers (QD-DEC-0001 by default)."""
+    return _listed(records, decision_id, "execution_differences")
+
+
+def decision_changes(records: Iterable[Record], decision_id: str = "QD-DEC-0001") -> dict[str, str]:
+    """{code: heading} of the pre-registered decision changes: deliberate differences in a decision field."""
+    return _listed(records, decision_id, "decision_changes")
 
 
 def validate_repo(root: Path) -> list[Issue]:
