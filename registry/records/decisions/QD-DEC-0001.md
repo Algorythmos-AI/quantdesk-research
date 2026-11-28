@@ -25,8 +25,9 @@ execution_differences:
 ## Context
 
 The live desk (the QuantDesk engines behind one order gateway) is built to make the same trading decisions as the
-paper desks it was ported from, and to execute them differently where live money needs protection the paper desks
-never had. A golden replay compares the two. Without a list fixed in advance, any difference found afterwards could
+paper desks it was ported from, and to execute them differently where live money needs protection. The behaviours
+below are those of the live gateway in the approved plan; what the paper desks lack is taken from the plan's audit of
+them (items C2 to C6, H1, H7 and H8), not from a new reading of their code. A golden replay compares the two. Without a list fixed in advance, any difference found afterwards could
 be explained away as "execution". This record fixes the list before the first replay is run.
 
 ## Decision
@@ -50,50 +51,53 @@ The rule that applies them:
 
 ## OTO entries with a stop leg
 
-Stock entries are sent as one order that triggers a protective stop leg. The paper desks place the entry, then a
-separate stop. The decision (enter, side, entry level, stop level) is the same; the order structure differs, and the
-stop leg is live only once the entry is completely filled. Code: `oto_stop_leg`.
+Stock entries are sent as one order that triggers a protective stop leg, so a full fill is protected at once (audit
+item C3: a paper entry has no stop attached at the broker). The decision (enter, side, entry level, stop level) is the
+same; the order structure differs, and the stop leg is live only once the entry is completely filled. Code:
+`oto_stop_leg`.
 
 ## Standalone stop after a partial fill
 
 When an entry fills in part, the stop leg is not yet active. The gateway cancels the remainder, waits for the cancel
 to be confirmed, then rests a standalone stop for the filled quantity within a bounded time, and closes at a
-collared limit if that time runs out. The paper desks keep the original stop for the whole order. Code:
+collared limit if that time runs out (audit item H1). The paper desks have no such step. Code:
 `standalone_stop_after_partial`.
 
 ## Collared exits
 
 Exits that are forced (a flatten, a stop that fails to rest, a timeout) are marketable limits with a collar around
-the national best quote, and are never sent into a halt. The paper desks use a market order or the resting order.
-The exit decision is the same; its price and timing differ. Code: `collared_exit`.
+the national best quote, and are never sent into a halt (audit item C4: a paper kill never flattens). The exit
+decision is the same; its price and timing differ. Code: `collared_exit`.
 
 ## Blocking quote checks
 
-Quote age, spread and a price collar block the send of an order. The paper desks record these checks and go on. An
-order the gateway refuses on these grounds is a difference in what was sent, not in what the engine decided. Code:
-`blocking_quote_check`.
+Quote age, spread and a price collar block the send of an order. In the paper desks the quote checks do not block
+(audit item H7). An order the gateway refuses on these grounds is a difference in what was sent, not in what the
+engine decided. Code: `blocking_quote_check`.
 
 ## Resting stop on an option position
 
 After an option entry fills, a single-leg stop rests at the broker and is replaced when a software target or time
-exit changes it. The paper desks hold option exits inside the process. Code: `option_resting_stop`.
+exit changes it. In the paper desks option exits exist only inside the process (audit item C2). Code:
+`option_resting_stop`.
 
 ## Size from the broker's buying power
 
 Order quantity is the smallest of the engine's budget, a fraction of equity, and the relevant buying power, read
 fresh each time, and a per-trade maximum dollar loss assumes the stop gaps through. The paper desks size from a
-virtual book. Quantity differs; the decision to enter does not. Code: `buying_power_sizing`.
+virtual book and never read buying power (audit item C6). Quantity differs; the decision to enter does not. Code:
+`buying_power_sizing`.
 
 ## Flat before the close
 
 Intraday positions are closed by ten minutes before the close, earlier on a half day; on an option expiry day no
-opening is sent after 15:00 New York time and the book is flat by 15:10. The paper desks use their own session
-rules. Code: `flat_deadline`.
+opening is sent after 15:00 New York time and the book is flat by 15:10 (audit item H8: the paper desks have no
+expiry-day handling). Code: `flat_deadline`.
 
 ## Unknown positions are never adopted
 
 A position or fill the engine did not open is never adopted, sold, or managed; entries go off and the owner is
-paged. The paper desks may sell a long they did not open. Code: `unknown_position_refusal`.
+paged. The stock paper desk sells any long it did not open (audit item C5). Code: `unknown_position_refusal`.
 
 ## Consequences
 

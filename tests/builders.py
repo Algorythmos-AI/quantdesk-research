@@ -29,8 +29,8 @@ def trace(day: dt.date = DAY, engine: str = "gap_hunter", notes: tuple[Execution
         (Candidate("k1", 1), Candidate("k2", 2)),
         (Signal("k1", "gap_up", T0),),
         (
-            EntryDecision("k1", True, "signal", "long", Decimal("10.50"), Decimal("10.20"), Decimal("11.10")),
-            EntryDecision("k2", False, "no_signal"),
+            EntryDecision("k1", T0, True, "signal", "long", Decimal("10.50"), Decimal("10.20"), Decimal("11.10")),
+            EntryDecision("k2", T0, False, "no_signal"),
         ),
         notes,
     )
@@ -47,6 +47,7 @@ def trace_doc(t: TraceData) -> dict[str, Any]:
         "entries": [
             {
                 "key": e.key,
+                "at": e.at.isoformat(),
                 "enter": e.enter,
                 "reason": e.reason,
                 "side": e.side,
@@ -116,6 +117,8 @@ class ReferenceEngine:
             return trace(inputs.session, inputs.engine, (ExecutionNote("k1", "made_up_code"),))
         if self.change == "stop":
             e = t.entries[0]
-            moved = EntryDecision(e.key, e.enter, e.reason, e.side, e.entry_level, Decimal("10.19"), e.target_level)
+            moved = EntryDecision(
+                e.key, e.at, e.enter, e.reason, e.side, e.entry_level, Decimal("10.19"), e.target_level
+            )
             return TraceData(t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), t.execution_notes)
         return t

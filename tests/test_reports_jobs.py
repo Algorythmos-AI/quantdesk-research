@@ -196,6 +196,23 @@ def test_pr724_an_unreadable_input_exits_4_and_a_bad_command_exits_2(tmp_path: P
     assert job_main([*base, "tca", "--date", "yesterday"], now=NOW) == 2
 
 
+def test_pr724_a_missing_or_broken_decision_record_stops_the_job(tmp_path: Path, repo_root: Path) -> None:
+    empty = tmp_path / "root"
+    (empty / "registry/records/decisions").mkdir(parents=True)
+    argv = [
+        "--data",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "o"),
+        "--root",
+        str(empty),
+        "drift",
+        "--date",
+        "2026-11-20",
+    ]
+    assert job_main(argv, now=NOW) == 4
+
+
 def test_drift_job_uses_the_registered_codes_of_the_decision_record(tmp_path: Path, repo_root: Path) -> None:
     data, out = tmp_path / "data", tmp_path / "out"
     for eng in ("gap_hunter", "options_clone"):

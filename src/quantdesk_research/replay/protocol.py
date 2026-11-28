@@ -12,6 +12,9 @@ A trace has four decision fields and one execution field:
   execution_notes    where the order path (the gateway) differs from the paper desk, under a code registered in the
                      QD-DEC-0001 record. Quantity is an execution field and is not in a trace.
 
+A name may produce several signals and several entry decisions in one session (a refused signal, a later attempt).
+A signal is identified by (key, code, at) and an entry decision by (key, at); each must be unique within a trace.
+
 `key` is an opaque, stable id the engine gives a candidate. It may embed a symbol, so a key is never printed in a
 report or a log line (it stays inside a trace).
 """
@@ -74,6 +77,7 @@ class Signal:
 @dataclass(frozen=True)
 class EntryDecision:
     key: str
+    at: dt.datetime  # the bar time of the signal this decision answers (the decision time when there was no signal)
     enter: bool
     reason: str  # a lowercase snake code
     side: str | None = None  # "long" or "short" when enter

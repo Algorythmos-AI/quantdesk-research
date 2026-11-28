@@ -7,6 +7,7 @@ counted under the codes of the QD-DEC-0001 record; a code that is not registered
 
 from __future__ import annotations
 
+import datetime as dt
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -79,8 +80,12 @@ def _candidates(items: Sequence[Candidate]) -> dict[str, int]:
     return out
 
 
+def _stamp(t: dt.datetime) -> str:
+    return t.astimezone(dt.UTC).isoformat()
+
+
 def _entries(items: Sequence[EntryDecision]) -> dict[str, EntryDecision]:
-    out = {e.key: e for e in items}
+    out = {f"{e.key}|{_stamp(e.at)}": e for e in items}
     if len(out) != len(items):
         raise TraceError("duplicate_key")
     return out
@@ -124,8 +129,8 @@ def compare(reference: DecisionTrace, candidate: DecisionTrace, registered: Mapp
     if (ref.engine, ref.session) != (cand.engine, cand.session):
         raise TraceError("engine_or_session_mismatch")
 
-    sigs_r = {f"{s.key}|{s.code}": s.at for s in ref.signals}
-    sigs_c = {f"{s.key}|{s.code}": s.at for s in cand.signals}
+    sigs_r = {f"{s.key}|{s.code}|{_stamp(s.at)}": s.code for s in ref.signals}
+    sigs_c = {f"{s.key}|{s.code}|{_stamp(s.at)}": s.code for s in cand.signals}
     if len(sigs_r) != len(ref.signals) or len(sigs_c) != len(cand.signals):
         raise TraceError("duplicate_key")
     ents_r, ents_c = _entries(ref.entries), _entries(cand.entries)

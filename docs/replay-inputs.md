@@ -79,12 +79,15 @@ What production decided, in the `DecisionTrace` shape (`quantdesk_research.repla
   "session": "2026-11-20",
   "candidates":  [{"key": "<opaque>", "rank": 1}],
   "signals":     [{"key": "<opaque>", "code": "<code>", "at": "2026-11-20T14:31:00+00:00"}],
-  "entries":     [{"key": "<opaque>", "enter": true, "reason": "<code>", "side": "long",
+  "entries":     [{"key": "<opaque>", "at": "2026-11-20T14:31:00+00:00", "enter": true, "reason": "<code>", "side": "long",
                    "entry_level": "10.50", "stop_level": "10.20", "target_level": "11.10"}],
   "execution_notes": []
 }
 ```
 
+A name may have several signals and several entry decisions in one session (a refused signal, a later attempt). A
+signal is identified by `(key, code, at)` and an entry decision by `(key, at)`, where `at` is the bar time of the
+signal it answers (the decision time when there was none). Each identity is unique within a trace; a repeat is refused.
 Codes are lowercase snake case. `key` is opaque and stable; it may embed a symbol, so it stays inside this file and
 is never printed. `execution_notes` in the reference is empty: production had none of the live gateway's behaviours.
 

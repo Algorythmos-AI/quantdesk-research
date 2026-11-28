@@ -86,6 +86,18 @@ def _int(v: Any) -> int:
     return int(v)
 
 
+def _bool(v: Any) -> bool:
+    if not isinstance(v, bool):
+        raise ReplayInputError("bad_trace")
+    return v
+
+
+def _side(v: Any) -> str | None:
+    if v is not None and v not in ("long", "short"):
+        raise ReplayInputError("bad_trace")
+    return v if v is None else str(v)
+
+
 def _ts(v: Any) -> dt.datetime:
     if not isinstance(v, str):
         raise ReplayInputError("bad_timestamp")
@@ -239,9 +251,10 @@ def parse_trace(doc: Mapping[str, Any]) -> TraceData:
         ents = tuple(
             EntryDecision(
                 str(e["key"]),
-                bool(e["enter"]),
+                _ts(e["at"]),
+                _bool(e["enter"]),
                 _code(e["reason"]),
-                e.get("side"),
+                _side(e.get("side")),
                 _opt_dec(e.get("entry_level")),
                 _opt_dec(e.get("stop_level")),
                 _opt_dec(e.get("target_level")),

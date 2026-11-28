@@ -9,7 +9,8 @@ Input layout (all under --data, read only):
 
 Output under --out: <kind>/<engine>/<YYYY-MM-DD>.json, schema-valid, numbers and codes only.
 
-Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input cannot be read;
+Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
+QD-DEC-0001) cannot be read;
 5 a report did not match the schema; 2 a command line error. A missing input is never a quiet success: on a market
 holiday the scheduler's calendar gate (infra) is what skips the job.
 """
@@ -151,7 +152,7 @@ def _job(
         except MissingInput:
             log("input_missing", kind=kind, engine=engine, day=name)
             worst = max(worst, EXIT_MISSING)
-        except (EventError, DriftError, AttributionError, ValueError, KeyError, OSError) as e:
+        except (EventError, DriftError, AttributionError, ValueError, KeyError, TypeError, OSError) as e:
             log("input_unreadable", kind=kind, engine=engine, day=name, error=e.__class__.__name__)
             worst = max(worst, EXIT_UNREADABLE)
         except ReportError:
@@ -210,8 +211,12 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
     stamp = now or dt.datetime.now(dt.UTC)
-    records, _ = load_records(args.root)
+    records, record_issues = load_records(args.root)
     registered = execution_differences(records)
+    if record_issues or not registered:
+        # Without the registered codes every difference would read as unexplained: refuse rather than report on it.
+        log("registry_unreadable", issues=len(record_issues), registered=len(registered))
+        return EXIT_UNREADABLE
     if args.cmd == "replay":
         return _replay(args, stamp, registered)
     day = args.date or stamp.astimezone(NY).date()

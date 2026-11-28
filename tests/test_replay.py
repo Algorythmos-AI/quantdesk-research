@@ -55,7 +55,7 @@ def test_a_code_never_excuses_a_decision_field() -> None:
         DAY,
         trace().candidates,
         trace().signals,
-        (EntryDecision("k1", False, "blocked"), trace().entries[1]),
+        (EntryDecision("k1", T0, False, "blocked"), trace().entries[1]),
         (ExecutionNote("k1", "oto_stop_leg"),),
     )
     p = compare(trace(), cand, REGISTERED)
@@ -65,7 +65,7 @@ def test_a_code_never_excuses_a_decision_field() -> None:
 def test_stop_level_difference_is_a_failure_in_levels_only() -> None:
     t = trace()
     e = t.entries[0]
-    moved = EntryDecision(e.key, e.enter, e.reason, e.side, e.entry_level, Decimal("10.19"), e.target_level)
+    moved = EntryDecision(e.key, e.at, e.enter, e.reason, e.side, e.entry_level, Decimal("10.19"), e.target_level)
     p = compare(t, TraceData(t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1])), REGISTERED)
     assert not p.passed and p.level_changes == {"entry": 0, "stop": 1, "target": 0}
     assert p.categories["levels"].changed == 1 and p.categories["entry_decisions"].identical
@@ -82,12 +82,31 @@ def test_candidate_rank_change_missing_and_extra() -> None:
     assert compare(t, more, REGISTERED).categories["candidates"].extra == 1
 
 
+def test_a_name_may_have_two_signals_and_two_entry_decisions_in_one_session() -> None:
+    later = T0 + dt.timedelta(minutes=5)
+    t = trace()
+    two = TraceData(
+        t.engine,
+        t.session,
+        t.candidates,
+        (*t.signals, Signal("k1", "gap_up", later)),
+        (*t.entries, EntryDecision("k1", later, False, "refused")),
+    )
+    assert compare(two, two, REGISTERED).passed
+    p = compare(two, t, REGISTERED)
+    assert p.categories["signals"].missing == 1 and p.categories["entry_decisions"].missing == 1
+    dup = TraceData(t.engine, t.session, t.candidates, t.signals, (*t.entries, t.entries[0]))
+    with pytest.raises(TraceError):
+        compare(t, dup, REGISTERED)
+
+
 def test_signal_time_change_is_a_difference() -> None:
     t = trace()
     later = TraceData(
         t.engine, t.session, t.candidates, (Signal("k1", "gap_up", T0 + dt.timedelta(minutes=1)),), t.entries
     )
-    assert compare(t, later, REGISTERED).categories["signals"].changed == 1
+    c = compare(t, later, REGISTERED).categories["signals"]
+    assert (c.missing, c.extra) == (1, 1)
 
 
 def test_duplicate_key_and_wrong_session_are_refused() -> None:
@@ -133,6 +152,19 @@ def test_options_engine_needs_opra(tmp_path: Path) -> None:
     assert e.value.code == "feed_not_allowed"
     d2 = write_session(tmp_path / "ok", engine="options_clone", feeds={"stocks": "sip", "options": "opra"})
     assert load_session(d2).feeds["options"] == "opra"
+
+
+def test_trace_fields_are_typed_strictly(tmp_path: Path) -> None:
+    d = write_session(tmp_path)
+    doc = json.loads((d / "reference_trace.json").read_text())
+    from quantdesk_research.replay.loader import parse_trace
+
+    for patch in ({"enter": "false"}, {"side": "buy"}, {"at": "2026-11-20T14:31:00"}):
+        bad = json.loads(json.dumps(doc))
+        bad["entries"][0].update(patch)
+        with pytest.raises(ReplayInputError):
+            parse_trace(bad)
+    assert parse_trace(doc) == trace()
 
 
 def test_edited_file_fails_its_hash(tmp_path: Path) -> None:

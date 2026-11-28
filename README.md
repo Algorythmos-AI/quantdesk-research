@@ -52,5 +52,7 @@ the source and `registry/`; the data directories are mounted read-only.
 
 ## Status
 
-Foundation. The TCA event reader uses a minimal shape until `order_event.schema.json` in `quantdesk-core` is pinned;
-`ADAPTER_FIELDS` in `tca/events.py` is the one place to change.
+Foundation. The TCA event reader uses a minimal shape; `ADAPTER_FIELDS` in `tca/events.py` is the one place to change.
+No `CORE_SHA` is published yet, so nothing is vendored from `quantdesk-core` (`contracts.lock.json` has `core_sha: null`).
+The draft `order_event` in core's working tree carries cumulative fills and no symbol, side, ordered quantity, decision
+price or arrival quote; TCA needs those, so it will have to join events with the intent and the quote at arrival.
