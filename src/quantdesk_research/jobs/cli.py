@@ -2,12 +2,14 @@
 
 Input layout (all under --data, read only):
 
-  events/<engine>/<YYYY-MM-DD>.jsonl                order events, one JSON object per line   (tca)
+  events/<engine>/<YYYY-MM-DD>.jsonl                core order_event documents                (tca)
+  intents/<engine>/<YYYY-MM-DD>.jsonl               core intent documents, joined by intent_id (tca)
+  arrivals/<engine>/<YYYY-MM-DD>.jsonl              optional {"intent_id","bid","ask"} at arrival (tca)
   decisions/live/<engine>/<YYYY-MM-DD>.jsonl        live decisions                            (drift)
   decisions/paper/<engine>/<YYYY-MM-DD>.jsonl       the paper production's decisions          (drift)
   trades/<engine>/<YYYY-MM-DD>.jsonl                closed round trips                        (attribution)
 
-Output under --out: <kind>/<engine>/<YYYY-MM-DD>.json, schema-valid, numbers and codes only.
+Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
 QD-DEC-0001) cannot be read;
@@ -41,7 +43,7 @@ from quantdesk_research.reports import (
     tca_report,
     write_report,
 )
-from quantdesk_research.tca import EventError, analyse, read_events
+from quantdesk_research.tca import EventError, analyse, normalise, read_jsonl
 
 ENGINES = ("gap_hunter", "options_clone")
 NY = ZoneInfo("America/New_York")
@@ -125,13 +127,13 @@ def _job(
         name = f"{day.isoformat()}"
         try:
             if kind == "tca":
-                events = (
-                    list(read_events(data / "events" / engine / f"{name}.jsonl"))
-                    if (data / "events" / engine / f"{name}.jsonl").is_file()
-                    else None
-                )
-                if events is None:
+                ev_path = data / "events" / engine / f"{name}.jsonl"
+                in_path = data / "intents" / engine / f"{name}.jsonl"
+                if not ev_path.is_file() or not in_path.is_file():
                     raise MissingInput
+                ar_path = data / "arrivals" / engine / f"{name}.jsonl"
+                arrivals = list(read_jsonl(ar_path)) if ar_path.is_file() else []
+                events, _unjoined = normalise(read_jsonl(ev_path), read_jsonl(in_path), arrivals)
                 days = [d for d in analyse(events) if d.engine == engine and d.day == day]
                 doc = tca_report(engine, days, now)
                 counts = {"orders": sum(d.orders for d in days)}

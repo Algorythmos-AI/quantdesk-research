@@ -4,14 +4,14 @@ import datetime as dt
 import json
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from quantdesk_research.tca import EventError, OrderEvent, analyse, order_cost, parse_event, read_events
+from quantdesk_research.tca import EventError, OrderEvent, analyse, normalise, order_cost, read_jsonl
 from quantdesk_research.tca.metrics import half_spread_bps, mid, percentile, slippage_bps, vwap, weighted_mean
+from tests.builders import core_event, core_intent
 
 D = Decimal
 T = dt.datetime(2026, 11, 20, 14, 31, tzinfo=dt.UTC)  # 09:31 New York
@@ -135,38 +135,53 @@ def test_day_is_the_new_york_session_date() -> None:
     assert analyse([e])[0].day == dt.date(2026, 11, 20)
 
 
-def test_adapter_rejects_what_it_cannot_read(tmp_path: Path) -> None:
-    good: dict[str, Any] = {
-        "event_id": "e1",
-        "order_id": "o1",
-        "engine": "gap_hunter",
-        "event_type": "fill",
-        "ts": "2026-11-20T14:32:00+00:00",
-        "symbol": "X",
-        "side": "buy",
-        "qty": "10",
-        "price": "5.5",
-    }
-    assert parse_event(good).price == D("5.5")
-    patches: list[dict[str, Any]] = [
-        {"ts": "2026-11-20T14:32:00"},
-        {"side": "short"},
-        {"engine": "x"},
-        {"event_type": "weird"},
-        {"price": None},
-        {"qty": "0"},
-        {"qty": "nan"},
-        {"price": "-1"},
+def test_core_adapter_turns_cumulative_fills_into_increments_and_joins_the_intent() -> None:
+    it = core_intent(qty=100, decision=10.0)
+    evs = [
+        core_event(it, 1, "intent_received"),
+        core_event(it, 2, "sent", 0),
+        core_event(it, 3, "partial_fill", 3, qty=40, avg=10.0),
+        core_event(it, 4, "fill", 9, qty=100, avg=10.03),
+        core_event(it, 5, "protected", 10),
     ]
-    for patch in patches:
-        with pytest.raises(EventError):
-            parse_event({**good, **patch})
+    out, skipped = normalise(evs, [it], [{"intent_id": it["intent_id"], "bid": 9.99, "ask": 10.01}])
+    assert skipped == 0
+    assert [(e.event_type, e.qty) for e in out] == [("submitted", D(100)), ("partial_fill", D(40)), ("fill", D(60))]
+    assert out[2].price == D("10.05") and out[0].decision_price == D(10) and out[0].arrival_bid == D("9.99")
+    day = analyse(out)[0]
+    assert day.fill_rate_qty == D(1) and day.slippage_arrival_bps.n == 1
+
+
+def test_core_adapter_terminal_events_unknown_intents_and_missing_arrival() -> None:
+    a, b, c = core_intent(1), core_intent(2), core_intent(3, kind="protect")
+    evs = [
+        core_event(a, 1, "sent"),
+        core_event(a, 2, "cancel_confirmed", 30, status="canceled"),
+        core_event(b, 1, "sent"),
+        core_event(b, 2, "rejected", 1),
+        core_event(c, 1, "sent"),
+        core_event(core_intent(9), 1, "sent"),
+    ]
+    out, skipped = normalise(evs, [a, b, c], [])
+    assert skipped == 2
+    assert sorted(e.event_type for e in out) == ["canceled", "rejected", "submitted", "submitted"]
+    d = analyse(out)[0]
+    assert (d.orders, d.orders_canceled, d.orders_rejected) == (2, 1, 1) and d.slippage_arrival_bps.n == 0
+
+
+def test_core_adapter_validates_against_the_vendored_core_schemas(tmp_path: Path) -> None:
+    it = core_intent()
+    bad = {**core_event(it, 1, "sent"), "event": "invented"}
+    with pytest.raises(EventError, match="order_event"):
+        normalise([bad], [it])
+    with pytest.raises(EventError, match="intent"):
+        normalise([], [{**it, "qty": 0}])
     p = tmp_path / "e.jsonl"
-    p.write_text(json.dumps(good) + "\n\n" + json.dumps({**good, "event_id": "e2"}) + "\n")
-    assert [e.event_id for e in read_events(p)] == ["e1", "e2"]
-    p.write_text(json.dumps(good) + "\n[1]\n")
+    p.write_text(json.dumps(it) + "\n\n" + json.dumps(it) + "\n")
+    assert len(list(read_jsonl(p))) == 2
+    p.write_text(json.dumps(it) + "\n[1]\n")
     with pytest.raises(EventError, match="line 2"):
-        list(read_events(p))
+        list(read_jsonl(p))
 
 
 # ---------------------------------------------------------------- the arithmetic, by property

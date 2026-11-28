@@ -26,7 +26,7 @@ from quantdesk_research.reports import (
     write_report,
 )
 from quantdesk_research.tca import analyse
-from tests.builders import DAY, ReferenceEngine, write_session
+from tests.builders import DAY, ReferenceEngine, core_event, core_intent, write_session
 from tests.test_tca import D, ev
 
 NOW = dt.datetime(2026, 11, 20, 22, 30, 12, 999, tzinfo=dt.UTC)
@@ -141,35 +141,23 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def event_rows(order: str = "o1") -> list[dict[str, Any]]:
-    base = {"order_id": order, "engine": "gap_hunter", "symbol": "XXX", "side": "buy"}
-    return [
-        {
-            **base,
-            "event_id": f"{order}a",
-            "event_type": "submitted",
-            "ts": "2026-11-20T14:31:00+00:00",
-            "qty": "10",
-            "decision_price": "10",
-            "arrival_bid": "9.99",
-            "arrival_ask": "10.01",
-        },
-        {
-            **base,
-            "event_id": f"{order}b",
-            "event_type": "fill",
-            "ts": "2026-11-20T14:31:02+00:00",
-            "qty": "10",
-            "price": "10.02",
-        },
-    ]
+def event_rows(n: int = 1, engine: str = "gap_hunter") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    it = core_intent(n, engine)
+    evs = [core_event(it, 1, "sent"), core_event(it, 2, "fill", 2, qty=10, avg=10.02)]
+    return evs, [it]
+
+
+def put_tca(data: Path, engine: str, n: int = 1) -> None:
+    evs, its = event_rows(n, engine)
+    write_jsonl(data / f"events/{engine}/2026-11-20.jsonl", evs)
+    write_jsonl(data / f"intents/{engine}/2026-11-20.jsonl", its)
 
 
 def test_tca_job_writes_one_report_per_engine_and_exits_3_when_an_input_is_missing(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data, out = tmp_path / "data", tmp_path / "out"
-    write_jsonl(data / "events/gap_hunter/2026-11-20.jsonl", event_rows())
+    put_tca(data, "gap_hunter")
     argv = ["--data", str(data), "--out", str(out), "--root", str(repo_root), "tca", "--date", "2026-11-20"]
     assert job_main(argv, now=NOW) == 3  # options_clone has no file: a missing input is never a quiet success
     doc = json.loads((out / "tca/gap_hunter/2026-11-20.json").read_text())
@@ -178,10 +166,7 @@ def test_tca_job_writes_one_report_per_engine_and_exits_3_when_an_input_is_missi
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert {x["event"] for x in lines} == {"report_written", "input_missing"}
     assert "XXX" not in json.dumps(lines)
-    write_jsonl(
-        data / "events/options_clone/2026-11-20.jsonl",
-        [{**r, "engine": "options_clone"} for r in event_rows("p1")],
-    )
+    put_tca(data, "options_clone", 2)
     assert job_main(argv, now=NOW) == 0
 
 
@@ -189,6 +174,8 @@ def test_pr724_an_unreadable_input_exits_4_and_a_bad_command_exits_2(tmp_path: P
     data, out = tmp_path / "data", tmp_path / "out"
     for eng in ("gap_hunter", "options_clone"):
         (data / "events" / eng).mkdir(parents=True)
+        (data / "intents" / eng).mkdir(parents=True)
+        (data / "intents" / eng / "2026-11-20.jsonl").write_text("{}\n")
         (data / "events" / eng / "2026-11-20.jsonl").write_text("{not json\n")
     base = ["--data", str(data), "--out", str(out), "--root", str(repo_root)]
     assert job_main([*base, "tca", "--date", "2026-11-20"], now=NOW) == 4

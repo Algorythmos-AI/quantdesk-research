@@ -136,10 +136,12 @@ The nightly jobs read, under `--data`:
 
 | Path | Rows |
 |---|---|
-| `events/<engine>/<YYYY-MM-DD>.jsonl` | order events (see `quantdesk_research.tca.events`) |
+| `events/<engine>/<YYYY-MM-DD>.jsonl` | core `order_event` documents |
+| `intents/<engine>/<YYYY-MM-DD>.jsonl` | core `intent` documents, joined to events by `intent_id` (symbol, side, quantity, decision price) |
+| `arrivals/<engine>/<YYYY-MM-DD>.jsonl` | optional `{"intent_id", "bid", "ask"}`: the quote at arrival (from market-data's recorder) |
 | `decisions/live/<engine>/<YYYY-MM-DD>.jsonl` | `{"day", "key", "decision", "execution_code"?}` |
 | `decisions/paper/<engine>/<YYYY-MM-DD>.jsonl` | `{"day", "key", "decision"}` from the same engine's paper production |
 | `trades/<engine>/<YYYY-MM-DD>.jsonl` | `{"trade_id", "day", "side", "qty", "entry_decision", "entry_fill", "exit_decision", "exit_fill", "fees", "reference_price"?, "multiplier"?}` |
 
-Reports are written to `<out>/<kind>/<engine>/<YYYY-MM-DD>.json` and match
+In the container `--data` is `/data/research/in` and `--out` is `/data/research/reports` (see `jobs.yaml`). Reports are written to `<out>/<kind>/<engine>/<YYYY-MM-DD>.json` and match
 `src/quantdesk_research/schemas/report.schema.json`.

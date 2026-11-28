@@ -29,7 +29,7 @@ make ci          # ruff, mypy --strict, pytest (network blocked), registry valid
 make image-check # docker build, then the check that the image holds no test double
 ```
 
-Jobs: `docker run <image> --data /data --out /out tca --date 2026-11-20` (also `drift`, `attribution`, and
+Jobs: `docker run <image> --data /data/research/in --out /data/research/reports tca --date 2026-11-20` (also `drift`, `attribution`, and
 `replay --engine gap_hunter --decider module:factory`). Exit codes: 0 done, 2 usage, 3 an input is missing, 4 an input
 cannot be read, 5 a report did not match the schema. A missing input is never a quiet success.
 
@@ -52,7 +52,7 @@ the source and `registry/`; the data directories are mounted read-only.
 
 ## Status
 
-Foundation. The TCA event reader uses a minimal shape; `ADAPTER_FIELDS` in `tca/events.py` is the one place to change.
-No `CORE_SHA` is published yet, so nothing is vendored from `quantdesk-core` (`contracts.lock.json` has `core_sha: null`).
-The draft `order_event` in core's working tree carries cumulative fills and no symbol, side, ordered quantity, decision
-price or arrival quote; TCA needs those, so it will have to join events with the intent and the quote at arrival.
+Foundation. `quantdesk-core` is pinned at the sha in `contracts.lock.json` (`core_sha`); its contracts are vendored under
+`src/quantdesk_research/schemas/core/`, and TCA reads core's `order_event` and `intent` through `tca/events.py`. An
+order event carries cumulative fills and no symbol or decision price, so the adapter joins the intent by `intent_id`; the
+quote at arrival comes from an optional `arrivals` file, and without it the arrival metrics are null and counted.

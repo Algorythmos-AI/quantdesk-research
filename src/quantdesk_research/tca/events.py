@@ -1,52 +1,42 @@
-"""Order events as transaction-cost analysis reads them.
+"""Order events as transaction-cost analysis reads them: an adapter over quantdesk-core's contracts.
 
-The authoritative schema is `order_event.schema.json` in quantdesk-core. Until its first release is pinned, this
-module reads the minimal shape below. `ADAPTER_FIELDS` maps this module's field names to the names in the source
-document; pointing it at core's names is a change to that one mapping, and nothing else reads a raw event.
+Inputs (documents validated against the vendored core schemas, pinned by `core_sha` in contracts.lock.json):
 
-  event_id      unique per event                      event_type   one of EVENT_TYPES
-  order_id      the broker order                      ts           ISO-8601 with an offset
-  engine        gap_hunter | options_clone            symbol, side ("buy" | "sell")
-  qty           order quantity on `submitted`; the quantity of that fill on `partial_fill` and `fill`
-  price         limit price on `submitted` (optional); fill price on a fill
-  decision_price, arrival_bid, arrival_ask   on `submitted`: the engine's price at decision, and the quote at arrival
-  fee           fees charged by this event (default 0)
+  order_event   `quantdesk/order_event@1`, from the gateway's journal. It carries cumulative `qty_filled` and
+                `avg_price`, a `seq`, and the broker's answer as a JSON string in `raw` (never read here).
+  intent        `quantdesk/intent@1`: symbol, side, quantity, and `risk.decision_price` and `risk.decision_ts`.
+  arrival       `{"intent_id", "bid", "ask"}`: the quote when the order arrived, from market-data's recorder. It is
+                optional; without it the arrival metrics are null and counted as missing.
+
+`normalise` joins them by `intent_id` into `OrderEvent`s, the analysis shape the metrics read: a `submitted` event at
+the first `sent`, one fill event per increase of the cumulative quantity (the increment's price is recovered from the
+cumulative average), and the terminal event. An intent is one order for TCA (its legs share the intent id).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Iterator, Mapping
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import cache
+from importlib import resources
 from pathlib import Path
 from typing import Any
+
+from jsonschema import Draft202012Validator
 
 EVENT_TYPES = ("submitted", "accepted", "partial_fill", "fill", "canceled", "rejected", "expired")
 FILL_TYPES = ("partial_fill", "fill")
 SIDES = ("buy", "sell")
 ENGINES = ("gap_hunter", "options_clone")
-
-ADAPTER_FIELDS: Mapping[str, str] = {
-    "event_id": "event_id",
-    "order_id": "order_id",
-    "engine": "engine",
-    "event_type": "event_type",
-    "ts": "ts",
-    "symbol": "symbol",
-    "side": "side",
-    "qty": "qty",
-    "price": "price",
-    "decision_price": "decision_price",
-    "arrival_bid": "arrival_bid",
-    "arrival_ask": "arrival_ask",
-    "fee": "fee",
-}
+KINDS_ANALYSED = ("entry", "exit", "flatten")
 
 
 class EventError(ValueError):
-    """An event that cannot be read. The text is a code and a field name, never a value."""
+    """A document that cannot be read. The text is a code and a field name, never a value."""
 
 
 @dataclass(frozen=True)
@@ -66,81 +56,118 @@ class OrderEvent:
     fee: Decimal = Decimal(0)
 
 
-def _dec(raw: Mapping[str, Any], name: str, required: bool) -> Decimal | None:
-    v = raw.get(ADAPTER_FIELDS[name])
+@cache
+def _validator(name: str) -> Draft202012Validator:
+    text = resources.files("quantdesk_research").joinpath(f"schemas/core/{name}.schema.json").read_text("utf-8")
+    return Draft202012Validator(json.loads(text))
+
+
+def _check(name: str, doc: Mapping[str, Any]) -> None:
+    errors = sorted(_validator(name).iter_errors(doc), key=lambda e: list(e.absolute_path))
+    if errors:
+        path = "/".join(str(p) for p in errors[0].absolute_path) or "(root)"
+        raise EventError(f"{name}: {errors[0].validator} at {path}")
+
+
+def _dec(v: Any) -> Decimal | None:
     if v is None:
-        if required:
-            raise EventError(f"missing:{name}")
         return None
-    if isinstance(v, bool) or not isinstance(v, (str, int, float, Decimal)):
-        raise EventError(f"number:{name}")
     try:
-        d = Decimal(str(v))
+        return Decimal(str(v))
     except InvalidOperation as e:
-        raise EventError(f"number:{name}") from e
-    if not d.is_finite():
-        raise EventError(f"number:{name}")
-    return d
+        raise EventError("number") from e
 
 
-def _str(raw: Mapping[str, Any], name: str) -> str:
-    v = raw.get(ADAPTER_FIELDS[name])
-    if not isinstance(v, str) or not v:
-        raise EventError(f"missing:{name}")
-    return v
+def _ts(v: str) -> dt.datetime:
+    t = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    return t.astimezone(dt.UTC)
 
 
-def parse_event(raw: Mapping[str, Any]) -> OrderEvent:
-    event_type = _str(raw, "event_type")
-    if event_type not in EVENT_TYPES:
-        raise EventError("event_type")
-    side = _str(raw, "side")
-    if side not in SIDES:
-        raise EventError("side")
-    engine = _str(raw, "engine")
-    if engine not in ENGINES:
-        raise EventError("engine")
-    try:
-        ts = dt.datetime.fromisoformat(_str(raw, "ts"))
-    except ValueError as e:
-        raise EventError("ts") from e
-    if ts.tzinfo is None or ts.utcoffset() is None:
-        raise EventError("ts:naive")
-    qty = _dec(raw, "qty", True)
-    assert qty is not None
-    if qty < 0 or (event_type in FILL_TYPES and qty == 0):
-        raise EventError("qty")
-    price = _dec(raw, "price", event_type in FILL_TYPES)
-    if event_type in FILL_TYPES and (price is None or price <= 0):
-        raise EventError("price")
-    fee = _dec(raw, "fee", False) or Decimal(0)
-    return OrderEvent(
-        _str(raw, "event_id"),
-        _str(raw, "order_id"),
-        engine,
-        event_type,
-        ts.astimezone(dt.UTC),
-        _str(raw, "symbol"),
-        side,
-        qty,
-        price,
-        _dec(raw, "decision_price", False),
-        _dec(raw, "arrival_bid", False),
-        _dec(raw, "arrival_ask", False),
-        fee,
-    )
+def normalise(
+    events: Iterable[Mapping[str, Any]],
+    intents: Iterable[Mapping[str, Any]],
+    arrivals: Iterable[Mapping[str, Any]] = (),
+) -> tuple[list[OrderEvent], int]:
+    """(analysis events, count of order events whose intent is unknown or not an analysed kind)."""
+    by_intent: dict[str, Mapping[str, Any]] = {}
+    for i in intents:
+        _check("intent", i)
+        by_intent[i["intent_id"]] = i
+    quotes: dict[str, tuple[Decimal | None, Decimal | None]] = {}
+    for a in arrivals:
+        quotes[str(a["intent_id"])] = (_dec(a.get("bid")), _dec(a.get("ask")))
+    groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for e in events:
+        _check("order_event", e)
+        groups[e["intent_id"]].append(e)
+
+    out: list[OrderEvent] = []
+    skipped = 0
+    for iid, evs in groups.items():
+        intent = by_intent.get(iid)
+        if intent is None or intent["kind"] not in KINDS_ANALYSED or intent["engine"] not in ENGINES:
+            skipped += len(evs)
+            continue
+        evs = sorted(evs, key=lambda e: e["seq"])
+        sent = next((e for e in evs if e["event"] == "sent"), None)
+        if sent is None:
+            skipped += len(evs)
+            continue
+        bid, ask = quotes.get(iid, (None, None))
+        order = intent["order"]
+        common: dict[str, Any] = {
+            "order_id": iid,
+            "engine": intent["engine"],
+            "symbol": intent["occ"] or intent["symbol"],
+            "side": intent["side"],
+        }
+        qty = Decimal(intent["qty"])
+        out.append(
+            OrderEvent(
+                f"{iid}:{sent['seq']}",
+                event_type="submitted",
+                ts=_ts(sent["ts"]),
+                qty=qty,
+                price=_dec(order["limit_price"]),
+                decision_price=_dec(intent["risk"]["decision_price"]),
+                arrival_bid=bid,
+                arrival_ask=ask,
+                **common,
+            )
+        )
+        prev_q, prev_avg = Decimal(0), Decimal(0)
+        for e in evs:
+            ev = e["event"]
+            cum, avg = _dec(e["qty_filled"]), _dec(e["avg_price"])
+            if ev in FILL_TYPES and cum is not None and avg is not None and cum > prev_q:
+                inc = cum - prev_q
+                price = (cum * avg - prev_q * prev_avg) / inc
+                if price <= 0:
+                    raise EventError("fill_price")
+                kind = "fill" if cum >= qty else "partial_fill"
+                out.append(
+                    OrderEvent(f"{iid}:{e['seq']}", event_type=kind, ts=_ts(e["ts"]), qty=inc, price=price, **common)
+                )
+                prev_q, prev_avg = cum, avg
+            elif ev == "rejected":
+                out.append(OrderEvent(f"{iid}:{e['seq']}", event_type="rejected", ts=_ts(e["ts"]), qty=qty, **common))
+            elif ev == "cancel_confirmed":
+                status = e["broker_status"]
+                kind = "expired" if status == "expired" else "canceled"
+                out.append(OrderEvent(f"{iid}:{e['seq']}", event_type=kind, ts=_ts(e["ts"]), qty=qty, **common))
+    return out, skipped
 
 
-def read_events(path: Path) -> Iterator[OrderEvent]:
-    """Events from a JSON-lines file. A row that cannot be read raises EventError with its line number."""
+def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    """Rows of a JSON-lines file; a row that is not an object raises EventError with its line number."""
     with path.open(encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
-                if not isinstance(row, dict):
-                    raise EventError("row")
-                yield parse_event(row)
-            except (ValueError, TypeError) as e:
-                raise EventError(f"line {n}: {e.args[0] if e.args else 'row'}") from e
+            except ValueError as e:
+                raise EventError(f"line {n}: json") from e
+            if not isinstance(row, dict):
+                raise EventError(f"line {n}: row")
+            yield row

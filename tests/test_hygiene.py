@@ -34,7 +34,12 @@ NETWORK = re.compile(
 
 
 def files(root: Path) -> list[Path]:
-    return [p for p in root.rglob("*") if p.is_file() and not (SKIP_DIRS & set(p.relative_to(root).parts))]
+    # schemas/core is vendored byte for byte from quantdesk-core and held by contracts.lock.json, so it is not scanned.
+    return [
+        p
+        for p in root.rglob("*")
+        if p.is_file() and not (SKIP_DIRS & set(p.relative_to(root).parts)) and "schemas/core" not in p.as_posix()
+    ]
 
 
 def test_d016_no_attribution_or_ai_tool_mention_in_any_file(repo_root: Path) -> None:

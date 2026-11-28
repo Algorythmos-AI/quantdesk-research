@@ -122,3 +122,58 @@ class ReferenceEngine:
             )
             return TraceData(t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), t.execution_notes)
         return t
+
+
+def core_intent(
+    n: int = 1,
+    engine: str = "gap_hunter",
+    side: str = "buy",
+    qty: int = 10,
+    kind: str = "entry",
+    decision: float = 10.0,
+) -> dict[str, Any]:
+    return {
+        "schema": "quantdesk/intent@1",
+        "intent_id": f"qd-{engine}-20261120-{n:016x}",
+        "engine": engine,
+        "account_ref": "live-main",
+        "asset_class": "stock",
+        "symbol": "XXX",
+        "occ": None,
+        "side": side,
+        "kind": kind,
+        "order": {"type": "limit", "limit_price": 10.05, "stop_price": None, "tif": "day", "ttl_s": 30},
+        "qty": qty,
+        "protection": {"stop_price": 9.8, "stop_limit_price": None},
+        "risk": {"max_loss_usd": 5, "decision_price": decision, "decision_ts": "2026-11-20T14:30:59Z"},
+        "reason_code": "SIGNAL",
+        "created_at": "2026-11-20T14:31:00Z",
+    }
+
+
+def core_event(
+    intent: dict[str, Any],
+    seq: int,
+    event: str,
+    secs: int = 0,
+    qty: float | None = None,
+    avg: float | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    iid = intent["intent_id"]
+    return {
+        "schema": "quantdesk/order_event@1",
+        "event": event,
+        "seq": seq,
+        "intent_id": iid,
+        "engine": intent["engine"],
+        "account_ref": "live-main",
+        "client_order_id": f"{iid}-e1",
+        "broker_order_id": None,
+        "broker_status": status,
+        "qty_filled": qty,
+        "avg_price": avg,
+        "reason_code": "BROKER_REJECT" if event == "rejected" else None,
+        "raw": None,
+        "ts": f"2026-11-20T14:31:{secs:02d}Z",
+    }

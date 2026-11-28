@@ -1,7 +1,16 @@
 {
-  "core_sha": null,
+  "core_sha": "bee9247ec35bec6dbc9809bcd70e440ed2dfeb7d",
   "own": {
     "src/quantdesk_research/schemas/report.schema.json": "cf4a1a9a47dd94181cb75faa3d6609b08fb157547c5c7b31ecb58224fc2aa6da"
   },
-  "vendored": {}
+  "vendored": {
+    "src/quantdesk_research/schemas/core/control.schema.json": "9a64678e8be46124ef7724abcf8e8c39f57210280befa378d66628085b98ddfd",
+    "src/quantdesk_research/schemas/core/health.schema.json": "349d0fe0c4ccc20edcedadcd8887b38cbfcf7f56d0ea07b2da3c2f2dd2e4ccfe",
+    "src/quantdesk_research/schemas/core/ingest_journal.schema.json": "ead8357bc6629c0103d2ed4cf216d85fa3d8534db5a64130c8e6ae26e0587ac8",
+    "src/quantdesk_research/schemas/core/ingest_options_edition.schema.json": "bcd93af84b58255c71285929ce1d229413198c4dea9769b79eb9898a553bb9d5",
+    "src/quantdesk_research/schemas/core/ingest_radar.schema.json": "d12678f29bd4b57531e0060e1f88ad88d3fb4fde7bbfeef085e9164f9771cc63",
+    "src/quantdesk_research/schemas/core/intent.schema.json": "787abefa3c572da82003c0ae2cf9d06b3c474267c5f682dfa9d2348e4ea5c8f4",
+    "src/quantdesk_research/schemas/core/order_event.schema.json": "3730bd8bb910a5091db76384ee80d207fc41838cedb7338c793863c8654806a3",
+    "src/quantdesk_research/schemas/core/snapshot.schema.json": "39d86ee482ae34365b0999f1ccb2ae5f3ec61341f2d0a5c3172e6ea1637f1ac5"
+  }
 }

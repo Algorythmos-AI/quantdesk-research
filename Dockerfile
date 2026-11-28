@@ -9,13 +9,13 @@ RUN python -m venv /opt/venv \
  && find /opt/venv -type d -name tests -prune -exec rm -rf {} +
 
 FROM python:3.12-slim
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin qd
+RUN useradd --system --uid 10040 --no-create-home --shell /usr/sbin/nologin qd
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 COPY src ./src
 COPY registry ./registry
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app/src PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TZ=UTC
-USER 10001
+USER 10040
 HEALTHCHECK --interval=60s --timeout=10s --retries=3 CMD ["python", "-c", "import quantdesk_research"]
 ENTRYPOINT ["python", "-m", "quantdesk_research.jobs"]
 CMD ["--help"]
