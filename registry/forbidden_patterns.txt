@@ -1,0 +1,17 @@
+# Patterns a record must not match. Patterns and hashes only: the phrases they stand for are not in this repository.
+# re:<regex>  a regular expression;  sha256:<hex>  the hash of one 8-word window of text that must never be copied
+# (scripts/registry.py shingles <file> prints these for a source file the owner holds; append its output below).
+
+# Restricted paths of the paper-trading monolith.
+re:(?i)research/(specs|external|hypotheses|decisions|experiments)/
+re:(?i)\bknowledge/
+# Production record ids (DEC-0001, EXP-0042, HYP-0071, LL-0003) are not QD- ids: a QD record never cites them.
+re:(?<![A-Za-z0-9-])(DEC|EXP|HYP|LL)-\d{4}[a-z]?\b
+# No attribution trailer and no AI-tool mention (org decision D-016). Bracketed letters keep the words out of this file.
+re:(?i)co-?author[e]d-?by
+re:(?i)generated [w]ith
+re:(?i)\b[c]laude\b
+re:(?i)\b[a]nthropic\b
+# No credential-shaped text in a record.
+re:(?i)\b(api[_-]?key|secret[_-]?key|passw[o]rd)\s*[:=]
+re:\bAPCA_[A-Z_]+

@@ -1,0 +1,184 @@
+"""Validate the QD- registry: ids unique and sequential, statuses closed, experiments name a decision,
+execution differences listed under their headings, and no forbidden phrase in any record."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from quantdesk_research.registry.forbidden import PatternsError, load_patterns, scan
+from quantdesk_research.registry.model import (
+    CODE_RE,
+    ID_RE,
+    Issue,
+    Record,
+    RecordKind,
+    Status,
+)
+
+RECORDS = Path("registry/records")
+PATTERNS = Path("registry/forbidden_patterns.txt")
+STATUSES = tuple(s.value for s in Status)
+REQUIRED = ("id", "title", "status", "date")
+
+
+def _split(text: str) -> tuple[dict[str, Any], str]:
+    if not text.startswith("---\n"):
+        raise ValueError("no front matter")
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        raise ValueError("front matter not closed")
+    meta = yaml.safe_load(text[4:end])
+    if not isinstance(meta, dict):
+        raise ValueError("front matter is not a mapping")
+    return meta, text[end + 5 :]
+
+
+def _iso(v: Any) -> str | None:
+    if isinstance(v, dt.date):
+        return v.isoformat()
+    if isinstance(v, str):
+        try:
+            return dt.date.fromisoformat(v).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def load_records(root: Path) -> tuple[list[Record], list[Issue]]:
+    """Read every record under `root/registry/records`. Unreadable files become issues, not exceptions."""
+    records: list[Record] = []
+    issues: list[Issue] = []
+    base = root / RECORDS
+    for kind in RecordKind:
+        folder = base / kind.folder
+        if not folder.is_dir():
+            issues.append(Issue("unexpected-file", kind.folder, "folder missing"))
+            continue
+        for p in sorted(folder.iterdir()):
+            if p.name == ".gitkeep":
+                continue
+            if p.suffix != ".md" or not p.is_file():
+                issues.append(Issue("unexpected-file", p.name))
+                continue
+            m = ID_RE.match(p.stem)
+            if not m or m.group(1) != kind.value:
+                issues.append(Issue("bad-id", p.name, "file name"))
+                continue
+            try:
+                meta, body = _split(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError, yaml.YAMLError) as e:
+                issues.append(Issue("front-matter-error", p.stem, e.__class__.__name__))
+                continue
+            missing = [k for k in REQUIRED if k not in meta]
+            if missing:
+                issues.append(Issue("missing-field", p.stem, ",".join(missing)))
+                continue
+            rid = str(meta["id"])
+            if rid != p.stem:
+                issues.append(Issue("id-file-mismatch", p.stem))
+                continue
+            date = _iso(meta["date"])
+            if date is None:
+                issues.append(Issue("bad-date", rid))
+                continue
+            records.append(
+                Record(
+                    rid,
+                    kind,
+                    int(m.group(2)),
+                    str(meta["title"]),
+                    str(meta["status"]),
+                    date,
+                    str(p.relative_to(root)),
+                    body,
+                    meta,
+                )
+            )
+    return records, issues
+
+
+def _sequence(records: Iterable[Record]) -> list[Issue]:
+    issues: list[Issue] = []
+    for kind in RecordKind:
+        nums = sorted(r.number for r in records if r.kind is kind)
+        seen: set[int] = set()
+        for n in nums:
+            if n in seen:
+                issues.append(Issue("duplicate-id", f"QD-{kind.value}-{n:04d}"))
+            seen.add(n)
+        expected = 1
+        for n in sorted(seen):
+            if n != expected:
+                issues.append(Issue("gap-in-sequence", f"QD-{kind.value}-{expected:04d}"))
+                break
+            expected += 1
+    return issues
+
+
+def _differences(rec: Record) -> list[Issue]:
+    raw = rec.meta.get("execution_differences")
+    if raw is None:
+        return []
+    issues: list[Issue] = []
+    if not isinstance(raw, list):
+        return [Issue("bad-execution-difference", rec.id, "not a list")]
+    codes: set[str] = set()
+    for item in raw:
+        code = item.get("code") if isinstance(item, dict) else None
+        heading = item.get("heading") if isinstance(item, dict) else None
+        if not isinstance(code, str) or not CODE_RE.match(code) or not isinstance(heading, str) or code in codes:
+            issues.append(Issue("bad-execution-difference", rec.id, "entry"))
+            continue
+        codes.add(code)
+        if f"\n## {heading}\n" not in "\n" + rec.body:
+            issues.append(Issue("bad-execution-difference", rec.id, f"no heading for {code}"))
+    return issues
+
+
+def execution_differences(records: Iterable[Record], decision_id: str = "QD-DEC-0001") -> dict[str, str]:
+    """{code: heading} registered by a decision record (QD-DEC-0001 by default)."""
+    for r in records:
+        if r.id == decision_id:
+            raw = r.meta.get("execution_differences") or []
+            return {str(i["code"]): str(i["heading"]) for i in raw if isinstance(i, dict)}
+    return {}
+
+
+def validate_repo(root: Path) -> list[Issue]:
+    records, issues = load_records(root)
+    issues += _sequence(records)
+    decisions = {r.id for r in records if r.kind is RecordKind.DECISION}
+    hypotheses = {r.id for r in records if r.kind is RecordKind.HYPOTHESIS}
+    try:
+        patterns = load_patterns(root / PATTERNS)
+    except PatternsError as e:
+        issues.append(Issue("patterns-unreadable", str(PATTERNS), str(e)))
+        patterns = None
+    for r in records:
+        if r.status not in STATUSES:
+            issues.append(Issue("bad-status", r.id))
+        if r.kind is RecordKind.EXPERIMENT:
+            dec = r.meta.get("decision")
+            if not dec:
+                issues.append(Issue("experiment-without-decision", r.id))
+            elif str(dec) not in decisions:
+                issues.append(Issue("unknown-decision", r.id))
+            for h in r.meta.get("hypotheses") or []:
+                if str(h) not in hypotheses:
+                    issues.append(Issue("unknown-hypothesis", r.id))
+        issues += _differences(r)
+        if patterns is not None:
+            text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
+            issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]
+    return issues
+
+
+def next_id(root: Path, kind: RecordKind) -> str:
+    records, _ = load_records(root)
+    n = max((r.number for r in records if r.kind is kind), default=0) + 1
+    return f"QD-{kind.value}-{n:04d}"
