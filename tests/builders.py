@@ -1,0 +1,121 @@
+"""Synthetic data for the tests. Test doubles live here and nowhere else (they are not in the image)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from quantdesk_research.replay.protocol import (
+    Candidate,
+    EntryDecision,
+    ExecutionNote,
+    SessionInputs,
+    Signal,
+    TraceData,
+)
+
+DAY = dt.date(2026, 11, 20)
+T0 = dt.datetime(2026, 11, 20, 14, 31, tzinfo=dt.UTC)  # 09:31 New York
+
+
+def trace(day: dt.date = DAY, engine: str = "gap_hunter", notes: tuple[ExecutionNote, ...] = ()) -> TraceData:
+    return TraceData(
+        engine,
+        day,
+        (Candidate("k1", 1), Candidate("k2", 2)),
+        (Signal("k1", "gap_up", T0),),
+        (
+            EntryDecision("k1", True, "signal", "long", Decimal("10.50"), Decimal("10.20"), Decimal("11.10")),
+            EntryDecision("k2", False, "no_signal"),
+        ),
+        notes,
+    )
+
+
+def trace_doc(t: TraceData) -> dict[str, Any]:
+    return {
+        "schema": "quantdesk/decision-trace",
+        "schema_version": 1,
+        "engine": t.engine,
+        "session": t.session.isoformat(),
+        "candidates": [{"key": c.key, "rank": c.rank} for c in t.candidates],
+        "signals": [{"key": s.key, "code": s.code, "at": s.at.isoformat()} for s in t.signals],
+        "entries": [
+            {
+                "key": e.key,
+                "enter": e.enter,
+                "reason": e.reason,
+                "side": e.side,
+                "entry_level": None if e.entry_level is None else str(e.entry_level),
+                "stop_level": None if e.stop_level is None else str(e.stop_level),
+                "target_level": None if e.target_level is None else str(e.target_level),
+            }
+            for e in t.entries
+        ],
+        "execution_notes": [{"key": n.key, "code": n.code} for n in t.execution_notes],
+    }
+
+
+def write_session(
+    root: Path,
+    day: dt.date = DAY,
+    engine: str = "gap_hunter",
+    feeds: dict[str, str] | None = None,
+    reference: TraceData | None = None,
+    bar_time: str | None = None,
+) -> Path:
+    bar_time = bar_time or f"{day.isoformat()}T14:31:00+00:00"
+    d = root / engine / day.isoformat()
+    (d / "bars").mkdir(parents=True)
+    (d / "quotes").mkdir()
+    files: dict[str, bytes] = {
+        "plan.json": json.dumps({"names": ["k1", "k2"]}).encode(),
+        "bars/K1.jsonl": (
+            json.dumps({"t": bar_time, "o": "10.40", "h": "10.60", "l": "10.30", "c": "10.55", "v": 1200}) + "\n"
+        ).encode(),
+        "quotes/K1.jsonl": (
+            json.dumps({"t": bar_time, "bp": "10.49", "ap": "10.51", "bs": 3, "as": 4}) + "\n"
+        ).encode(),
+        "reference_trace.json": json.dumps(trace_doc(reference or trace(day, engine))).encode(),
+    }
+    for rel, data in files.items():
+        (d / rel).write_bytes(data)
+    manifest = {
+        "schema": "quantdesk/replay-session",
+        "schema_version": 1,
+        "engine": engine,
+        "session": day.isoformat(),
+        "cut_date": "2026-11-27",
+        "feeds": feeds or {"stocks": "sip"},
+        "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()},
+    }
+    (d / "manifest.json").write_text(json.dumps(manifest))
+    return d
+
+
+class ReferenceEngine:
+    """A toy engine for the harness tests: returns the same trace as the reference, optionally altered."""
+
+    def __init__(self, change: str = "none", flip: bool = False) -> None:
+        self.change = change
+        self.calls = 0
+        self.flip = flip
+
+    def decide(self, inputs: SessionInputs) -> TraceData:
+        self.calls += 1
+        t = trace(inputs.session, inputs.engine)
+        if self.flip and self.calls % 2 == 0:
+            return trace(inputs.session, inputs.engine, (ExecutionNote("k1", "collared_exit"),))
+        if self.change == "note":
+            return trace(inputs.session, inputs.engine, (ExecutionNote("k1", "oto_stop_leg"),))
+        if self.change == "unregistered":
+            return trace(inputs.session, inputs.engine, (ExecutionNote("k1", "made_up_code"),))
+        if self.change == "stop":
+            e = t.entries[0]
+            moved = EntryDecision(e.key, e.enter, e.reason, e.side, e.entry_level, Decimal("10.19"), e.target_level)
+            return TraceData(t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), t.execution_notes)
+        return t
