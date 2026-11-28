@@ -2,24 +2,30 @@
 id: QD-DEC-0001
 title: Execution differences from the paper desks, pre-registered
 status: PROPOSED
-date: "2026-11-29"
+date: '2026-11-29'
 execution_differences:
-  - code: oto_stop_leg
-    heading: OTO entries with a stop leg
-  - code: standalone_stop_after_partial
-    heading: Standalone stop after a partial fill
-  - code: collared_exit
-    heading: Collared exits
-  - code: blocking_quote_check
-    heading: Blocking quote checks
-  - code: option_resting_stop
-    heading: Resting stop on an option position
-  - code: buying_power_sizing
-    heading: Size from the broker's buying power
-  - code: flat_deadline
-    heading: Flat before the close
-  - code: unknown_position_refusal
-    heading: Unknown positions are never adopted
+- code: oto_stop_leg
+  heading: OTO entries with a stop leg
+- code: standalone_stop_after_partial
+  heading: Standalone stop after a partial fill
+- code: collared_exit
+  heading: Collared exits
+- code: blocking_quote_check
+  heading: Blocking quote checks
+- code: option_resting_stop
+  heading: Resting stop on an option position
+- code: buying_power_sizing
+  heading: Size from the broker's buying power
+- code: flat_deadline
+  heading: Flat before the close
+- code: unknown_position_refusal
+  heading: Unknown positions are never adopted
+- code: gateway_state_source
+  heading: Fills and positions come from the gateway
+- code: eod_flatten_bid_minus_2c
+  heading: End-of-day flatten at the bid minus 2 cents
+- code: collar_fallback_last_close
+  heading: Collar priced on the last close
 decision_changes:
 - code: shock_pause
   heading: Shock pause
@@ -65,6 +71,26 @@ decision_changes:
   heading: Calendar disagreement turns entries off
   definition: A disagreement between the engine's session table and the broker's calendar turns entries off.
   reference: The paper desk trusts its own session table (src/wt/live/runner_o.py at 96b66c09); no broker check.
+- code: entry_ttl_withdrawal
+  heading: Entry lives its TTL and is withdrawn
+  definition: A resting entry lives `ttl_s` (about 60 seconds) and a withdrawn entry is not re-sent; this replaces the explicit cancel until the `cancel` intent kind exists.
+  reference: src/wt/live/runner_s.py at 96b66c09 cancels its resting entry itself (the plan's order lifecycle gives the gateway the cancel); no TTL withdrawal exists there.
+- code: order_budget_counts_intent_chain
+  heading: Order budget counts an intent chain once
+  definition: An unchanged order carried by successive short intents counts once toward the 40-order budget.
+  reference: 'src/wt/live/runner_s.py line 148 (GAP_ENTRY_ORDERS_MAX = 40) and config/risk.yaml S.max_orders_per_day: 60 (line 28) at 96b66c09 count each order sent.'
+- code: no_reversal_rule
+  heading: Reversal rule not ported
+  definition: The reversal loop is not ported; it refuses with a journaled reason.
+  reference: 'src/wt/live/runner_s.py docstring (line 6) at 96b66c09: the reversal rule runs on the paper desk when no gap trial is switched on.'
+- code: decision_record_required
+  heading: No entry until the owner sets the decision record
+  definition: No entry is placed until the owner sets `decision_record`.
+  reference: src/wt/live/runner_s.py lines 216 and 743 at 96b66c09 gate entries on the paper record's status line reading ACCEPTED, read from a file in the paper repository.
+- code: quote_age_10s_plus_usable
+  heading: Own 10 s quote age plus the usable flag
+  definition: 'The engine''s own 10-second quote-age gate holds, and market-data''s `usable: true` is also required to enter.'
+  reference: 'config/risk.yaml S.max_quote_age_s: 10 (line 31) and src/wt/live/runner_s.py line 1383 at 96b66c09 give the 10-second age gate; no `usable` flag is read.'
 ---
 
 ## Context
@@ -77,7 +103,7 @@ be explained away as "execution". This record fixes the list before the first re
 
 ## Decision
 
-Eight execution differences and eleven decision changes are registered below, each under its own heading and its own code. They are the only
+Eleven execution differences and sixteen decision changes are registered below, each under its own heading and its own code. They are the only
 differences a golden replay may report as execution differences.
 
 The rule that applies them:
@@ -146,6 +172,18 @@ expiry-day handling). Code: `flat_deadline`.
 A position or fill the engine did not open is never adopted, sold, or managed; entries go off and the owner is
 paged. The stock paper desk sells any long it did not open (audit item C5). Code: `unknown_position_refusal`.
 
+## Fills and positions come from the gateway
+
+Fills and positions are read from the gateway, not from the broker. Code: `gateway_state_source`. Paper desk: src/wt/live/runner_s.py at 96b66c09 reads orders and positions from the broker directly.
+
+## End-of-day flatten at the bid minus 2 cents
+
+The end-of-day flatten is a limit at the bid minus 2 cents (kept from the paper desk). Code: `eod_flatten_bid_minus_2c`. Paper desk: src/wt/live/runner_s.py line 822 at 96b66c09 sets its flatten, market and verify times to 10, 5 and 2 minutes before the close.
+
+## Collar priced on the last close
+
+With no usable quote the last closed bar's close prices the collar. Code: `collar_fallback_last_close`. Paper desk: The paper desk has no collar (plan audit item C4).
+
 ## Decision changes
 
 These codes name deliberate differences in a decision field: the live engine decides differently from the paper desk on purpose. Each heading below gives a one-line definition, its code, and the paper-desk reference at `96b66c09`.
@@ -193,6 +231,26 @@ The intent's stop level is 25% under the entry limit, because the fill is not kn
 ## Calendar disagreement turns entries off
 
 A disagreement between the engine's session table and the broker's calendar turns entries off. Code: `calendar_mismatch_off`. Paper desk: The paper desk trusts its own session table (src/wt/live/runner_o.py at 96b66c09); no broker check.
+
+## Entry lives its TTL and is withdrawn
+
+A resting entry lives `ttl_s` (about 60 seconds) and a withdrawn entry is not re-sent; this replaces the explicit cancel until the `cancel` intent kind exists. Code: `entry_ttl_withdrawal`. Paper desk: src/wt/live/runner_s.py at 96b66c09 cancels its resting entry itself (the plan's order lifecycle gives the gateway the cancel); no TTL withdrawal exists there.
+
+## Order budget counts an intent chain once
+
+An unchanged order carried by successive short intents counts once toward the 40-order budget. Code: `order_budget_counts_intent_chain`. Paper desk: src/wt/live/runner_s.py line 148 (GAP_ENTRY_ORDERS_MAX = 40) and config/risk.yaml S.max_orders_per_day: 60 (line 28) at 96b66c09 count each order sent.
+
+## Reversal rule not ported
+
+The reversal loop is not ported; it refuses with a journaled reason. Code: `no_reversal_rule`. Paper desk: src/wt/live/runner_s.py docstring (line 6) at 96b66c09: the reversal rule runs on the paper desk when no gap trial is switched on.
+
+## No entry until the owner sets the decision record
+
+No entry is placed until the owner sets `decision_record`. Code: `decision_record_required`. Paper desk: src/wt/live/runner_s.py lines 216 and 743 at 96b66c09 gate entries on the paper record's status line reading ACCEPTED, read from a file in the paper repository.
+
+## Own 10 s quote age plus the usable flag
+
+The engine's own 10-second quote-age gate holds, and market-data's `usable: true` is also required to enter. Code: `quote_age_10s_plus_usable`. Paper desk: config/risk.yaml S.max_quote_age_s: 10 (line 31) and src/wt/live/runner_s.py line 1383 at 96b66c09 give the 10-second age gate; no `usable` flag is read.
 
 ## Consequences
 
