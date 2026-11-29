@@ -37,7 +37,7 @@ decision_changes:
   reference: 'config/options_clone.yaml gates.halt_pause_min (line 81): configured and never read at 96b66c09.'
 - code: expiry_cutoff
   heading: Expiry-day entry cutoff
-  definition: On a contract's last trading day no opening from close minus 60 minutes and flat from close minus 50 minutes.
+  definition: On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (12:00 and 12:10 for the first two on a half day), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00.
   reference: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
 - code: quote_max_age
   heading: Quote age blocks an entry
@@ -91,6 +91,10 @@ decision_changes:
   heading: Own 10 s quote age plus the usable flag
   definition: 'The engine''s own 10-second quote-age gate holds, and market-data''s `usable: true` is also required to enter.'
   reference: 'config/risk.yaml S.max_quote_age_s: 10 (line 31) and src/wt/live/runner_s.py line 1383 at 96b66c09 give the 10-second age gate; no `usable` flag is read.'
+- code: entry_tif_day_ttl
+  heading: Entries are day orders with a short TTL
+  definition: Entries are day orders carrying a time to live of 1 to 600 seconds; a resting entry is withdrawn when it expires.
+  reference: config/risk.yaml and src/wt/live/runner_s.py at 96b66c09 set no time to live on an entry order; the paper entry rests until it fills, is cancelled, or the session ends.
 ---
 
 ## Context
@@ -103,7 +107,7 @@ be explained away as "execution". This record fixes the list before the first re
 
 ## Decision
 
-Eleven execution differences and sixteen decision changes are registered below, each under its own heading and its own code. They are the only
+Eleven execution differences and seventeen decision changes are registered below, each under its own heading and its own code. They are the only
 differences a golden replay may report as execution differences.
 
 The rule that applies them:
@@ -163,9 +167,9 @@ virtual book and never read buying power (audit item C6). Quantity differs; the 
 
 ## Flat before the close
 
-Intraday positions are closed by ten minutes before the close, earlier on a half day; on an option expiry day no
-opening is sent after 15:00 New York time and the book is flat by 15:10 (audit item H8: the paper desks have no
-expiry-day handling). Code: `flat_deadline`.
+Intraday positions are closed by ten minutes before the close, earlier on a half day. The expiry-day times are a
+decision change (`expiry_cutoff`, below), not part of this one (audit item H8: the paper desks have no expiry-day
+handling). Code: `flat_deadline`.
 
 ## Unknown positions are never adopted
 
@@ -198,7 +202,7 @@ No entry in a halted name, a name whose halt state cannot be read, or one that r
 
 ## Expiry-day entry cutoff
 
-On a contract's last trading day no opening from close minus 60 minutes and flat from close minus 50 minutes. Code: `expiry_cutoff`. Paper desk: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
+On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (12:00 and 12:10 for the first two on a half day), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00. Code: `expiry_cutoff`. Paper desk: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
 
 ## Quote age blocks an entry
 
@@ -251,6 +255,10 @@ No entry is placed until the owner sets `decision_record`. Code: `decision_recor
 ## Own 10 s quote age plus the usable flag
 
 The engine's own 10-second quote-age gate holds, and market-data's `usable: true` is also required to enter. Code: `quote_age_10s_plus_usable`. Paper desk: config/risk.yaml S.max_quote_age_s: 10 (line 31) and src/wt/live/runner_s.py line 1383 at 96b66c09 give the 10-second age gate; no `usable` flag is read.
+
+## Entries are day orders with a short TTL
+
+Entries are day orders carrying a time to live of 1 to 600 seconds; a resting entry is withdrawn when it expires. Code: `entry_tif_day_ttl`. Paper desk: config/risk.yaml and src/wt/live/runner_s.py at 96b66c09 set no time to live on an entry order; the paper entry rests until it fills, is cancelled, or the session ends.
 
 ## Consequences
 
