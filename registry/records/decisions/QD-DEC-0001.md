@@ -37,7 +37,7 @@ decision_changes:
   reference: 'config/options_clone.yaml gates.halt_pause_min (line 81): configured and never read at 96b66c09.'
 - code: expiry_cutoff
   heading: Expiry-day entry cutoff
-  definition: On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (12:00 and 12:10 for the first two on a half day), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00.
+  definition: On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (on an early close at 13:00: 11:30, 11:45 and 11:55, that is 90, 75 and 65 minutes before the close), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00.
   reference: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
 - code: quote_max_age
   heading: Quote age blocks an entry
@@ -202,7 +202,7 @@ No entry in a halted name, a name whose halt state cannot be read, or one that r
 
 ## Expiry-day entry cutoff
 
-On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (12:00 and 12:10 for the first two on a half day), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00. Code: `expiry_cutoff`. Paper desk: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
+On an expiring contract no opening after 14:30 New York time, flat by 14:45, and the do-not-exercise sweep at 14:55 (on an early close at 13:00: 11:30, 11:45 and 11:55, that is 90, 75 and 65 minutes before the close), ahead of Alpaca's rule that a do-not-exercise request must be in before 15:00. Code: `expiry_cutoff`. Paper desk: src/wt/options/session.py and src/wt/live/runner_o.py at 96b66c09 have no expiry-day cutoff (plan audit item H8).
 
 ## Quote age blocks an entry
 
