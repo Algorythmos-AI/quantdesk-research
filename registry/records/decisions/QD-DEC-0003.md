@@ -50,8 +50,9 @@ so it is registered here before any session is converted or viewed.
    session converted again gets a new directory (the converter refuses to overwrite one).
 7. **The verdict rule is unchanged.** 20-of-20 stands. With the comparable windows at most 6 (Gap Hunter) and 10
    (clone) full sessions on 2026-12-05, a run today records `insufficient` for both; it is not a pass and not a
-   fail. Whether to run now (an early read of the counts, verdict `insufficient`) or wait until 20 sessions exist
-   is the owner's call: `<owner-set>`.
+   fail. Owner decision (2026-12-05): **wait**. The clone's first replay runs once 20 comparable full sessions
+   exist (2026-12-18 at the earliest; the owner's extraction may begin before then). No early read of the counts
+   is taken, so no `insufficient` verdict is recorded for QD-EXP-0002.
 
 ## Consequences
 
