@@ -5,3 +5,4 @@ mypy>=1.13
 ruff>=0.8
 types-PyYAML
 types-jsonschema
+pyarrow>=18

@@ -30,7 +30,7 @@ def codes(root: Path) -> list[str]:
 def test_the_real_registry_is_valid(repo_root: Path) -> None:
     assert validate_repo(repo_root) == []
     recs, _ = load_records(repo_root)
-    assert {r.id for r in recs} == {"QD-DEC-0001", "QD-DEC-0002", "QD-EXP-0001", "QD-EXP-0002"}
+    assert {r.id for r in recs} == {"QD-DEC-0001", "QD-DEC-0002", "QD-DEC-0003", "QD-EXP-0001", "QD-EXP-0002"}
     assert all(r.status == "PROPOSED" for r in recs)
 
 
@@ -178,7 +178,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0003"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0004"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
