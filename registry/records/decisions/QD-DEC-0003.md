@@ -24,8 +24,11 @@ so it is registered here before any session is converted or viewed.
      between decisions;
    - option quotes: the lab tape's option parts (`lab_tape_opra`), filtered to the session's names and expiries;
    - contract volume and open interest: the tape's maxima for the day;
-   - marks: the engine repository's marks helper, accepted only when its PMKH and PMKL equal the recorded
-     pre-market high and low (tolerance 1e-4); otherwise the session is refused, never patched;
+   - marks: for a name whose `names` row says `edition`, the dashboard's stored copy of the session's options
+     edition, the latest received at or before the arm, read with the engine's level names and strong set exactly
+     as production read it, plus the recorded pre-market high and low (`edition_copy`); for a `tape` name, the
+     engine repository's marks helper, accepted only when its PMKH and PMKL equal the recorded pre-market high and
+     low (tolerance 1e-4); otherwise the session is refused, never patched;
    - calendar: production's dashboard `market-calendar.json`; events: the event files at the release that ran.
 2. **Execution state is a plan input.** `plan.state_blocks` carries, per name and bar end, the block gates the
    runner held (`kill`, `latch`, `off`, `open-position`, `loss-pause`, `cooldown`, `stalled`) as its decision
@@ -51,6 +54,9 @@ so it is registered here before any session is converted or viewed.
    is the owner's call: `<owner-set>`.
 
 ## Consequences
+
+- Order: the options clone goes live first (owner decision, 2026-12-05), so QD-EXP-0002's inputs and verdict come
+  first; QD-EXP-0001 follows once that result is recorded and may stay unrun in this phase.
 
 - `scripts/extract_replay_inputs.py` implements 1–6; `docs/replay-extraction.md` gives the owner's commands.
 - The engines take two behaviour-identical fixes found by a synthetic end-to-end run (converter → loader →

@@ -19,7 +19,10 @@ What it reads (all read-only, under --raw; docs/replay-extraction.md says where 
                   fetched/<date>/bars/<ROOT>.json|.jsonl      1-minute SIP bars of the names and SPY
                   tape/<date>/option-*.parquet                the lab tape's option quotes (OPRA)
                   tape/<date>/open_interest-*.parquet         the lab tape's open interest
-                  marks/<date>.json                           {root: [{name, price, strong}]} from the engine's helper
+                  editions/<date>.json                        the dashboard's options edition copies for the session
+                                                              (the levels production read at arm time)
+                  marks/<date>.json                           {root: [{name, price, strong}]} from the engine's helper,
+                                                              for names whose levels came from daily bars
                   events/<date>/macro_events.csv, earnings.csv  the event files at the release the session ran
 
 It writes <out>/<engine>/<date>/{manifest.json, plan.json, bars/, quotes/, reference_trace.json} and a counts-only
@@ -659,6 +662,57 @@ def tape_quotes(
     return quotes, info, dropped
 
 
+def edition_marks(ticker: Mapping[str, Any], levels_cfg: Mapping[str, Any]) -> list[tuple[str, float, bool]]:
+    """The marks production took from one edition ticker: the wanted named levels, strong when named so in the
+    engine's config or a member of a big zone. The same reading production applied to the edition it fetched."""
+    wanted = [str(n) for n in levels_cfg.get("names", [])]
+    strong = {str(n) for n in levels_cfg.get("strong", [])}
+    zones = [z for z in ticker.get("zones") or [] if isinstance(z, Mapping)]
+    big = {str(m) for z in zones if z.get("big") for m in (z.get("members") or [])}
+    out: list[tuple[str, float, bool]] = []
+    for x in ticker.get("levels") or []:
+        if not isinstance(x, Mapping):
+            continue
+        name, px = str(x.get("name")), num(x.get("price"))
+        if px is None or px <= 0:
+            raise Skip("edition_malformed")
+        if name in wanted:
+            out.append((name, px, name in strong or name in big))
+    if not out:
+        raise Skip("edition_malformed")
+    return out
+
+
+def read_edition(path: Path, arm_ts: dt.datetime | None) -> tuple[dict[str, Mapping[str, Any]], dict[str, Any]]:
+    """({root: ticker}, counts) from the session's edition file: one edition copy document (`stocksdelta/edition-copy`),
+    a list of them, or a bare edition. With several copies the latest received at or before `arm_ts` (what the
+    arm read) is taken; when none precedes it, the earliest, counted as `edition_after_arm`."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Skip("edition_unreadable") from e
+    copies = doc if isinstance(doc, list) else [doc]
+    stamped: list[tuple[dt.datetime | None, Mapping[str, Any]]] = []
+    for c in copies:
+        if not isinstance(c, Mapping):
+            continue
+        if isinstance(c.get("edition"), Mapping):
+            stamped.append((when(c.get("received_at")), c["edition"]))
+        elif "tickers" in c:
+            stamped.append((None, c))
+    if not stamped:
+        raise Skip("edition_unreadable")
+    counts: dict[str, Any] = {"edition_copies": len(stamped), "edition_after_arm": 0}
+    before = [x for x in stamped if arm_ts is not None and x[0] is not None and x[0] <= arm_ts]
+    if before:
+        _, ed = max(before, key=lambda x: x[0] or dt.datetime.min.replace(tzinfo=dt.UTC))
+    else:
+        counts["edition_after_arm"] = 1 if arm_ts is not None and any(x[0] for x in stamped) else 0
+        _, ed = min(stamped, key=lambda x: x[0] or dt.datetime.max.replace(tzinfo=dt.UTC))
+    tickers = {str(t.get("symbol")): t for t in (ed.get("tickers") or []) if isinstance(t, Mapping) and t.get("symbol")}
+    return tickers, counts
+
+
 def clone_plan(
     rows: Sequence[Mapping[str, Any]],
     session: dt.date,
@@ -667,11 +721,14 @@ def clone_plan(
     events: tuple[list[dict[str, Any]], list[dict[str, Any]]],
     decisions: Sequence[Mapping[str, Any]],
     contracts: Mapping[str, Mapping[str, Any]],
+    edition: Mapping[str, Mapping[str, Any]] | None = None,
+    levels_cfg: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(plan.json, counts): the names and their expiries from the `names` row, the marks the owner's helper built
-    (checked against the `premarket` row), the event rows, the half-day flag, and production's state blocks per
-    name and bar lifted from the decision lines (an open position, a pause, a latch: execution state the engine
-    must be told, since a replay has no fills)."""
+    """(plan.json, counts): the names and their expiries from the `names` row; the marks as production took them,
+    per name from the `names` row's `level_source`: the session's edition copy (`edition`) with the recorded
+    pre-market high and low, or the owner's helper (`tape`, checked against that row); the event rows; the half-day
+    flag; and production's state blocks per name and bar lifted from the decision lines (an open position, a pause,
+    a latch: execution state the engine must be told, since a replay has no fills)."""
     armed = next((r for r in rows if r.get("event") == "armed"), None)
     if armed is None:
         raise Skip("no_armed_row")
@@ -695,28 +752,47 @@ def clone_plan(
         "marks": {},
         "state_blocks": {},
     }
-    counts: dict[str, Any] = {"names": len(names), "marks_checked": 0, "marks_mismatch": 0, "state_block_bars": 0}
-    if marks is None:
-        raise Skip("marks_missing")
+    counts: dict[str, Any] = {
+        "names": len(names),
+        "marks_from_edition": 0,
+        "marks_from_helper": 0,
+        "marks_checked": 0,
+        "marks_mismatch": 0,
+        "state_block_bars": 0,
+    }
+    source = {str(k): str(v) for k, v in (names_row.get("level_source") or {}).items()}
     pm = next((r for r in rows if r.get("event") == "premarket"), None)
     high_low = pm.get("high_low") if isinstance(pm, Mapping) and isinstance(pm.get("high_low"), Mapping) else {}
     for root in names:
-        ms = marks.get(root)
-        if not isinstance(ms, list):
-            raise Skip("marks_missing")
-        clean: list[tuple[str, float, bool]] = []
-        for m in ms:
-            px = num(m.get("price")) if isinstance(m, Mapping) else None
-            if px is None or not isinstance(m.get("name"), str):
-                raise Skip("marks_malformed")
-            clean.append((str(m["name"]), px, bool(m.get("strong", False))))
         hl = high_low.get(root) if isinstance(high_low, Mapping) else None
-        if isinstance(hl, list) and len(hl) == 2:
-            mine = {name: px for name, px, _ in clean}
-            for name, px in (("PMKH", num(hl[1])), ("PMKL", num(hl[0]))):
-                counts["marks_checked"] += 1
-                if px is None or name not in mine or abs(mine[name] - px) > 1e-4:
-                    counts["marks_mismatch"] += 1
+        pre = (num(hl[1]), num(hl[0])) if isinstance(hl, list) and len(hl) == 2 else (None, None)
+        if source.get(root) == "edition":
+            if edition is None or levels_cfg is None:
+                raise Skip("edition_missing")
+            ticker = edition.get(root)
+            if ticker is None:
+                raise Skip("edition_missing")
+            if pre[0] is None or pre[1] is None:
+                raise Skip("premarket_missing")
+            clean = [*edition_marks(ticker, levels_cfg), ("PMKH", pre[0], False), ("PMKL", pre[1], False)]
+            counts["marks_from_edition"] += 1
+        else:
+            ms = marks.get(root) if marks is not None else None
+            if not isinstance(ms, list):
+                raise Skip("marks_missing")
+            clean = []
+            for m in ms:
+                px = num(m.get("price")) if isinstance(m, Mapping) else None
+                if px is None or not isinstance(m.get("name"), str):
+                    raise Skip("marks_malformed")
+                clean.append((str(m["name"]), px, bool(m.get("strong", False))))
+            if pre[0] is not None and pre[1] is not None:
+                mine = {name: px for name, px, _ in clean}
+                for name, px in (("PMKH", pre[0]), ("PMKL", pre[1])):
+                    counts["marks_checked"] += 1
+                    if name not in mine or abs(mine[name] - px) > 1e-4:
+                        counts["marks_mismatch"] += 1
+            counts["marks_from_helper"] += 1
         plan["marks"][root] = [
             {"name": name, "price": px, "strong": strong} for name, px, strong in sorted(clean, key=lambda x: x[1])
         ]
@@ -830,6 +906,17 @@ def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, com
     )
     marks_path = raw / "marks" / f"{day}.json"
     marks = json.loads(marks_path.read_text(encoding="utf-8")) if marks_path.is_file() else None
+    edition_path = raw / "editions" / f"{day}.json"
+    arm = next((when(r.get("ts")) for r in rows if r.get("event") == "names"), None)
+    edition, ecounts = read_edition(edition_path, arm) if edition_path.is_file() else (None, {})
+    levels_cfg = None
+    if args.engine_config is not None:
+        import yaml
+
+        loaded = yaml.safe_load(Path(args.engine_config).read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict) or not isinstance(loaded.get("levels"), dict):
+            raise Skip("engine_config_unreadable")
+        levels_cfg = loaded["levels"]
     events_dir = raw / "events" / day
     events = read_events(events_dir if events_dir.is_dir() else None)
     names_row = next((r for r in rows if r.get("event") == "names"), None)
@@ -843,7 +930,8 @@ def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, com
         source = "opra_fetched" if quotes else "absent"
     if not quotes:
         raise Skip("no_option_quotes")
-    plan, counts = clone_plan(rows, session, cal, marks, events, decisions, contracts)
+    plan, counts = clone_plan(rows, session, cal, marks, events, decisions, contracts, edition, levels_cfg)
+    counts |= ecounts
     reference, rcounts = clone_reference(decisions, plans, list(plan["names"]), session)
     bars = fetched(raw, session, "bars")
     if not bars or "SPY" not in bars or any(r not in bars for r in plan["names"]):
@@ -872,7 +960,14 @@ def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, com
             "sources": {
                 "bars": f"{args.bars_feed}_fetched",
                 "quotes": source,
-                "marks": "engine_helper_checked_against_premarket_row",
+                "marks": "+".join(
+                    k
+                    for k, n in (
+                        ("edition_copy", counts["marks_from_edition"]),
+                        ("engine_helper", counts["marks_from_helper"]),
+                    )
+                    if n
+                ),
                 "events": "release_config" if events_dir.is_dir() else "none",
             },
             "counts": {
@@ -910,6 +1005,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--session", action="append", required=True, type=dt.date.fromisoformat)
     ap.add_argument("--trial", action="append", type=_pair, help="gap_hunter: <journal trial id>=gap|rotation")
     ap.add_argument("--funnel", type=Path, help="gap_hunter: the engine's config/funnel.yaml")
+    ap.add_argument(
+        "--engine-config",
+        type=Path,
+        help="options_clone: the engine's config/options_clone.yaml (levels.names, strong)",
+    )
     args = ap.parse_args(argv)
     if args.engine == "gap_hunter" and not args.trial:
         ap.error("gap_hunter needs at least one --trial <journal trial id>=gap|rotation")

@@ -369,7 +369,9 @@ def occ(root: str, exp: dt.date, cp: str, strike: float) -> str:
     return f"{root}{exp:%y%m%d}{cp}{round(strike * 1000):08d}"
 
 
-def clone_raw(tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: bool = True) -> Path:
+def clone_raw(
+    tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: bool = True, edition: bool = False
+) -> Path:
     raw = tmp_path / "raw"
     exp = dt.date(2026, 11, 27)
     c_call = occ("XYZ", exp, "C", 100)
@@ -391,7 +393,7 @@ def clone_raw(tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: b
             "session": day.isoformat(),
             "names": ["XYZ", "QRS"],
             "expiries": {"XYZ": exp.isoformat(), "QRS": day.isoformat()},
-            "level_source": {"XYZ": "edition"},
+            "level_source": {"XYZ": "edition" if edition else "tape", "QRS": "tape"},
         },
         {
             "ts": ny(day, "09:30"),
@@ -529,6 +531,34 @@ def clone_raw(tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: b
             ),
             encoding="utf-8",
         )
+    if edition:
+        (raw / "editions").mkdir()
+        ticker = {
+            "symbol": "XYZ",
+            "levels": [
+                {"name": "PDH", "price": 102.0, "tf": "D", "weight": 1},
+                {"name": "PWH", "price": 104.0, "tf": "W", "weight": 2},
+                {"name": "MA20", "price": 97.0, "tf": "D", "weight": 1},
+                {"name": "VWAP", "price": 100.3, "tf": "D", "weight": 1},  # not a wanted name
+            ],
+            "zones": [{"members": ["MA20"], "big": True, "lo": 96.9, "hi": 97.1}],
+        }
+        early = {
+            "schema": "stocksdelta/edition-copy",
+            "version": 1,
+            "received_at": f"{day.isoformat()}T13:40:00.000Z",
+            "session": day.isoformat(),
+            "run_id": "r1",
+            "edition": {"session": day.isoformat(), "tickers": [ticker]},
+        }
+        late_ticker = {**ticker, "levels": [{"name": "PDH", "price": 150.0}]}
+        late = {
+            **early,
+            "received_at": f"{day.isoformat()}T15:00:00.000Z",
+            "run_id": "r2",
+            "edition": {"session": day.isoformat(), "tickers": [late_ticker]},
+        }
+        (raw / "editions" / f"{day.isoformat()}.json").write_text(json.dumps([late, early]), encoding="utf-8")
     events = raw / "events" / day.isoformat()
     events.mkdir(parents=True)
     (events / "macro_events.csv").write_text(
@@ -559,6 +589,15 @@ def clone_raw(tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: b
             pa.table({"symbol": [c_call, far], "open_interest": [2500, 10]}), tdir / "open_interest-0000.parquet"
         )
     return raw
+
+
+def engine_config(tmp_path: Path) -> Path:
+    p = tmp_path / "options_clone.yaml"
+    p.write_text(
+        "levels:\n  names: [PDH, PDL, PWH, PWL, PMH, PML, MA20, MA50]\n  strong: [PWH, PWL, PMH, PML]\n",
+        encoding="utf-8",
+    )
+    return p
 
 
 def clone_args(raw: Path, out: Path, cal: Path, session: dt.date = DAY) -> list[str]:
@@ -695,3 +734,37 @@ def test_when_reads_both_journal_timestamp_shapes() -> None:
     b = x.when("2026-11-25T14:35:00Z")
     assert a == b == dt.datetime(2026, 11, 25, 14, 35, tzinfo=dt.UTC)
     assert x.when("2026-11-25T14:35:00") is None  # naive stamps are refused
+
+
+def test_options_clone_marks_come_from_the_edition_copy_production_read(tmp_path: Path) -> None:
+    """A name whose `level_source` is `edition` takes its marks from the session's edition copy: the wanted names,
+    strong by config or by a big zone, plus the recorded pre-market high and low; the copy received after the arm is
+    not the one production read. The helper file is still required for a `tape` name."""
+    raw = clone_raw(tmp_path, edition=True)
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 0
+    day_dir = out / "options_clone" / DAY.isoformat()
+    plan = load_session(day_dir).plan
+    xyz = {m["name"]: m for m in plan["marks"]["XYZ"]}
+    assert set(xyz) == {"PDH", "PWH", "MA20", "PMKH", "PMKL"}  # VWAP is not a wanted name
+    assert xyz["PDH"]["price"] == Decimal("102.0")  # the early copy, not the one received after the arm
+    assert xyz["PWH"]["strong"] is True and xyz["MA20"]["strong"] is True and xyz["PDH"]["strong"] is False
+    assert (xyz["PMKH"]["price"], xyz["PMKL"]["price"]) == (Decimal("101.25"), Decimal("98.5"))
+    assert [m["name"] for m in plan["marks"]["QRS"]] == ["PMKL", "PMKH"]  # the helper's, checked against the row
+    manifest = json.loads((day_dir / "manifest.json").read_text())
+    counts = manifest["extraction"]["counts"]
+    assert counts["marks_from_edition"] == 1 and counts["marks_from_helper"] == 1 and counts["edition_copies"] == 2
+    assert counts["edition_after_arm"] == 0 and counts["marks_checked"] == 2
+    assert manifest["extraction"]["sources"]["marks"] == "edition_copy+engine_helper"
+
+
+def test_options_clone_refuses_an_edition_name_without_the_edition_or_the_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = clone_raw(tmp_path, edition=True)
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1  # no --engine-config
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "edition_missing"
+    (raw / "editions" / f"{DAY.isoformat()}.json").unlink()
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "edition_missing"
