@@ -196,14 +196,23 @@ sits at `<out>/<engine>/extraction/<date>.json`.
 
 ### 3.6 Replay
 
+`qd-research` is the harness's console script (`make install` puts this repository's commit into the shared venv;
+`python -m quantdesk_research.jobs.cli` has no entry point and does nothing). The engine's package is found through
+`PYTHONPATH`; the owner runs it from the merged commit of each engine.
+
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/python -m quantdesk_research.jobs.cli --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory
 ```
 
-The clone's decider takes its config; until a factory exists in that repository, run it through the harness with a
-three-line driver that builds `OptionsCloneDecider(load_config(<engine>/config/options_clone.yaml))`. Reports go to
-`<out>/replay_parity/<engine>/<date>.json` (counts and codes only). They are not committed; the experiment's
-Results section takes the verdict and the counts.
+The clone's decider takes its config; until a `factory()` exists in that repository (a follow-up), a five-line
+module on `PYTHONPATH` that returns `OptionsCloneDecider(load_config(<engine>/config/options_clone.yaml))` serves
+as `--decider <module>:factory`. Reports go to `<out>/replay_parity/<engine>/<run-date>.json` (counts and codes
+only). They are not committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means
+`pass`; `insufficient` and `fail` exit non-zero and the report says which.
+
+Both engines' own test fixtures were taken through this whole chain (production-shaped files → converter → loader →
+decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`; that proves the mapping and
+the commands, not production parity.
 
 ## 4. Normalisation rules the converter applies
 
