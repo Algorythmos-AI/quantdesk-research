@@ -1,0 +1,697 @@
+"""The converter turns production-shaped files into sessions the harness loader accepts, and refuses what it cannot
+map. Every row here is synthetic; the shapes follow the production writers the extraction document describes."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from scripts import extract_replay_inputs as x
+
+from quantdesk_research.replay import load_session
+from quantdesk_research.replay.loader import load_reference
+
+DAY = dt.date(2026, 11, 25)
+NEXT = dt.date(2026, 11, 27)
+TRIAL = "T-ROT"  # the journal's trial id, mapped on the command line; never a production id in this repo
+
+
+def ny(day: dt.date, hhmm: str) -> str:
+    h, m = (int(v) for v in hhmm.split(":"))
+    return dt.datetime.combine(day, dt.time(h, m), x.NY).astimezone(dt.UTC).isoformat()
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r, default=str) + "\n" for r in rows), encoding="utf-8")
+
+
+def calendar(tmp_path: Path) -> Path:
+    doc = {
+        "sessions": ["2026-11-24", "2026-11-25", "2026-11-27", "2026-11-28", "2026-12-01", "2026-12-05"],
+        "half_days": [{"date": "2026-11-28", "close_et": "13:00"}],
+    }
+    p = tmp_path / "market-calendar.json"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return p
+
+
+def alpaca_bars(path: Path, symbol: str, day: dt.date, times: list[str]) -> None:
+    rows = [{"t": ny(day, t), "o": 10.0, "h": 10.5, "l": 9.9, "c": 10.2, "v": 1000, "n": 5, "vw": 10.1} for t in times]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"bars": {symbol: rows}, "next_page_token": None}), encoding="utf-8")
+
+
+# ---- Gap Hunter --------------------------------------------------------------------------------------------------
+def gap_raw(tmp_path: Path, day: dt.date = DAY, *, pool: bool = True, quotes: bool = True) -> Path:
+    raw = tmp_path / "raw"
+    other_day = "2026-11-24"
+    journal: list[dict[str, Any]] = [
+        {
+            "ts": ny(day, "09:20"),
+            "event": "armed",
+            "day": day.isoformat(),
+            "trial": TRIAL,
+            "stock_feed": "sip",
+            "virtual": {"equity": 2000.0, "cash": 2000.0},
+            "flatten": "15:50",
+        },
+        {
+            "ts": ny(day, "09:30"),
+            "event": "gap_names",
+            "day": day.isoformat(),
+            "trial": TRIAL,
+            "names": [[1, "AAA"], [2, "BBB"]],
+            "no_context": [],
+        },
+        {
+            "ts": ny(day, "09:36"),
+            "event": "signal_blocked",
+            "day": day.isoformat(),
+            "symbol": "AAA",
+            "trial": TRIAL,
+            "code": "e1",
+            "rank": 1,
+            "signal_t": f"{day.isoformat()} 14:35:00+00:00",
+            "nbbo": [10.1, 10.2],
+            "quote_age_s": 0.4,
+            "trigger": 10.25,
+            "stop": 9.9,
+            "blockers": ["spread:wide", "age"],
+            "detail": ["x"],
+        },
+        {
+            "ts": ny(day, "09:36"),
+            "event": "signal_blocked",
+            "day": day.isoformat(),
+            "symbol": "AAA",
+            "trial": TRIAL,
+            "code": "e1",
+            "rank": 1,
+            "signal_t": f"{day.isoformat()} 14:35:00+00:00",
+            "nbbo": [10.1, 10.2],
+            "quote_age_s": 0.4,
+            "trigger": 10.25,
+            "stop": 9.9,
+            "blockers": ["spread:wide"],
+            "detail": ["again"],
+        },
+        {
+            "ts": ny(day, "09:41"),
+            "event": "entry_placed",
+            "day": day.isoformat(),
+            "symbol": "BBB",
+            "trial": TRIAL,
+            "code": "e2",
+            "rank": 2,
+            "signal_t": f"{day.isoformat()} 14:40:00+00:00",
+            "nbbo": [20.0, 20.05],
+            "quote_age_s": 0.2,
+            "trigger": 20.1,
+            "stop": 19.5,
+            "blockers": [],
+            "detail": ["placed"],
+            "limit": 20.12,
+        },
+        {
+            "ts": ny(day, "09:45"),
+            "event": "entry_not_placed",
+            "day": day.isoformat(),
+            "symbol": "AAA",
+            "trial": "T-OTHER",
+            "code": "e1",
+            "signal_t": f"{day.isoformat()} 14:44:00+00:00",
+            "nbbo": None,
+            "quote_age_s": None,
+            "trigger": 10.3,
+            "stop": 9.9,
+            "blockers": [],
+            "detail": ["other trial"],
+        },
+        {
+            "ts": ny(day, "10:02"),
+            "event": "entry_not_placed",
+            "day": day.isoformat(),
+            "symbol": "CCC",
+            "trial": TRIAL,
+            "code": "m1",
+            "signal_t": f"{day.isoformat()} 15:01:00+00:00",
+            "last": 5.0,
+            "detail": ["momentum rule"],
+        },
+        {"ts": ny(day, "16:00"), "event": "gap_day_done", "day": day.isoformat(), "trial": TRIAL},
+        {"ts": f"{other_day}T14:20:00+00:00", "event": "armed", "day": other_day, "trial": TRIAL, "stock_feed": "sip"},
+    ]
+    write_jsonl(raw / "data" / "live" / "smallcap_journal.jsonl", journal)
+    if pool:
+        table = pa.table(
+            {
+                "date": [day, day],
+                "symbol": ["AAA", "BBB"],
+                "price_0925": [10.0, 20.0],
+                "gap_pct": [0.31, float("nan")],
+                "pm_volume": [120000, 90000],
+                "catalyst_kind": ["news", None],
+            }
+        )
+        (raw / "data" / "candidates_live").mkdir(parents=True)
+        pq.write_table(table, raw / "data" / "candidates_live" / f"{day.isoformat()}.parquet")
+        t0 = dt.datetime.combine(day, dt.time(9, 0), x.NY).astimezone(dt.UTC)
+        bars = pa.table(
+            {
+                "symbol": ["AAA", "AAA"],
+                "t": [t0, t0 + dt.timedelta(minutes=1)],
+                "o": [9.8, 9.9],
+                "h": [9.9, 10.0],
+                "l": [9.7, 9.8],
+                "c": [9.9, 10.0],
+                "v": [500, 600],
+            }
+        )
+        (raw / "data" / "pm_bars_live").mkdir(parents=True)
+        pq.write_table(bars, raw / "data" / "pm_bars_live" / f"{day.isoformat()}.parquet")
+    for sym in ("AAA", "BBB"):
+        alpaca_bars(raw / "fetched" / day.isoformat() / "bars" / f"{sym}.json", sym, day, ["09:30", "09:31", "09:32"])
+    if quotes:
+        qrows = [
+            {"t": ny(day, "09:34"), "bp": 10.1, "ap": 10.2, "bs": 3, "as": 2, "c": ["R"], "z": "A"},
+            {"t": ny(day, "09:33"), "bp": 10.0, "ap": 10.1, "bs": 1, "as": 1},
+            {"t": "2026-11-26T02:00:00+00:00", "bp": 1.0, "ap": 1.1, "bs": 1, "as": 1},  # 21:00 NY: after the window
+        ]
+        qpath = raw / "fetched" / day.isoformat() / "quotes" / "AAA.json"
+        qpath.parent.mkdir(parents=True)
+        qpath.write_text(json.dumps({"quotes": {"AAA": qrows}}), encoding="utf-8")
+    return raw
+
+
+def funnel(tmp_path: Path) -> Path:
+    p = tmp_path / "funnel.yaml"
+    p.write_text("floors:\n  gap_pct: 0.2\nweights:\n  rvol: 1\n", encoding="utf-8")
+    return p
+
+
+def run(args: list[str]) -> int:
+    return x.main(args)
+
+
+def test_gap_hunter_session_loads_through_the_harness(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    raw = gap_raw(tmp_path)
+    out = tmp_path / "inputs"
+    rc = run(
+        [
+            "gap_hunter",
+            "--raw",
+            str(raw),
+            "--out",
+            str(out),
+            "--cut-date",
+            "2026-12-05",
+            "--calendar",
+            str(calendar(tmp_path)),
+            "--bars-feed",
+            "sip",
+            "--session",
+            DAY.isoformat(),
+            "--trial",
+            f"{TRIAL}=rotation",
+            "--funnel",
+            str(funnel(tmp_path)),
+        ]
+    )
+    assert rc == 0
+    day_dir = out / "gap_hunter" / DAY.isoformat()
+    inputs = load_session(day_dir)
+    ref = load_reference(day_dir)
+
+    assert inputs.plan["calendar"] == {"open": "09:30", "close": "16:00", "next_session": NEXT.isoformat()}
+    assert inputs.plan["switched_on"] == ["rotation"]
+    assert inputs.plan["budget_usd"] == Decimal("2000.0")
+    assert inputs.plan["funnel"] == {"floors": {"gap_pct": Decimal("0.2")}, "weights": {"rvol": 1}}
+    rows = inputs.plan["pool"]["rows"]
+    assert [r["symbol"] for r in rows] == ["AAA", "BBB"]
+    assert rows[1]["gap_pct"] is None and rows[1]["catalyst_kind"] is None  # NaN and missing become null
+    assert rows[0]["date"] == DAY.isoformat()
+    assert len(inputs.plan["pool"]["pm_bars"]["AAA"]) == 2
+    assert set(inputs.bars) == {"AAA", "BBB"} and len(inputs.bars["AAA"]) == 3
+    assert [q.bid for q in inputs.quotes["AAA"]] == [Decimal("10.0"), Decimal("10.1")]  # sorted, window kept
+
+    assert [(c.key, c.rank) for c in ref.candidates] == [("AAA", 1), ("BBB", 2)]
+    assert sorted((s.key, s.code) for s in ref.signals) == [("AAA", "e1"), ("BBB", "e2")]
+    by_key = {e.key: e for e in ref.entries}
+    assert by_key["AAA"].enter is False and by_key["AAA"].reason == "spread"  # the first blocker, first row wins
+    assert by_key["AAA"].entry_level == Decimal("10.25") and by_key["AAA"].stop_level == Decimal("9.9")
+    assert by_key["BBB"].enter is True and by_key["BBB"].reason == "placed"
+    assert by_key["BBB"].at == dt.datetime(2026, 11, 25, 14, 40, tzinfo=dt.UTC)
+    assert "CCC" not in by_key  # the momentum rule is not ported
+
+    manifest = json.loads((day_dir / "manifest.json").read_text())
+    assert manifest["cut_date"] == "2026-12-05" and manifest["feeds"] == {"stocks": "sip"}
+    counts = manifest["extraction"]["counts"]
+    assert counts["gap_rows"] == 3 and counts["repeat_rows"] == 1 and counts["rows_other_trial"] == 1
+    assert counts["momentum_rows"] == 1 and counts["rows_outside_session"] == 1
+    assert manifest["extraction"]["sources"]["quotes"] == "sip_fetched"
+    summary = json.loads((out / "gap_hunter" / "extraction" / f"{DAY.isoformat()}.json").read_text())
+    assert summary["counts"] == counts
+    printed = capsys.readouterr().out
+    assert "AAA" not in printed and "10.25" not in printed  # counts only
+
+
+def test_gap_hunter_falls_back_to_journal_quotes_and_marks_the_source(tmp_path: Path) -> None:
+    raw = gap_raw(tmp_path, quotes=False)
+    out = tmp_path / "inputs"
+    rc = run(
+        [
+            "gap_hunter",
+            "--raw",
+            str(raw),
+            "--out",
+            str(out),
+            "--cut-date",
+            "2026-12-05",
+            "--calendar",
+            str(calendar(tmp_path)),
+            "--bars-feed",
+            "sip",
+            "--session",
+            DAY.isoformat(),
+            "--trial",
+            f"{TRIAL}=rotation",
+        ]
+    )
+    assert rc == 0
+    day_dir = out / "gap_hunter" / DAY.isoformat()
+    inputs = load_session(day_dir)
+    assert set(inputs.quotes) == {"AAA", "BBB"}
+    q = inputs.quotes["AAA"][0]
+    assert (q.bid, q.ask, q.bid_size, q.ask_size) == (Decimal("10.1"), Decimal("10.2"), 0, 0)
+    manifest = json.loads((day_dir / "manifest.json").read_text())
+    assert manifest["extraction"]["sources"]["quotes"] == "journal_nbbo"
+    assert manifest["extraction"]["sources"]["pool"] == "backup"
+    assert "funnel" not in inputs.plan
+
+
+@pytest.mark.parametrize(
+    ("session", "args", "code"),
+    [
+        ("2026-11-26", [], "not_a_session"),
+        ("2026-12-05", [], "after_cut_date"),
+        ("2026-11-24", [], "no_bars"),  # armed row only, nothing fetched
+        (DAY.isoformat(), ["--trial", "T-OTHER=gap"], "trial_not_ported"),
+    ],
+)
+def test_gap_hunter_skips_sessions_it_cannot_convert(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], session: str, args: list[str], code: str
+) -> None:
+    raw = gap_raw(tmp_path)
+    out = tmp_path / "inputs"
+    trial = args or ["--trial", f"{TRIAL}=rotation"]
+    rc = run(
+        [
+            "gap_hunter",
+            "--raw",
+            str(raw),
+            "--out",
+            str(out),
+            "--cut-date",
+            "2026-12-05",
+            "--calendar",
+            str(calendar(tmp_path)),
+            "--bars-feed",
+            "sip",
+            "--session",
+            session,
+            *trial,
+        ]
+    )
+    assert rc == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+    assert not (out / "gap_hunter" / session).exists()
+    assert not list((out / "gap_hunter").glob(".*")) if (out / "gap_hunter").exists() else True
+
+
+def test_gap_hunter_refuses_to_overwrite_an_extracted_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = gap_raw(tmp_path)
+    out = tmp_path / "inputs"
+    args = [
+        "gap_hunter",
+        "--raw",
+        str(raw),
+        "--out",
+        str(out),
+        "--cut-date",
+        "2026-12-05",
+        "--calendar",
+        str(calendar(tmp_path)),
+        "--bars-feed",
+        "sip",
+        "--session",
+        DAY.isoformat(),
+        "--trial",
+        f"{TRIAL}=rotation",
+    ]
+    assert run(args) == 0
+    before = (out / "gap_hunter" / DAY.isoformat() / "manifest.json").read_bytes()
+    assert run(args) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "already_extracted"
+    assert (out / "gap_hunter" / DAY.isoformat() / "manifest.json").read_bytes() == before
+
+
+# ---- Options clone -----------------------------------------------------------------------------------------------
+def occ(root: str, exp: dt.date, cp: str, strike: float) -> str:
+    return f"{root}{exp:%y%m%d}{cp}{round(strike * 1000):08d}"
+
+
+def clone_raw(tmp_path: Path, day: dt.date = DAY, *, marks: bool = True, tape: bool = True) -> Path:
+    raw = tmp_path / "raw"
+    exp = dt.date(2026, 11, 27)
+    c_call = occ("XYZ", exp, "C", 100)
+    c_put = occ("XYZ", exp, "P", 95)
+    far = occ("XYZ", dt.date(2026, 12, 4), "C", 100)
+    journal: list[dict[str, Any]] = [
+        {
+            "ts": ny(day, "09:00"),
+            "event": "armed",
+            "session": day.isoformat(),
+            "names": ["XYZ", "QRS"],
+            "off": False,
+            "feed": "opra",
+            "stock_feed": "sip",
+        },
+        {
+            "ts": ny(day, "09:05"),
+            "event": "names",
+            "session": day.isoformat(),
+            "names": ["XYZ", "QRS"],
+            "expiries": {"XYZ": exp.isoformat(), "QRS": day.isoformat()},
+            "level_source": {"XYZ": "edition"},
+        },
+        {
+            "ts": ny(day, "09:30"),
+            "event": "premarket",
+            "session": day.isoformat(),
+            "window": "04:00-09:30",
+            "high_low": {"XYZ": [98.5, 101.25], "QRS": [49.0, 50.5]},
+            "minutes": 330,
+        },
+        {"ts": ny(day, "10:02"), "event": "entry_sent", "session": day.isoformat(), "trade_id": "t1", "symbol": c_call},
+    ]
+    write_jsonl(raw / "data" / "live" / "options_journal.jsonl", journal)
+    gates_ok = {"off": {"ok": True, "value": False}, "trend": {"ok": True, "value": 1.2}}
+    decisions: list[dict[str, Any]] = [
+        {"bar": "09:58", "root": "XYZ", "word": "wait", "action": "no-setup", "signals": []},
+        {
+            "bar": "10:00",
+            "root": "XYZ",
+            "word": "enter",
+            "action": "entered",
+            "signals": [
+                {
+                    "setup": "bounce",
+                    "side": "call",
+                    "level": "PMKL",
+                    "entry": 99.0,
+                    "gates": gates_ok,
+                    "contract": c_call,
+                    "reason": None,
+                    "failed": None,
+                }
+            ],
+        },
+        {
+            "bar": "10:00",
+            "root": "XYZ",
+            "word": "enter",
+            "action": "entered",
+            "signals": [  # the line again after a restart
+                {
+                    "setup": "bounce",
+                    "side": "call",
+                    "level": "PMKL",
+                    "entry": 99.0,
+                    "gates": gates_ok,
+                    "contract": c_call,
+                    "reason": None,
+                    "failed": None,
+                    "already": True,
+                }
+            ],
+        },
+        {
+            "bar": "10:02",
+            "root": "QRS",
+            "word": "wait",
+            "action": "signal-refused",
+            "signals": [
+                {
+                    "setup": "break-out",
+                    "side": "put",
+                    "level": "PDL",
+                    "entry": 49.5,
+                    "gates": {"open-position": {"ok": False, "value": "XYZ"}, "room": {"ok": True, "value": 2.0}},
+                    "contract": None,
+                    "reason": "open-position",
+                    "failed": "open-position",
+                },
+                {
+                    "setup": "bounce",
+                    "side": "call",
+                    "level": "PMKH",
+                    "entry": 50.6,
+                    "gates": {"open-position": {"ok": False, "value": "XYZ"}},
+                    "contract": None,
+                    "reason": "open-position",
+                    "failed": "open-position",
+                },
+            ],
+        },
+        {
+            "bar": "10:04",
+            "root": "QRS",
+            "word": "wait",
+            "action": "entry-refused",
+            "signals": [
+                {
+                    "setup": "bounce",
+                    "side": "call",
+                    "level": "PMKH",
+                    "entry": 50.6,
+                    "gates": gates_ok,
+                    "contract": c_put,
+                    "reason": None,
+                    "failed": None,
+                }
+            ],
+        },
+    ]
+    write_jsonl(raw / "var" / "options" / "decisions" / f"{day.isoformat()}.jsonl", decisions)
+    plans = raw / "var" / "options" / "plans"
+    plans.mkdir(parents=True)
+    (plans / f"plan_{day.isoformat()}-O-1.json").write_text(
+        json.dumps(
+            {
+                "root": "XYZ",
+                "symbol": c_call,
+                "side": "call",
+                "setup": "bounce",
+                "level": "PMKL",
+                "level_price": 98.5,
+                "invalidation": 98.0,
+                "next_level": 101.25,
+                "limit": 1.35,
+                "signal_bar": "10:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    if marks:
+        (raw / "marks").mkdir()
+        (raw / "marks" / f"{day.isoformat()}.json").write_text(
+            json.dumps(
+                {
+                    "XYZ": [
+                        {"name": "PMKH", "price": 101.25, "strong": True},
+                        {"name": "PMKL", "price": 98.5, "strong": True},
+                        {"name": "PDH", "price": 102.0, "strong": False},
+                    ],
+                    "QRS": [
+                        {"name": "PMKH", "price": 50.5, "strong": True},
+                        {"name": "PMKL", "price": 49.0, "strong": True},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    events = raw / "events" / day.isoformat()
+    events.mkdir(parents=True)
+    (events / "macro_events.csv").write_text(
+        "# comment line\ndate,time_et,name\n2026-11-26,08:30,release\n", encoding="utf-8"
+    )
+    (events / "earnings.csv").write_text("symbol,date,when\nXYZ,2026-12-10,amc\n", encoding="utf-8")
+    for sym in ("XYZ", "QRS", "SPY"):
+        alpaca_bars(raw / "fetched" / day.isoformat() / "bars" / f"{sym}.json", sym, day, ["09:30", "09:31"])
+    if tape:
+        t0 = dt.datetime.combine(day, dt.time(9, 59, 50), x.NY).astimezone(dt.UTC)
+        rows = {
+            "recv_ns": [1, 2, 3, 4],
+            "tick": [1, 2, 3, 4],
+            "tier": [1, 1, 1, 2],
+            "symbol": [c_call, c_call, far, c_put],
+            "bid": [1.20, 1.25, 0.5, 0.80],
+            "ask": [1.30, 1.35, 0.6, 0.90],
+            "bid_size": [10, 12, 1, None],
+            "ask_size": [8, 9, 1, 4],
+            "quote_ts": [t0, t0 + dt.timedelta(seconds=5), t0, t0 + dt.timedelta(minutes=4)],
+            "volume": [120, 150, 10, 700],
+            "delta": [0.4, 0.41, 0.3, -0.35],
+        }
+        tdir = raw / "tape" / day.isoformat()
+        tdir.mkdir(parents=True)
+        pq.write_table(pa.table(rows), tdir / "option-0000.parquet")
+        pq.write_table(
+            pa.table({"symbol": [c_call, far], "open_interest": [2500, 10]}), tdir / "open_interest-0000.parquet"
+        )
+    return raw
+
+
+def clone_args(raw: Path, out: Path, cal: Path, session: dt.date = DAY) -> list[str]:
+    return [
+        "options_clone",
+        "--raw",
+        str(raw),
+        "--out",
+        str(out),
+        "--cut-date",
+        "2026-12-05",
+        "--calendar",
+        str(cal),
+        "--bars-feed",
+        "sip",
+        "--session",
+        session.isoformat(),
+    ]
+
+
+def test_options_clone_session_loads_through_the_harness(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    raw = clone_raw(tmp_path)
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 0
+    day_dir = out / "options_clone" / DAY.isoformat()
+    inputs = load_session(day_dir)
+    ref = load_reference(day_dir)
+    plan = inputs.plan
+    exp = "2026-11-27"
+    c_call = occ("XYZ", dt.date(2026, 11, 27), "C", 100)
+    c_put = occ("XYZ", dt.date(2026, 11, 27), "P", 95)
+
+    assert plan["names"] == ["QRS", "XYZ"] and plan["expiry"] == {"XYZ": exp, "QRS": DAY.isoformat()}
+    assert plan["expiry_days"] == ["QRS"] and plan["half_day"] is False
+    assert plan["macro"] == [{"date": "2026-11-26", "time_et": "08:30", "name": "release"}]
+    assert plan["earnings"][0]["symbol"] == "XYZ"
+    assert [m["name"] for m in plan["marks"]["XYZ"]] == ["PMKL", "PMKH", "PDH"]  # sorted by price
+    assert plan["contracts"][c_call] == {"volume": 150, "open_interest": 2500}
+    assert plan["contracts"][c_put] == {"volume": 700, "open_interest": 0}
+    assert plan["state_blocks"] == {"QRS": {"10:02": {"open-position": "XYZ"}}}
+    assert set(inputs.quotes) == {c_call, c_put}  # the other expiry is left out
+    assert [q.bid for q in inputs.quotes[c_call]] == [Decimal("1.2"), Decimal("1.25")]
+    assert inputs.quotes[c_put][0].bid_size == 0  # a missing size reads as zero
+    assert set(inputs.bars) == {"XYZ", "QRS", "SPY"}
+
+    assert [(c.key, c.rank) for c in ref.candidates] == [("QRS", 1), ("XYZ", 2)]
+    assert sorted((s.key, s.code) for s in ref.signals) == [
+        ("QRS", "bounce_call_pmkh"),  # at 10:02 and again at 10:04: one signal per bar
+        ("QRS", "bounce_call_pmkh"),
+        ("QRS", "break_out_put_pdl"),
+        ("XYZ", "bounce_call_pmkl"),
+    ]
+    ents = {(e.key, e.at.astimezone(x.NY).strftime("%H:%M")): e for e in ref.entries}
+    e_xyz = ents[("XYZ", "10:00")]
+    assert e_xyz.enter and e_xyz.reason == "entered" and e_xyz.side == "long"
+    assert (e_xyz.entry_level, e_xyz.stop_level, e_xyz.target_level) == (
+        Decimal("99.0"),
+        Decimal("98.0"),
+        Decimal("101.25"),
+    )
+    e_q1 = ents[("QRS", "10:02")]
+    assert not e_q1.enter and e_q1.reason == "open_position" and e_q1.side == "short" and e_q1.stop_level is None
+    e_q2 = ents[("QRS", "10:04")]
+    assert e_q2.enter and e_q2.reason == "entered" and e_q2.stop_level is None  # the broker refused: no plan file
+
+    manifest = json.loads((day_dir / "manifest.json").read_text())
+    assert manifest["feeds"] == {"stocks": "sip", "options": "opra"}
+    counts = manifest["extraction"]["counts"]
+    assert counts["already_signals"] == 1 and counts["broker_refused"] == 1 and counts["plan_unmatched"] == 1
+    assert counts["marks_checked"] == 4 and counts["marks_mismatch"] == 0 and counts["state_block_bars"] == 1
+    assert manifest["extraction"]["sources"]["quotes"] == "lab_tape_opra"
+    printed = capsys.readouterr().out
+    assert "XYZ" not in printed and c_call not in printed
+
+
+def test_options_clone_refuses_marks_that_disagree_with_the_premarket_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = clone_raw(tmp_path)
+    mpath = raw / "marks" / f"{DAY.isoformat()}.json"
+    doc = json.loads(mpath.read_text())
+    doc["XYZ"][0]["price"] = 101.5
+    mpath.write_text(json.dumps(doc), encoding="utf-8")
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "marks_disagree_with_premarket_row"
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
+
+
+@pytest.mark.parametrize(
+    ("marks", "tape", "code"),
+    [(False, True, "marks_missing"), (True, False, "no_option_quotes")],
+)
+def test_options_clone_skips_without_marks_or_option_quotes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], marks: bool, tape: bool, code: str
+) -> None:
+    raw = clone_raw(tmp_path, marks=marks, tape=tape)
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+
+
+def test_options_clone_half_day_flag_comes_from_the_calendar(tmp_path: Path) -> None:
+    half = dt.date(2026, 11, 28)
+    raw = clone_raw(tmp_path, day=half)
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path), session=half)) == 0
+    assert load_session(out / "options_clone" / half.isoformat()).plan["half_day"] is True
+
+
+# ---- pieces ------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("spread:wide", "spread_wide"),
+        ("Open-Position", "open_position"),
+        ("", "fallback"),
+        ("9", "fallback"),
+        ("a" * 60, "a" * 41),
+    ],
+)
+def test_code_normalisation(text: str, want: str) -> None:
+    assert x.code(text, "fallback") == want
+
+
+def test_jsonable_turns_pandas_shapes_into_json() -> None:
+    doc = x.jsonable({"d": dt.date(2026, 1, 2), "f": float("nan"), "dec": Decimal("1.5"), "l": (1, 2)})
+    assert doc == {"d": "2026-01-02", "f": None, "dec": 1.5, "l": [1, 2]}
+    json.dumps(doc)
+
+
+def test_when_reads_both_journal_timestamp_shapes() -> None:
+    a = x.when("2026-11-25 14:35:00+00:00")
+    b = x.when("2026-11-25T14:35:00Z")
+    assert a == b == dt.datetime(2026, 11, 25, 14, 35, tzinfo=dt.UTC)
+    assert x.when("2026-11-25T14:35:00") is None  # naive stamps are refused
