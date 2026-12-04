@@ -78,11 +78,11 @@ those, the sessions whose production logic the port matches are:
 
 | Engine | Comparable from | Why not earlier | Why not later | Full sessions to 2026-12-04 |
 |---|---|---|---|---|
-| Gap Hunter | 2026-11-24 (gap rule), 2026-11-25 (rotation rule) | the gap rule armed on 2026-11-22; rotation on 2026-11-25; the pool files exist from 2026-11-22 | production switched to its momentum rules on 2026-12-03 (v2) and 2026-12-04 (v3), which the port does not have | 5 (11-24, 11-25, 11-26, 12-01, 12-02; 11-28 is a half day) |
-| Options clone | 2026-11-19 | SIP-only stock feed from 2026-11-19; finished 2-minute bars from 2026-11-17; the desk's names from 2026-11-23 | — | about 10 (11-27 closed, 11-28 half day) |
+| Gap Hunter | 2026-11-23 (gap rule), 2026-11-25 (rotation rule) | the gap rule armed on 2026-11-22 for the next session; rotation on 2026-11-25; the pool files exist from 2026-11-22 | production switched to its momentum rules on 2026-12-03 (v2) and 2026-12-04 (v3), which the port does not have | at most 6 (11-23, 11-24 gap; 11-25, 11-30, 12-01, 12-02 rotation; 11-26 closed, 11-27 a half day) |
+| Options clone | 2026-11-19 | SIP-only stock feed from 2026-11-19; finished 2-minute bars from 2026-11-17; the desk's names from 2026-11-23 | — | 10 (11-19, 11-20, 11-23, 11-24, 11-25, 11-30, 12-01 to 12-04; 11-26 closed, 11-27 a half day) |
 
 So both experiments are `insufficient` under the pre-registered 20-session rule today. The clone reaches 20 full
-sessions around 2026-12-18 if the port keeps matching production. Gap Hunter cannot reach 20 under the ported
+sessions on 2026-12-18 (ten more sessions from 12-07) if the port keeps matching production. Gap Hunter cannot reach 20 under the ported
 rules; following production's later rules is a registered decision for the owner, not a replay matter.
 
 ## 3. The owner's procedure
@@ -179,11 +179,11 @@ pre-market high and low by more than 1e-4).
 ### 3.5 Convert
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py gap_hunter --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --funnel ../quantdesk-gap-hunter/config/funnel.yaml --trial <gap-trial-id>=gap --trial <rotation-trial-id>=rotation --session 2026-11-24 --session 2026-11-25 --session 2026-11-26 --session 2026-12-01 --session 2026-12-02
+cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py gap_hunter --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --funnel ../quantdesk-gap-hunter/config/funnel.yaml --trial <gap-trial-id>=gap --trial <rotation-trial-id>=rotation --session 2026-11-23 --session 2026-11-24 --session 2026-11-25 --session 2026-11-30 --session 2026-12-01 --session 2026-12-02
 ```
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --session 2026-11-19 --session 2026-11-20 --session 2026-11-21 --session 2026-11-24 --session 2026-11-25 --session 2026-11-26 --session 2026-12-01 --session 2026-12-02 --session 2026-12-03 --session 2026-12-04
+cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --session 2026-11-19 --session 2026-11-20 --session 2026-11-23 --session 2026-11-24 --session 2026-11-25 --session 2026-11-30 --session 2026-12-01 --session 2026-12-02 --session 2026-12-03 --session 2026-12-04
 ```
 
 The trial ids are the `trial` values of the `armed` rows (the production hypothesis ids of the gap and rotation
@@ -220,6 +220,10 @@ Results section takes the verdict and the counts.
 - The gap rows of trials that are not in the trial map are counted (`rows_other_trial`) and left out.
 
 ## 5. What a replay cannot show, even with every file
+
+- **Decision-change codes.** Neither decider emits the QD-DEC-0001 decision-change codes, so a bar the clone
+  refuses on a gate production does not have (`halt`, `expiry-day`, its shock pause) is a `changed` entry decision,
+  never an excused one, until the engine emits the code (a follow-up in the engine repository).
 
 - **Quote visibility timing.** Production saw one quote at one instant; the replay sees the vendor's full history
   and takes the latest at or before the decision time. A quote that reached production late shows up early here.

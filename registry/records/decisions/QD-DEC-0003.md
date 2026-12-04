@@ -37,14 +37,15 @@ so it is registered here before any session is converted or viewed.
    2-minute bars. The trial ids are passed to the converter on the command line and are not written in this
    repository.
 4. **Levels only for orders production sent.** The reference `stop_level` and `target_level` exist only for an
-   entered signal (from the plan file). A refused signal's levels are `None` in the reference, and the engine
-   emits them only when it enters; the parity `levels` category therefore counts entered decisions only.
+   entered signal (from the plan file). A refused signal's levels are `None` in the reference, and the clone
+   decider emits them only when it enters (its replay PR); parity compares the levels of every matched entry
+   decision, so a refused one matches on its entry level alone.
 5. **Broker refusals are entries.** A decision line with `action: entry-refused` records a decision to enter that
    the order route refused. It counts as `enter: true` in the reference and is counted separately
    (`broker_refused`) in the manifest.
 6. **One converter commit per session.** `manifest.extraction.converter` records the converter's commit; a
    session converted again gets a new directory (the converter refuses to overwrite one).
-7. **The verdict rule is unchanged.** 20-of-20 stands. With the comparable windows at about 5 (Gap Hunter) and 10
+7. **The verdict rule is unchanged.** 20-of-20 stands. With the comparable windows at most 6 (Gap Hunter) and 10
    (clone) full sessions on 2026-12-05, a run today records `insufficient` for both; it is not a pass and not a
    fail. Whether to run now (an early read of the counts, verdict `insufficient`) or wait until 20 sessions exist
    is the owner's call: `<owner-set>`.
