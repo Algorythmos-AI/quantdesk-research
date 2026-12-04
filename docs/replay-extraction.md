@@ -196,12 +196,13 @@ sits at `<out>/<engine>/extraction/<date>.json`.
 
 ### 3.6 Replay
 
-`qd-research` is the harness's console script (`make install` puts this repository's commit into the shared venv;
-`python -m quantdesk_research.jobs.cli` has no entry point and does nothing). The engine's package is found through
-`PYTHONPATH`; the owner runs it from the merged commit of each engine.
+`qd-research` is the harness's console script. The copy in the shared venv is the pinned install the engine
+repositories require (`requirements-dev-extra.txt`), so `src` goes first on `PYTHONPATH` to run this checkout's
+commit; the engine's package follows. `python -m quantdesk_research.jobs.cli` has no entry point and does nothing.
+The owner runs each engine from its merged commit.
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory
 ```
 
 The clone's decider takes its config; until a `factory()` exists in that repository (a follow-up), a five-line
