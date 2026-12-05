@@ -95,6 +95,10 @@ decision_changes:
   heading: Entries are day orders with a short TTL
   definition: Entries are day orders carrying a time to live of 1 to 600 seconds; a resting entry is withdrawn when it expires.
   reference: config/risk.yaml and src/wt/live/runner_s.py at 96b66c09 set no time to live on an entry order; the paper entry rests until it fills, is cancelled, or the session ends.
+- code: levels_bars_quality
+  heading: Levels need clean bars
+  definition: A root whose pre-market minutes or daily bars carry any `BARS_GAP`, `BARS_GAP_UNCHECKED` or `SPLIT_SUSPECT` code is excluded from the day's candidates and its levels are not computed.
+  reference: src/wt/live/runner_o.py and src/wt/options/levels.py at 96b66c09 compute levels from whatever bars return, with no quality check.
 ---
 
 ## Context
@@ -107,7 +111,7 @@ be explained away as "execution". This record fixes the list before the first re
 
 ## Decision
 
-Eleven execution differences and seventeen decision changes are registered below, each under its own heading and its own code. They are the only
+Eleven execution differences and eighteen decision changes are registered below, each under its own heading and its own code. They are the only
 differences a golden replay may report as execution differences.
 
 The rule that applies them:
@@ -259,6 +263,10 @@ The engine's own 10-second quote-age gate holds, and market-data's `usable: true
 ## Entries are day orders with a short TTL
 
 Entries are day orders carrying a time to live of 1 to 600 seconds; a resting entry is withdrawn when it expires. Code: `entry_tif_day_ttl`. Paper desk: config/risk.yaml and src/wt/live/runner_s.py at 96b66c09 set no time to live on an entry order; the paper entry rests until it fills, is cancelled, or the session ends.
+
+## Levels need clean bars
+
+A root whose pre-market minutes or daily bars carry any `BARS_GAP`, `BARS_GAP_UNCHECKED` or `SPLIT_SUSPECT` code is excluded from the day's candidates and its levels are not computed. Code: `levels_bars_quality`. Paper desk: src/wt/live/runner_o.py and src/wt/options/levels.py at 96b66c09 compute levels from whatever bars return, with no quality check.
 
 ## Consequences
 
