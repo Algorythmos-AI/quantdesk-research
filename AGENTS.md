@@ -22,7 +22,7 @@ approved plan first; where they conflict with this file, the org rules win.
 6. **Branches and releases.** Work on a branch from `origin/integration`; open the PR into `integration` only when
    `make ci` passes, let the `ci` checks (`test` and `image`) pass, squash-merge. The owner merges. `main` is the
    release branch: it takes only a release PR from `integration`, merged by the owner with a merge commit, never
-   squashed. No release has been cut yet; the first waits on the `qd-deploy-notify` decision in quantdesk-infra.
+   squashed. The first release (#6, 2026-12-06) is on `main`; nothing from this repository runs on the host yet.
 7. **One shared venv:** `../.venv`. Never create a venv per repository. Use `uv pip install`, never `uv pip sync`.
 8. **Times.** Market logic in `America/New_York` via `zoneinfo`; storage in UTC ISO-8601 with an offset; never naive.
 9. **No symbol, price level or account number in a report, a page or a log line.** Logs are one JSON event per line.

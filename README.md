@@ -46,10 +46,9 @@ listening port. The image holds the source and `registry/`; the data directories
 
 `integration` is the default branch: branch from `origin/integration`, open the PR into `integration`, let the `ci`
 checks (`test` and `image`) pass, squash-merge. `main` is the release branch: it takes only a release PR from
-`integration`, merged by the owner with a merge commit, never squashed. No release has been cut yet (`main` holds the
-initial commit). Nothing from this repository runs on the host yet (see above), so `main` does not change what runs;
-the first release waits on the `qd-deploy-notify` decision in quantdesk-infra (it compares the host against the `:main`
-tag).
+`integration`, merged by the owner with a merge commit, never squashed. The first release PR (#6, 2026-12-06) was merged
+as `f2ba1b6`. Nothing from this repository runs on the host yet (see above), so `main` does not change what runs;
+quantdesk-infra's `qd-deploy-notify` compares the host against the `:main` tag once an app is deployed.
 
 ## What it never does
 
