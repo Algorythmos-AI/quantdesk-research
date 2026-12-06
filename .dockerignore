@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.hypothesis
+__pycache__
+*.pyc
+tests
+docs
+out
+requirements-dev.in
+requirements-dev.txt
+Makefile

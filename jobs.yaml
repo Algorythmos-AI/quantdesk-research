@@ -1,0 +1,18 @@
+# Scheduled work of quantdesk-research, in the shape quantdesk-infra's bin/qd-render-units reads (jobs.schema.json).
+# Calendars are New York time, written without a zone. Output goes under /data. A missing input exits 3, so the
+# calendar gate that skips non-session days belongs to the scheduler, not to the job.
+jobs:
+  - name: tca
+    calendar: "Mon..Fri 17:30"
+    project: research
+    service: job
+    args: ["--data", "/data/research/in", "--out", "/data/research/reports", "tca"]
+    timeout_s: 1200
+    memory_max: 1G
+  - name: drift
+    calendar: "Mon..Fri 17:30"
+    project: research
+    service: job
+    args: ["--data", "/data/research/in", "--out", "/data/research/reports", "drift"]
+    timeout_s: 1200
+    memory_max: 1G
