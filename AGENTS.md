@@ -19,8 +19,10 @@ approved plan first; where they conflict with this file, the org rules win.
    Author and committer `skalaliya <skalaliya@gmail.com>`.
 5. **Python 3.12, `mypy --strict`, ruff, pytest, hypothesis.** Requirements are hash-locked with
    `uv pip compile --generate-hashes`. Tests run with the network blocked.
-6. **Branches.** Work on a branch from `integration`; open the PR into `integration` only when `make ci` passes. The
-   owner merges.
+6. **Branches and releases.** Work on a branch from `origin/integration`; open the PR into `integration` only when
+   `make ci` passes, let the `ci` checks (`test` and `image`) pass, squash-merge. The owner merges. `main` is the
+   release branch: it takes only a release PR from `integration`, merged by the owner with a merge commit, never
+   squashed. No release has been cut yet; the first waits on the `qd-deploy-notify` decision in quantdesk-infra.
 7. **One shared venv:** `../.venv`. Never create a venv per repository. Use `uv pip install`, never `uv pip sync`.
 8. **Times.** Market logic in `America/New_York` via `zoneinfo`; storage in UTC ISO-8601 with an offset; never naive.
 9. **No symbol, price level or account number in a report, a page or a log line.** Logs are one JSON event per line.
@@ -37,8 +39,8 @@ never see a key, reach the host or the cloud project, arm trading, or place an o
 
 ```
 registry/        records, templates, forbidden patterns
-scripts/         registry.py, check_contracts.py, check_image.sh
+scripts/         registry.py, check_contracts.py, check_image.sh, extract_replay_inputs.py
 src/quantdesk_research/{registry,replay,tca,attribution,drift,reports,jobs,schemas}
 tests/           synthetic data and test doubles live here only
-docs/            replay-inputs.md
+docs/            replay-inputs.md, replay-extraction.md
 ```
