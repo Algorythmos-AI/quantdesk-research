@@ -2,8 +2,9 @@
 
 A golden replay drives an engine's decision function over recorded sessions and compares what it decides with what
 production decided on the same inputs. This page defines the directory the replay reads. The inputs are copies of
-production's backups, taken read-only and arranged by the owner or by an extraction job that lives outside this
-repository. This repository never reaches production and never holds a credential.
+production's backups, taken read-only by the owner and arranged by the converter
+`scripts/extract_replay_inputs.py` (owner-run; its output stays outside this repository). The procedure is in
+`docs/replay-extraction.md`. This repository never reaches production and never holds a credential.
 
 ## Layout
 

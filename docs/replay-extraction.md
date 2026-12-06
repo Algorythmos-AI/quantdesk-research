@@ -28,11 +28,11 @@ Production is read at `origin/integration` of the paper lab as of 2026-12-05; th
 | `plan.half_day` | the broker calendar at run time | not recorded | — | `--calendar` |
 | `plan.macro`, `plan.earnings` | `config/events/macro_events.csv`, `earnings.csv` in git at the release that ran | git | n/a | `events/<date>/` = those two files at that release (`git show <release>:config/events/…`) |
 | `plan.halts` | not recorded (no halt row exists) | — | — | none; a halt the engine would have seen is an open gap |
-| `plan.marks` | the levels production read at arm time: per name, the dashboard's **options edition** for the session (`level_source[root] == "edition"`, the usual case since the desk's names began), else its own daily-bar levels (`tape`); the pre-market high and low are kept exactly (`premarket` row `high_low`); `level_diffs` records where the edition and the bars disagreed by more than 0.05 | the `names` row (which source) and the `premarket` row (PMKH/PMKL); the edition itself is **not in restic**: the dashboard keeps a copy of every edition it received, per session, in its private store (`options/copies/<session>/<receipt>-<run>.json`) | partly | `editions/<date>.json` = the session's edition copies, the latest received at or before the `names` row's time (what the arm read), read with the engine's `levels.names`/`strong` exactly as production read it (`--engine-config`); `marks/<date>.json` from the engine's helper only for `tape` names, checked against the `premarket` row |
+| `plan.marks` | the levels production read at arm time: per name, the dashboard's **options edition** for the session (`level_source[root] == "edition"`, the usual case since the desk's names began), else its own daily-bar levels (`tape`); the pre-market high and low are kept exactly (`premarket` row `high_low`); `level_diffs` records where the edition and the bars disagreed by more than 0.05 | the `names` row (which source) and the `premarket` row (PMKH/PMKL); the edition itself is **not in restic**: the dashboard keeps a copy of every edition it received, per session, in its private store (under `<blob-prefix>`, per session) | partly | `editions/<date>.json` = the session's edition copies, the latest received at or before the `names` row's time (what the arm read), read with the engine's `levels.names`/`strong` exactly as production read it (`--engine-config`); `marks/<date>.json` from the engine's helper only for `tape` names, checked against the `premarket` row |
 | `plan.contracts` | the chain at decision time: **not persisted** | — | no | the lab tape's `volume` (max over the day) and `open_interest` parts |
 | `plan.state_blocks` | the runner's state blocks per bar (an open position, a latch, a pause, the kill switch), named in each decision line's `gates` | `var/options/decisions/<date>.jsonl` | yes | lifted per (root, bar) where a block gate has `ok: false` |
 | `bars/<ROOT>.jsonl`, `bars/SPY.jsonl` | 1-minute bars: **not persisted** | — | no | the owner's SIP fetch |
-| `quotes/<OCC>.jsonl` | option quotes: **not persisted** by the clone. The lab tape records the focus names' option quotes (tier 1: strike within 3 %, ask ≤ 3.00, ≤ 5 sessions to expiry; a row per change, every 5 s) to a separate bucket. The clone keeps, per order it sent, `quoted_bid`, `quoted_ask`, `quote_age_s` (`entry_sent` row) and, per decision line, the chosen contract's expiry, delta and whether its greeks were modelled (`contract`) | R2 `wt-lab-tape`, `tape/<session>/<part>`; journal | no (its own bucket, not in restic); yes | `tape/<date>/option-*.parquet`, filtered to the names' expiries; the `entry_sent` quotes are the cross-check of the tape at the entry times |
+| `quotes/<OCC>.jsonl` | option quotes: **not persisted** by the clone. The lab tape records the focus names' option quotes (tier 1: strike within 3 %, ask ≤ 3.00, ≤ 5 sessions to expiry; a row per change, every 5 s) to a separate bucket. The clone keeps, per order it sent, `quoted_bid`, `quoted_ask`, `quote_age_s` (`entry_sent` row) and, per decision line, the chosen contract's expiry, delta and whether its greeks were modelled (`contract`) | `<tape-bucket>`, per session and part; journal | no (its own bucket, not in restic); yes | `tape/<date>/option-*.parquet`, filtered to the names' expiries; the `entry_sent` quotes are the cross-check of the tape at the entry times |
 | reference signals | each decision line's `signals[]`: `setup`, `side`, `level`, `entry`, `gates`, `reason`; a line written again after a restart marks `already` | decision lines | yes | code `setup_side_level`, at = the bar end; `already` signals skipped |
 | reference entries | the line's `action`: `entered`, `entry-refused` (the decision was to enter; the order was refused), `signal-refused`, `no-setup` | decision lines | yes | one per line with signals; `entered`/`entry-refused` enter |
 | reference stop and target | only for an order it sent: `invalidation`, `next_level` of the plan file | `var/options/plans/plan_<date>-O-<n>.json` | yes | matched on (root, signal_bar, setup, side); none for a refused signal |
@@ -65,11 +65,14 @@ Rows the port does not know: the momentum rules (`code` m1, m2; `mom_scan` rows)
 
 ### 1.3 The backups themselves
 
-`wt.ops.backup` runs restic nightly over `var`, `data/live` and `logs` of `/home/wt/trading` with tags
-`nightly` and `role:<role>` and `--host <WT_HOST_ID>`; on Fridays `data/` as a whole is added, which is where the
-pool and pre-market parquet files live. The repository is `s3:https://<account>.r2.cloudflarestorage.com/wt-backups`
-with `RESTIC_PASSWORD` and R2 keys as `AWS_*`. The lab tape is uploaded write-once to the bucket `wt-lab-tape` with
-its own token and is not in restic. Nothing in either bucket is written by this procedure.
+`wt.ops.backup` runs restic nightly over `var`, `data/live` and `logs` of `<host-checkout>` with the owner's
+backup tags and host id; on Fridays `data/` as a whole is added, which is where the pool and pre-market parquet
+files live. The restic repository is `<backup-repository>` (the bucket `<backup-bucket>`) with `RESTIC_PASSWORD` and
+the bucket keys as `AWS_*`. The lab tape is uploaded write-once to the bucket `<tape-bucket>` with its own token and
+is not in restic. Nothing in either bucket is written by this procedure.
+
+The owner's concrete values (host checkout, tags, host id, bucket names, endpoint, Blob prefix) live in the private
+handbook.
 
 ## 2. Which sessions can be replayed at all
 
@@ -96,8 +99,8 @@ production host login.
 
 ### 3.1 Tokens (owner only)
 
-Create, in the Cloudflare account that holds the buckets, an R2 API token with **Object Read only** on `wt-backups`
-(and a second one on `wt-lab-tape` for the clone). Put them in the shell as `AWS_ACCESS_KEY_ID`,
+Create, in the Cloudflare account that holds the buckets, an R2 API token with **Object Read only** on `<backup-bucket>`
+(and a second one on `<tape-bucket>` for the clone). Put them in the shell as `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, plus `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` from the owner's Passwords. Revoke both
 tokens when the extraction is done. `restic` is not installed on the Mac (`brew install restic`); `rclone` is.
 
@@ -109,7 +112,7 @@ mkdir -p "$RAW"
 ```
 
 ```bash
-restic --no-lock snapshots --tag nightly --json | python3 -I -c 'import json,sys; [print(s["short_id"], s["time"][:10], ",".join(s["tags"])) for s in json.load(sys.stdin)]' | tail -30
+restic --no-lock snapshots --tag <backup-tag> --json | python3 -I -c 'import json,sys; [print(s["short_id"], s["time"][:10], ",".join(s["tags"])) for s in json.load(sys.stdin)]' | tail -30
 ```
 
 Pick the newest snapshot `SNAP` taken after the last session in the window (nightly snapshots hold every earlier
@@ -117,15 +120,15 @@ session's journal rows and decision lines; the pool parquet files need a **Frida
 restore, so nothing unexpected comes back:
 
 ```bash
-restic --no-lock ls "$SNAP" /home/wt/trading/data/live /home/wt/trading/var/options | head -50
+restic --no-lock ls "$SNAP" <host-checkout>/data/live <host-checkout>/var/options | head -50
 ```
 
 ```bash
-restic --no-lock restore "$SNAP" --target "$RAW/restore" --include /home/wt/trading/data/live/smallcap_journal.jsonl --include /home/wt/trading/data/live/options_journal.jsonl --include /home/wt/trading/var/options/decisions --include /home/wt/trading/var/options/plans --include /home/wt/trading/var/options/names --include /home/wt/trading/data/candidates_live --include /home/wt/trading/data/pm_bars_live
+restic --no-lock restore "$SNAP" --target "$RAW/restore" --include <host-checkout>/data/live/smallcap_journal.jsonl --include <host-checkout>/data/live/options_journal.jsonl --include <host-checkout>/var/options/decisions --include <host-checkout>/var/options/plans --include <host-checkout>/var/options/names --include <host-checkout>/data/candidates_live --include <host-checkout>/data/pm_bars_live
 ```
 
 ```bash
-ln -s restore/home/wt/trading/data "$RAW/data" && ln -s restore/home/wt/trading/var "$RAW/var"
+ln -s restore<host-checkout>/data "$RAW/data" && ln -s restore<host-checkout>/var "$RAW/var"
 ```
 
 Do not open the restored folders in Finder before converting: a `.DS_Store` placed inside a session directory
@@ -135,12 +138,12 @@ itself and only hashes what it wrote.
 ### 3.3 Clone first: the edition copies production read (owner only)
 
 The dashboard keeps every options edition it received, per session, in its private Blob store under
-`options/copies/<session>/`. The clone read the latest one up at its arm (about 09:00–09:25 New York); the converter
+`<blob-prefix>/<session>/`. The clone read the latest one up at its arm (about 09:00–09:25 New York); the converter
 picks that copy by the `names` row's time. The store's token is the dashboard project's `BLOB_READ_WRITE_TOKEN`
 (a read-write token: use it on your Mac only, for this listing and these downloads, nothing else):
 
 ```bash
-mkdir -p "$RAW/editions" && vercel blob list --prefix "options/copies/$D/" --rw-token "$BLOB_TOKEN" --limit 100
+mkdir -p "$RAW/editions" && vercel blob list --prefix "<blob-prefix>/$D/" --rw-token "$BLOB_TOKEN" --limit 100
 ```
 
 Download every listed copy of the session (the private store wants the token as a bearer header) into one folder,
@@ -191,14 +194,14 @@ them from the journal and only converts what it finds under `fetched/`.)
 ### 3.5 Clone: the lab tape, the event files and the marks of `tape` names
 
 ```bash
-rclone copy "r2lab:wt-lab-tape/tape/$D" "$RAW/tape/$D" --include "option-*.parquet" --include "open_interest-*.parquet" --include manifest.json
+rclone copy "<tape-remote>:<tape-bucket>/<tape-prefix>/$D" "$RAW/tape/$D" --include "option-*.parquet" --include "open_interest-*.parquet" --include manifest.json
 ```
 
 The event files at the release that ran the session (the `armed` row's `release_commit`, or the production `main`
 history for that date):
 
 ```bash
-mkdir -p "$RAW/events/$D" && for f in macro_events.csv earnings.csv; do git -C ~/trading show "<release-commit>:config/events/$f" > "$RAW/events/$D/$f"; done
+mkdir -p "$RAW/events/$D" && for f in macro_events.csv earnings.csv; do git -C <production-checkout> show "<release-commit>:config/events/$f" > "$RAW/events/$D/$f"; done
 ```
 
 Marks of names whose `level_source` is `tape` (production built them from daily bars itself): `marks/<D>.json` as

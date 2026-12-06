@@ -1,7 +1,7 @@
 """Fail when a contract file differs from `contracts.lock.json`.
 
 The lock has two groups of files, each with a sha256:
-  vendored   files copied from quantdesk-core's `contracts/` at `core_sha` (empty until core's first release is pinned)
+  vendored   files copied from quantdesk-core's `contracts/` at `core_sha`
   own        contracts this repository publishes for its consumers (quantdesk-api vendors the report schema)
 
 `python scripts/check_contracts.py --update` rewrites the hashes of the files already listed; adding a file to the
