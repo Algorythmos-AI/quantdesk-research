@@ -252,7 +252,9 @@ def test_registered_codes_come_from_the_decision_record(repo_root: Path) -> None
 CHANGES = {"quote_max_age": "Quote age blocks an entry"}
 
 
-def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None:
+def test_a_decision_change_code_labels_only_its_own_key_and_never_makes_a_session_pass() -> None:
+    # QD-EXP-0001/0002: "A decision-field difference is a failure whatever its code." The candidate writes its own
+    # notes, so a code it attaches can label a difference, never excuse it
     t = trace()
     flipped = TraceData(
         t.engine,
@@ -263,7 +265,7 @@ def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None
         (ExecutionNote("k1", "quote_max_age"),),
     )
     p = compare(t, flipped, REGISTERED, CHANGES)
-    assert p.passed
+    assert not p.passed and not p.identical
     assert p.categories["entry_decisions"].excused == 1 and p.categories["entry_decisions"].changed == 0
     assert p.decision_change_counts == {"quote_max_age": 1} and not p.unregistered_counts
     # without the registered change the same trace fails, and the note on another key excuses nothing
@@ -274,7 +276,7 @@ def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None
     assert not compare(t, other, REGISTERED, CHANGES).passed
 
 
-def test_an_excused_level_difference_is_counted_as_excused() -> None:
+def test_a_labelled_level_difference_is_counted_apart_and_still_fails() -> None:
     t = trace()
     e = t.entries[0]
     moved = EntryDecision(e.key, e.at, e.enter, e.reason, e.side, e.entry_level, Decimal("9.00"), e.target_level)
@@ -282,4 +284,4 @@ def test_an_excused_level_difference_is_counted_as_excused() -> None:
         t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), (ExecutionNote("k1", "quote_max_age"),)
     )
     p = compare(t, c, REGISTERED, CHANGES)
-    assert p.passed and p.categories["levels"].excused == 1 and p.level_changes["stop"] == 0
+    assert not p.passed and p.categories["levels"].excused == 1 and p.level_changes["stop"] == 0
