@@ -212,7 +212,8 @@ def test_harness_passes_an_engine_that_matches_and_counts_sessions(tmp_path: Pat
     for n in range(20, 22):
         write_session(tmp_path, dt.date(2026, 11, n))
     r = replay_engine(tmp_path, "gap_hunter", ReferenceEngine(), REGISTERED, required_sessions=2)
-    assert r.verdict == "pass" and len(r.sessions) == 2
+    # every session passes, but two are not the pre-registered 20: never a pass, whatever the caller asks for
+    assert all(s.passed for s in r.sessions) and len(r.sessions) == 2 and r.verdict == "insufficient"
 
 
 def test_fewer_sessions_than_required_is_insufficient_not_a_pass(tmp_path: Path) -> None:
@@ -225,7 +226,8 @@ def test_harness_fails_on_a_stop_level_change_and_on_an_unregistered_code(tmp_pa
     write_session(tmp_path)
     assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("stop"), REGISTERED, 1).verdict == "fail"
     assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("unregistered"), REGISTERED, 1).verdict == "fail"
-    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED, 1).verdict == "pass"
+    noted = replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED, 1)
+    assert all(s.passed for s in noted.sessions) and noted.verdict == "insufficient"  # 1 < the floor of 20
 
 
 def test_a_decision_function_that_is_not_pure_is_refused(tmp_path: Path) -> None:
@@ -252,7 +254,9 @@ def test_registered_codes_come_from_the_decision_record(repo_root: Path) -> None
 CHANGES = {"quote_max_age": "Quote age blocks an entry"}
 
 
-def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None:
+def test_a_decision_change_code_labels_only_its_own_key_and_never_makes_a_session_pass() -> None:
+    # QD-EXP-0001/0002: "A decision-field difference is a failure whatever its code." The candidate writes its own
+    # notes, so a code it attaches can label a difference, never excuse it
     t = trace()
     flipped = TraceData(
         t.engine,
@@ -263,7 +267,7 @@ def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None
         (ExecutionNote("k1", "quote_max_age"),),
     )
     p = compare(t, flipped, REGISTERED, CHANGES)
-    assert p.passed
+    assert not p.passed and not p.identical
     assert p.categories["entry_decisions"].excused == 1 and p.categories["entry_decisions"].changed == 0
     assert p.decision_change_counts == {"quote_max_age": 1} and not p.unregistered_counts
     # without the registered change the same trace fails, and the note on another key excuses nothing
@@ -274,7 +278,7 @@ def test_a_decision_change_code_excuses_only_the_key_it_is_attached_to() -> None
     assert not compare(t, other, REGISTERED, CHANGES).passed
 
 
-def test_an_excused_level_difference_is_counted_as_excused() -> None:
+def test_a_labelled_level_difference_is_counted_apart_and_still_fails() -> None:
     t = trace()
     e = t.entries[0]
     moved = EntryDecision(e.key, e.at, e.enter, e.reason, e.side, e.entry_level, Decimal("9.00"), e.target_level)
@@ -282,4 +286,4 @@ def test_an_excused_level_difference_is_counted_as_excused() -> None:
         t.engine, t.session, t.candidates, t.signals, (moved, t.entries[1]), (ExecutionNote("k1", "quote_max_age"),)
     )
     p = compare(t, c, REGISTERED, CHANGES)
-    assert p.passed and p.categories["levels"].excused == 1 and p.level_changes["stop"] == 0
+    assert not p.passed and p.categories["levels"].excused == 1 and p.level_changes["stop"] == 0

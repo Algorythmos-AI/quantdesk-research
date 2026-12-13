@@ -65,7 +65,8 @@ def test_all_four_kinds_render_and_validate(tmp_path: Path) -> None:
     for d in docs:
         validate(d)
         assert json.loads(dump(d)) == d
-    assert docs[3]["replay"]["verdict"] == "pass"
+    assert docs[3]["replay"]["verdict"] == "insufficient"  # one session is below the pre-registered 20
+    assert parity.required_sessions == 20  # the report states the floor it applied, not the 1 asked for
     assert docs[0]["generated_at"] == "2026-11-20T22:30:12Z"
 
 
@@ -292,10 +293,11 @@ def test_replay_job_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Pat
         "replay",
         "--engine",
         "gap_hunter",
-        "--required-sessions",
-        "1",
     ]
-    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine"], now=NOW) == 0
+    # one recorded session against the pre-registered 20: run and reported, never a pass
+    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine"], now=NOW) == 1
     assert re.search(r"replay_parity", str(next(out.rglob("*.json"))))
-    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine", "--required-sessions", "5"], now=NOW) == 1
+    # QD-EXP-0001/0002 fix 20 sessions in advance: a smaller requirement is refused, not run
+    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine", "--required-sessions", "1"], now=NOW) == 2
+    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine", "--required-sessions", "21"], now=NOW) == 1
     assert job_main([*base, "--decider", "nope.nothing:Thing"], now=NOW) == 2

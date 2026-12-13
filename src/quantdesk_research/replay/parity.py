@@ -24,6 +24,9 @@ class TraceError(ValueError):
     """A trace that cannot be compared (a key used twice, a session or engine that does not match)."""
 
 
+MIN_SESSIONS = 20  # pre-registered in QD-EXP-0001/0002; the floor of every verdict
+
+
 @dataclass(frozen=True)
 class CategoryParity:
     reference: int
@@ -32,11 +35,13 @@ class CategoryParity:
     missing: int  # in the reference, not in the candidate
     extra: int  # in the candidate, not in the reference
     changed: int  # same key, different content
-    excused: int = 0  # differences on keys carrying a registered decision-change code; not counted above
+    excused: int = 0  # differences on keys carrying a registered decision-change code; counted apart, still failures
 
     @property
     def identical(self) -> bool:
-        return self.missing == 0 and self.extra == 0 and self.changed == 0
+        # QD-EXP-0001/0002: a decision-field difference is a failure whatever its code. The codes come from the
+        # candidate's own notes, so they label a difference for the report; they never excuse it
+        return self.missing == 0 and self.extra == 0 and self.changed == 0 and self.excused == 0
 
 
 @dataclass(frozen=True)
@@ -67,10 +72,15 @@ class ParityReport:
     registered_decision_changes: tuple[str, ...] = ()
     notes: Mapping[str, int] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # the gate this report applies, and the one it states: never below the pre-registered floor
+        object.__setattr__(self, "required_sessions", max(self.required_sessions, MIN_SESSIONS))
+
     @property
     def verdict(self) -> Verdict:
         if any(not s.passed for s in self.sessions):
             return "fail"
+        # QD-EXP-0001/0002 fix 20 sessions in advance: no caller may ask for fewer and get a pass
         if len(self.sessions) < self.required_sessions:
             return "insufficient"
         return "pass"
@@ -146,7 +156,8 @@ def compare(
 
     `registered` maps each QD-DEC-0001 execution-difference code to its heading. `decision_changes` maps each
     pre-registered decision-change code the same way: a note with such a code on a key excuses the differences of that
-    key in the decision fields (they are counted as `excused`, not as failures); it excuses nothing for other keys.
+    key in the decision fields as `excused`, counted apart but still a failure (QD-EXP-0001/0002); it labels nothing for
+    other keys.
     """
     changes = decision_changes or {}
     ref, cand = freeze(reference), freeze(candidate)

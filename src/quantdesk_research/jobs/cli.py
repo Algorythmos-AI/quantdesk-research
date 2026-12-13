@@ -35,6 +35,7 @@ from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
 from quantdesk_research.registry import decision_changes, execution_differences, load_records
 from quantdesk_research.replay import EngineError, ReplayInputError, TraceError, replay_engine
+from quantdesk_research.replay.harness import REQUIRED_SESSIONS
 from quantdesk_research.reports import (
     ReportError,
     attribution_report,
@@ -174,6 +175,10 @@ def _factory(spec: str) -> Callable[[], Any]:
 
 
 def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, str], changes: dict[str, str]) -> int:
+    if args.required_sessions < REQUIRED_SESSIONS:
+        # QD-EXP-0001/0002 fix the number of sessions in advance; a run may not lower it after seeing results
+        log("required_sessions_below_floor", engine=args.engine, floor=REQUIRED_SESSIONS)
+        return EXIT_USAGE
     try:
         decider = _factory(args.decider)()
     except (ImportError, AttributeError, ValueError, TypeError):
@@ -207,7 +212,7 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     rp = sub.add_parser("replay")
     rp.add_argument("--engine", choices=ENGINES, required=True)
     rp.add_argument("--decider", required=True, help="module:factory returning a SessionDecider")
-    rp.add_argument("--required-sessions", type=int, default=20)
+    rp.add_argument("--required-sessions", type=int, default=REQUIRED_SESSIONS, help="at least the pre-registered 20")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
