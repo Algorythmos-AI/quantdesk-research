@@ -72,12 +72,16 @@ class ParityReport:
     registered_decision_changes: tuple[str, ...] = ()
     notes: Mapping[str, int] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # the gate this report applies, and the one it states: never below the pre-registered floor
+        object.__setattr__(self, "required_sessions", max(self.required_sessions, MIN_SESSIONS))
+
     @property
     def verdict(self) -> Verdict:
         if any(not s.passed for s in self.sessions):
             return "fail"
         # QD-EXP-0001/0002 fix 20 sessions in advance: no caller may ask for fewer and get a pass
-        if len(self.sessions) < max(self.required_sessions, MIN_SESSIONS):
+        if len(self.sessions) < self.required_sessions:
             return "insufficient"
         return "pass"
 
