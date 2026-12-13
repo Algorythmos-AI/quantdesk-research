@@ -212,7 +212,8 @@ def test_harness_passes_an_engine_that_matches_and_counts_sessions(tmp_path: Pat
     for n in range(20, 22):
         write_session(tmp_path, dt.date(2026, 11, n))
     r = replay_engine(tmp_path, "gap_hunter", ReferenceEngine(), REGISTERED, required_sessions=2)
-    assert r.verdict == "pass" and len(r.sessions) == 2
+    # every session passes, but two are not the pre-registered 20: never a pass, whatever the caller asks for
+    assert all(s.passed for s in r.sessions) and len(r.sessions) == 2 and r.verdict == "insufficient"
 
 
 def test_fewer_sessions_than_required_is_insufficient_not_a_pass(tmp_path: Path) -> None:
@@ -225,7 +226,8 @@ def test_harness_fails_on_a_stop_level_change_and_on_an_unregistered_code(tmp_pa
     write_session(tmp_path)
     assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("stop"), REGISTERED, 1).verdict == "fail"
     assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("unregistered"), REGISTERED, 1).verdict == "fail"
-    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED, 1).verdict == "pass"
+    noted = replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED, 1)
+    assert all(s.passed for s in noted.sessions) and noted.verdict == "insufficient"  # 1 < the floor of 20
 
 
 def test_a_decision_function_that_is_not_pure_is_refused(tmp_path: Path) -> None:

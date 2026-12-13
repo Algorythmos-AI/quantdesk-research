@@ -120,13 +120,16 @@ only the codes registered in QD-DEC-0001.
 
 Run: `qd-research --data <root> --out <out> replay --engine gap_hunter --decider <module>:<factory>`.
 Exit 0 only when the verdict is `pass` (every session identical in its four decision fields, every execution
-difference under a registered code, and at least `--required-sessions` sessions, 20 by default).
+difference under a registered code, and at least 20 sessions: the pre-registered floor, which neither
+`--required-sessions` nor a library caller can lower).
 
 ## Parity rules
 
 - Candidates, signals, entry decisions, and the entry, stop and target levels must be identical. A difference in any of
   them fails the session, whatever code an engine attaches.
-- A decision-change code (the second list in QD-DEC-0001) on a key excuses that key's decision-field differences; they are counted as `excused` in each category and listed per code, never hidden.
+- A decision-change code (the second list in QD-DEC-0001) on a key labels that key's decision-field differences: they
+  are counted apart as `excused` in each category and listed per code, and they still fail the session (QD-EXP-0001/0002:
+  a decision-field difference is a failure whatever its code; the candidate writes its own notes).
 - Execution notes are counted per code from QD-DEC-0001 and are never failures. A code not registered there fails the
   session.
 - Fewer sessions than required is `insufficient`, not a pass.

@@ -24,6 +24,9 @@ class TraceError(ValueError):
     """A trace that cannot be compared (a key used twice, a session or engine that does not match)."""
 
 
+MIN_SESSIONS = 20  # pre-registered in QD-EXP-0001/0002; the floor of every verdict
+
+
 @dataclass(frozen=True)
 class CategoryParity:
     reference: int
@@ -73,7 +76,8 @@ class ParityReport:
     def verdict(self) -> Verdict:
         if any(not s.passed for s in self.sessions):
             return "fail"
-        if len(self.sessions) < self.required_sessions:
+        # QD-EXP-0001/0002 fix 20 sessions in advance: no caller may ask for fewer and get a pass
+        if len(self.sessions) < max(self.required_sessions, MIN_SESSIONS):
             return "insufficient"
         return "pass"
 
