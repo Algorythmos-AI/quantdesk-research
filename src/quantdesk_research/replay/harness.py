@@ -6,10 +6,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from quantdesk_research.replay.loader import list_sessions, load_reference, load_session
-from quantdesk_research.replay.parity import ParityReport, SessionParity, TraceError, compare
+from quantdesk_research.replay.parity import MIN_SESSIONS, ParityReport, SessionParity, TraceError, compare
 from quantdesk_research.replay.protocol import SessionDecider, SessionInputs, freeze
 
-REQUIRED_SESSIONS = 20
+REQUIRED_SESSIONS = MIN_SESSIONS  # one number: the pre-registered floor
 
 
 class EngineError(Exception):

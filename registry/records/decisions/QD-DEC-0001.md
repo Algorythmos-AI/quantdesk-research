@@ -119,9 +119,10 @@ The rule that applies them:
 1. A replay compares four things between a reference trace and a candidate trace: the candidates, the signals, the
    entry decisions, and the stop and target levels. They must be identical. They are decision fields.
 2. A difference in a decision field is a failure, whatever code an engine attaches to it. A code from the execution
-   list never excuses a decision field. The one exception is a code from the decision-change list below, and it
-   excuses only the differences on the key it is attached to; the replay counts them as `excused`, session by
-   session, so the owner sees how many decisions were changed on purpose.
+   list never excuses a decision field, and neither does a code from the decision-change list below: such a code
+   only labels the differences on the key it is attached to. The replay counts them apart as `excused`, session by
+   session, so the owner sees how many decisions were changed on purpose, and the session still fails
+   (QD-EXP-0001/0002; the candidate writes its own notes, so it cannot excuse itself).
 3. Everything else is an execution field: order structure, order timing, order quantity, and what the gateway
    refuses to send. A difference there is counted under the code of the heading below that explains it, and is not a
    failure.

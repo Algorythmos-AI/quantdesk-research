@@ -65,7 +65,8 @@ def test_all_four_kinds_render_and_validate(tmp_path: Path) -> None:
     for d in docs:
         validate(d)
         assert json.loads(dump(d)) == d
-    assert docs[3]["replay"]["verdict"] == "pass"
+    assert docs[3]["replay"]["verdict"] == "insufficient"  # one session is below the pre-registered 20
+    assert parity.required_sessions == 20  # the report states the floor it applied, not the 1 asked for
     assert docs[0]["generated_at"] == "2026-11-20T22:30:12Z"
 
 
