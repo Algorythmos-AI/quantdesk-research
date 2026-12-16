@@ -674,7 +674,8 @@ def tape_quotes(
             sym = r.get("symbol")
             oi = num(r.get("open_interest"))
             if wanted_contract(sym) and oi is not None:
-                info.setdefault(str(sym), {"volume": 0, "open_interest": 0})["open_interest"] = int(oi)
+                ci = info.setdefault(str(sym), {"volume": 0, "open_interest": 0})
+                ci["open_interest"] = max(int(ci["open_interest"]), int(oi))  # QD-DEC-0003: the tape's maximum for the day
     return quotes, info, dropped
 
 

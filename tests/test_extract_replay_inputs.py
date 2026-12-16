@@ -589,6 +589,8 @@ def clone_raw(
         pq.write_table(
             pa.table({"symbol": [c_call, far], "open_interest": [2500, 10]}), tdir / "open_interest-0000.parquet"
         )
+        # a later, lower reading: QD-DEC-0003 takes the day's maximum, not the last row
+        pq.write_table(pa.table({"symbol": [c_call], "open_interest": [900]}), tdir / "open_interest-0001.parquet")
     return raw
 
 
