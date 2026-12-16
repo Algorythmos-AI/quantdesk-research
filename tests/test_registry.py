@@ -31,7 +31,14 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
     assert validate_repo(repo_root) == []
     recs, _ = load_records(repo_root)
     assert {r.id for r in recs} == {"QD-DEC-0001", "QD-DEC-0002", "QD-DEC-0003", "QD-EXP-0001", "QD-EXP-0002"}
-    assert all(r.status == "PROPOSED" for r in recs)
+    # The owner accepted these three in writing on 2026-12-17; any other change of status must change this line too.
+    assert {r.id: r.status for r in recs} == {
+        "QD-DEC-0001": "ACCEPTED",
+        "QD-DEC-0002": "PROPOSED",
+        "QD-DEC-0003": "ACCEPTED",
+        "QD-EXP-0001": "PROPOSED",
+        "QD-EXP-0002": "ACCEPTED",
+    }
 
 
 def test_real_experiments_name_a_decision(repo_root: Path) -> None:

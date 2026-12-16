@@ -1,7 +1,7 @@
 ---
 id: QD-DEC-0003
 title: What a golden replay reads when the backups hold less than the layout assumes
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-05"
 ---
 
