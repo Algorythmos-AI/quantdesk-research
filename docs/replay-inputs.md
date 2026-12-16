@@ -118,7 +118,9 @@ class SessionDecider(Protocol):
 whose traces differ. The trace's `execution_notes` name where the live gateway differs from the paper desk, using
 only the codes registered in QD-DEC-0001.
 
-Run: `qd-research --data <root> --out <out> replay --engine gap_hunter --decider <module>:<factory>`.
+Run: `qd-research --data <root> --out <out> replay --engine gap_hunter --decider <module>:<factory> --cut-date YYYY-MM-DD`.
+The run is refused before any replay unless every manifest carries that cut date, every session is before it, and
+there are exactly the required sessions; a report is written once and never overwritten.
 Exit 0 only when the verdict is `pass` (every session identical in its four decision fields, every execution
 difference under a registered code, and at least 20 sessions: the pre-registered floor, which neither
 `--required-sessions` nor a library caller can lower).

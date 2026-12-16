@@ -27,7 +27,7 @@ from quantdesk_research.replay.protocol import (
     Signal,
     TraceData,
 )
-from tests.builders import DAY, T0, ReferenceEngine, trace, write_session
+from tests.builders import DAY, T0, ReferenceEngine, trace, write_session, write_sessions
 
 REGISTERED = {"oto_stop_leg": "OTO entries with a stop leg", "collared_exit": "Collared exits"}
 
@@ -223,11 +223,18 @@ def test_fewer_sessions_than_required_is_insufficient_not_a_pass(tmp_path: Path)
 
 
 def test_harness_fails_on_a_stop_level_change_and_on_an_unregistered_code(tmp_path: Path) -> None:
+    write_sessions(tmp_path)
+    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("stop"), REGISTERED).verdict == "fail"
+    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("unregistered"), REGISTERED).verdict == "fail"
+    noted = replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED)
+    assert all(s.passed for s in noted.sessions) and noted.verdict == "pass"  # 20 of 20, a registered note only
+
+
+def test_fewer_sessions_than_required_is_insufficient_even_when_a_session_failed(tmp_path: Path) -> None:
+    """QD-EXP-0002 rule 4: fewer than 20 sessions is reported as insufficient, whatever any of them showed."""
     write_session(tmp_path)
-    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("stop"), REGISTERED, 1).verdict == "fail"
-    assert replay_engine(tmp_path, "gap_hunter", ReferenceEngine("unregistered"), REGISTERED, 1).verdict == "fail"
-    noted = replay_engine(tmp_path, "gap_hunter", ReferenceEngine("note"), REGISTERED, 1)
-    assert all(s.passed for s in noted.sessions) and noted.verdict == "insufficient"  # 1 < the floor of 20
+    r = replay_engine(tmp_path, "gap_hunter", ReferenceEngine("stop"), REGISTERED)
+    assert not r.sessions[0].passed and r.verdict == "insufficient"
 
 
 def test_a_decision_function_that_is_not_pure_is_refused(tmp_path: Path) -> None:
