@@ -81,8 +81,12 @@ Two consequences of the selection rule, which takes "the 20 most recent regular 
    decides items 2 and 3, because they change what the records would pre-register.
 2. **Production's options logic over the window.** QD-DEC-0003 rule 3 counts a session only if production's decision
    rules that day are the ported ones (the port is pinned at 2026-11-28). That the clone's sessions from 2026-11-19 to
-   2026-12-18 all ran logic the port matches has not been checked since p3-result.md (2026-12-05). This note does not
-   check it: which sessions count is the owner's decision, taken before the records are accepted.
+   2026-12-18 all ran logic the port matches was not checked in p3-result.md (2026-12-05). At the owner's request it
+   was checked on 2026-12-16, read-only, and the result is kept privately: no production change in the window alters
+   the four decision fields as the replay compares them. Two assumptions remain, and both are checkable: each session
+   ran production's `integration` head (the `armed` row's `release_commit`), and 2026-11-19 ran the SIP feed (the
+   converter refuses a session whose `armed` row lacks it). Which sessions count stays the owner's decision, taken
+   before the records are accepted.
 3. **Decision changes fail by design.** QD-DEC-0001 registers deliberate decision changes the live clone makes and the
    paper desk did not: shock pause, halt pause, expiry-day cutoff, 5-second quote age, the `usable` flag, malformed
    event rows. options-clone's `docs/differences.md` (items 1–4) says a golden replay reports them as failures, because
