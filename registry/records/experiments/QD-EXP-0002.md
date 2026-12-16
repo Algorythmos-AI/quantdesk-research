@@ -41,7 +41,7 @@ result is recorded with it, once, from the same run's parity report, and decides
 
 - Every difference in a decision field (missing, extra or changed, in candidates, signals, entry decisions or levels,
   over all sessions of the run) is either **labelled** or **unlabelled**.
-  - **Labelled** means it sits on a name that carries, in that session's candidate trace, a decision-change code
+  - **Labelled** means its key (the name) carries, in that session's candidate trace, a decision-change code
     registered in QD-DEC-0001; the parity report counts it as `excused`. The code names the deliberate change it
     may come from. It never excuses the difference: the session still fails.
   - **Unlabelled** means every other difference: the report's `missing`, `extra` and `changed` counts.
@@ -54,9 +54,11 @@ result is recorded with it, once, from the same run's parity report, and decides
 - An execution note with a code registered in neither list of QD-DEC-0001 fails its session, as above, and is
   reported apart from both counts.
 - A label is per name and session, as the engine emits it. A labelled count therefore says that a registered change
-  was in play on that name that day, not that it caused each difference. Before this experiment runs, the clone's
-  decider emitted no decision-change code: had it run so, every decision-field difference would have been
-  unlabelled. The engine release the run uses is named in the Results section.
+  was in play on that name that day, not that it caused each difference.
+- The secondary result needs an engine that emits the registered decision-change codes. The Results section names
+  the engine release the run used and whether it emits them. If it emits none, the secondary result is written as
+  "not available: the engine emits no decision-change codes", with the difference counts per category, and no
+  difference is called a port bug on that run.
 
 ## Run record
 
