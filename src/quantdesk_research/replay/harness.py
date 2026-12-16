@@ -51,7 +51,8 @@ def check_run(root: Path, engine: str, cut_date: dt.date, required_sessions: int
         if day >= cut_date:
             raise RunRefused("session_not_before_cut_date")
         days.append(day)
-    if len(days) != required_sessions:
+    if len(days) != required_sessions or len(days) > REQUIRED_SESSIONS:
+        # QD-EXP-0002 fixes 20: a larger sample is not the registered one, whatever the command line asks for
         raise RunRefused("sessions_not_exactly_required")
     return days
 

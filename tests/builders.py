@@ -110,6 +110,11 @@ def write_sessions(root: Path, n: int = 20, engine: str = "gap_hunter", cut_date
     return days
 
 
+def failing_engine() -> ReferenceEngine:
+    """A decider factory for the command line: every session's stop level moves, so every session fails."""
+    return ReferenceEngine("stop")
+
+
 class ReferenceEngine:
     """A toy engine for the harness tests: returns the same trace as the reference, optionally altered."""
 

@@ -277,9 +277,10 @@ no session is dropped or added to fit). An unreadable manifest exits 4.
 Reports go to `<out>/replay_parity/<engine>/<run-date>.json` (counts and codes only). A result is written once: if
 that file exists the run is refused (exit 2, `report_exists`) and the report is left as it was. The report's schema is
 a published contract, so the cut date and the session dates are in the `replay_done` log line. Reports are not
-committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means `pass`;
-`insufficient` and `fail` exit 1 and the report says which. With fewer sessions than required the verdict is
-`insufficient` even when a session failed (QD-EXP-0002 rule 4).
+committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means `pass`, 1 `fail`
+(the report says which sessions). The command never writes `insufficient`: with fewer than 20 sessions it refuses
+the run instead, so no early count is read. `insufficient` remains the library verdict (`ParityReport`) for fewer
+sessions than required, even when a session failed (QD-EXP-0002 rule 4).
 
 On 2026-12-05 both engines' own test fixtures were taken through this whole chain (production-shaped files →
 converter → loader → decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`. Since #10 and

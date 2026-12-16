@@ -312,6 +312,12 @@ def test_replay_job_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Pat
     argv = _replay_argv(root, tmp_path / "o4", repo_root, "--cut-date", CUT)
     argv[argv.index("tests.builders:ReferenceEngine")] = "nope.nothing:Thing"
     assert job_main(argv, now=NOW) == 2
+    # 20 sessions that each fail: run, reported as `fail`, exit 1
+    argv = _replay_argv(root, tmp_path / "o5", repo_root, "--cut-date", CUT)
+    argv[argv.index("tests.builders:ReferenceEngine")] = "tests.builders:failing_engine"
+    assert job_main(argv, now=NOW) == 1
+    report = json.loads(next((tmp_path / "o5").rglob("*.json")).read_text())
+    assert report["replay"]["verdict"] == "fail" and report["replay"]["sessions_total"] == 20
 
 
 @pytest.mark.parametrize("cut", [None, "20261219", "2026-12-19T00:00", "2026-13-01"])
@@ -321,6 +327,18 @@ def test_replay_job_needs_a_canonical_cut_date(tmp_path: Path, repo_root: Path, 
     out = tmp_path / "out"
     extra = () if cut is None else ("--cut-date", cut)
     assert job_main(_replay_argv(root, out, repo_root, *extra), now=NOW) == 2
+    assert not out.exists()
+
+
+def test_replay_job_refuses_more_than_20_sessions_whatever_it_asks_for(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "replays"
+    write_sessions(root, 21)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT, "--required-sessions", "21"), now=NOW) == 2
+    refused = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
+    assert [e["code"] for e in refused] == ["sessions_not_exactly_required"]
     assert not out.exists()
 
 

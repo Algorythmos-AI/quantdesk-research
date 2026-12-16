@@ -120,10 +120,10 @@ only the codes registered in QD-DEC-0001.
 
 Run: `qd-research --data <root> --out <out> replay --engine gap_hunter --decider <module>:<factory> --cut-date YYYY-MM-DD`.
 The run is refused before any replay unless every manifest carries that cut date, every session is before it, and
-there are exactly the required sessions; a report is written once and never overwritten.
-Exit 0 only when the verdict is `pass` (every session identical in its four decision fields, every execution
-difference under a registered code, and at least 20 sessions: the pre-registered floor, which neither
-`--required-sessions` nor a library caller can lower).
+there are exactly the pre-registered 20 sessions (more or fewer is refused); a report is written once and never
+overwritten. Exit 0 only when the verdict is `pass` (every session identical in its four decision fields and every
+execution difference under a registered code); exit 1 on `fail`. The 20 is a floor that neither
+`--required-sessions` nor a library caller can lower; a library caller with fewer gets `insufficient`.
 
 ## Parity rules
 
@@ -134,7 +134,7 @@ difference under a registered code, and at least 20 sessions: the pre-registered
   a decision-field difference is a failure whatever its code; the candidate writes its own notes).
 - Execution notes are counted per code from QD-DEC-0001 and are never failures. A code not registered there fails the
   session.
-- Fewer sessions than required is `insufficient`, not a pass.
+- Fewer sessions than required is `insufficient`, not a pass (the `replay` command refuses such a run before it starts).
 - Quantity is not part of a trace.
 
 ## Job inputs (TCA, attribution, drift)
