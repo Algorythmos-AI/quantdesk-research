@@ -56,15 +56,20 @@ Two consequences of the selection rule, which takes "the 20 most recent regular 
   and the daily bars for the marks helper), from the restored journal. It prints counts only.
 - **Synthetic round trip at the floor of 20.** Twenty synthetic sessions dated on the calendar above were decided by
   the real `quantdesk_options_clone.replay:factory`. The trace was written back in production's decision-line shape,
-  turned into the reference by the converter's own `clone_reference`, and written with its `SessionWriter`. Results:
+  turned into the reference by the converter's own `clone_reference`, and written with its `SessionWriter`; the plan,
+  bars and quotes were written directly, not through `extract_replay_inputs.py`. Results:
   - the mapping was identical on 20 of 20 sessions (526 signals and 502 entry decisions, 3 sessions with none);
   - `qd-research … replay --engine options_clone --decider quantdesk_options_clone.replay:factory` at the default
     floor printed `verdict: pass` and exited 0.
 
   Controls: the same run with 19 sessions gave `insufficient` (exit 1); one changed reason gave `fail` (exit 1);
-  `--required-sessions 1` was refused (exit 2). None of the synthetic entry decisions entered, so the stop and target
-  mapping of an entered signal is covered by the converter's unit tests, not by this round trip. The round trip proves
-  the mapping and the commands, not production parity.
+  `--required-sessions 1` was refused (exit 2).
+
+  What it covers: the decision-line mapping of candidates, signals and refused entry decisions, the harness command
+  line with the real factory, and the floor. What it does not cover: the converter command itself (journal to plan,
+  tape parquet, edition and helper marks, state blocks), which the converter's unit tests cover one session at a time;
+  and an entered signal's stop and target, since no synthetic decision entered. It proves nothing about production
+  parity.
 - The clone decider and today's harness agree on the trace protocol (the run above used research `src` first on the path;
   options-clone pins an older research commit for its own tests only).
 - `docs/replay-extraction.md` is corrected here: the cut date and session list in §3.6, the factory in §3.7, and the
@@ -74,12 +79,10 @@ Two consequences of the selection rule, which takes "the 20 most recent regular 
 
 1. The owner's written acceptance or amendment of QD-EXP-0002, QD-DEC-0003 and QD-DEC-0001. Before that, the owner
    decides items 2 and 3, because they change what the records would pre-register.
-2. **Production's options logic after 2026-11-19.** QD-DEC-0003 rule 3 counts a session only if production's decision
-   rules that day are the ported ones (the port is pinned at 2026-11-28). Production's options runner, options package
-   and options configuration received changes on several days between 2026-11-19 and 2026-11-28, and on 2026-11-29,
-   11-30, 12-04, 12-08 and 12-09 (commit dates on its integration branch). This note does not classify them: whether
-   any changed a decision, and which sessions ran which release, is for the owner to decide or to have classified.
-   p3-result.md (2026-12-05) predates the 12-08 and 12-09 changes.
+2. **Production's options logic over the window.** QD-DEC-0003 rule 3 counts a session only if production's decision
+   rules that day are the ported ones (the port is pinned at 2026-11-28). That the clone's sessions from 2026-11-19 to
+   2026-12-18 all ran logic the port matches has not been checked since p3-result.md (2026-12-05). This note does not
+   check it: which sessions count is the owner's decision, taken before the records are accepted.
 3. **Decision changes fail by design.** QD-DEC-0001 registers deliberate decision changes the live clone makes and the
    paper desk did not: shock pause, halt pause, expiry-day cutoff, 5-second quote age, the `usable` flag, malformed
    event rows. options-clone's `docs/differences.md` (items 1–4) says a golden replay reports them as failures, because
@@ -87,11 +90,13 @@ Two consequences of the selection rule, which takes "the 20 most recent regular 
    it, so any session on which one of them bites is not identical, and QD-EXP-0002's 20-of-20 rule makes the run a
    `fail`. The decider does not yet emit these codes, so such differences would also be unlabelled. Emitting them
    touches the decision module of the live path, so it is not done here.
-4. The cut date (owner-set; see §2).
-5. Merge research#13 and research#14.
-6. After 2026-12-18 is sealed: the owner's command sheet (restore, edition copies, fetch list, SIP bars, daily bars
+4. Whether a session with `edition` names and no edition copy may fall back to the marks helper (§5); today it is
+   refused.
+5. The cut date (owner-set; see §2).
+6. Merge research#13 and research#14.
+7. After 2026-12-18 is sealed: the owner's command sheet (restore, edition copies, fetch list, SIP bars, daily bars
    for `tape` names, tape parts, event files, sha256 manifest, revoke).
-7. Check the fetched folder against the manifest and QD-DEC-0003's sources; convert; replay once; write QD-EXP-0002's
+8. Check the fetched folder against the manifest and QD-DEC-0003's sources; convert; replay once; write QD-EXP-0002's
    Results section once.
 
 ## 5. Where this differs from p3-result.md
@@ -100,5 +105,9 @@ Two consequences of the selection rule, which takes "the 20 most recent regular 
 - "Both engines' fixtures … `pass` through the harness command line": that run used `--required-sessions 1`, which the
   command line has refused since research#10 and #12. The clone's round trip has been redone at 20 sessions (§3).
 - The converter's pre-market order was wrong (§3); p3-result.md's "21 tests load its output" did not catch it.
+- `docs/replay-extraction.md` §3.3 says a session with no edition copy falls back to the marks helper for every name.
+  The converter does not: an `edition` name without a copy refuses the session (`edition_missing`), as QD-DEC-0003
+  rule 1 declares no fallback. With no slack (§2), one such session makes the run `insufficient`. research#14 flags it
+  per session before anything is fetched; whether to declare a fallback is the owner's decision.
 - "Comparable from 2026-11-19" with no end assumes production's options logic did not change after the port; see §4
   item 2.
