@@ -31,8 +31,9 @@ make image-check # docker build, then the check that the image holds no test dou
 ```
 
 Jobs: `docker run <image> --data /data/research/in --out /data/research/reports tca --date 2026-11-20` (also `drift`, `attribution`, and
-`replay --engine options_clone --decider module:factory`). Exit codes: 0 done, 1 replay verdict not `pass` (`fail` or
-`insufficient`), 2 usage, 3 an input is missing, 4 an input
+`replay --engine options_clone --decider module:factory --cut-date YYYY-MM-DD`). Exit codes: 0 done, 1 replay verdict `fail`, 2 usage or a
+replay refused before it ran (sessions not exactly the registered 20, a manifest with another cut date, a report
+already written), 3 an input is missing, 4 an input
 cannot be read, 5 a report did not match the schema. A missing input is never a quiet success.
 
 ## How it is deployed

@@ -13,7 +13,8 @@ Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.
 
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
 QD-DEC-0001) cannot be read;
-5 a report did not match the schema; 2 a command line error. A missing input is never a quiet success: on a market
+5 a report did not match the schema; 2 a command line error, or a replay refused before it ran (its sessions do
+not match the pre-registration, or its report already exists). A missing input is never a quiet success: on a market
 holiday the scheduler's calendar gate (infra) is what skips the job.
 """
 
@@ -34,7 +35,7 @@ from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
 from quantdesk_research.registry import decision_changes, execution_differences, load_records
-from quantdesk_research.replay import EngineError, ReplayInputError, TraceError, replay_engine
+from quantdesk_research.replay import EngineError, ReplayInputError, RunRefused, TraceError, check_run, replay_engine
 from quantdesk_research.replay.harness import REQUIRED_SESSIONS
 from quantdesk_research.reports import (
     ReportError,
@@ -179,6 +180,23 @@ def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, st
         # QD-EXP-0001/0002 fix the number of sessions in advance; a run may not lower it after seeing results
         log("required_sessions_below_floor", engine=args.engine, floor=REQUIRED_SESSIONS)
         return EXIT_USAGE
+    if args.required_sessions > REQUIRED_SESSIONS:
+        # nor raise it: the registered sample is exactly 20, so a larger requirement is a different experiment
+        log("required_sessions_not_registered", engine=args.engine, registered=REQUIRED_SESSIONS)
+        return EXIT_USAGE
+    target = args.out / "replay_parity" / args.engine / f"{now.date().isoformat()}.json"
+    if target.exists():
+        # a result is written once (AGENTS.md rule 10): a second run of the day is refused, never written over the first
+        log("report_exists", kind="replay_parity", engine=args.engine)
+        return EXIT_USAGE
+    try:
+        days = check_run(args.data, args.engine, args.cut_date, args.required_sessions)
+    except RunRefused as e:
+        log("replay_refused", engine=args.engine, code=e.code, cut_date=args.cut_date.isoformat())
+        return EXIT_USAGE
+    except ReplayInputError as e:
+        log("replay_failed", engine=args.engine, code=e.code)
+        return EXIT_UNREADABLE
     try:
         decider = _factory(args.decider)()
     except (ImportError, AttributeError, ValueError, TypeError):
@@ -186,18 +204,31 @@ def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, st
         return EXIT_USAGE
     try:
         result = replay_engine(args.data, args.engine, decider, registered, args.required_sessions, changes)
-        write_report(
-            args.out / "replay_parity" / args.engine / f"{now.date().isoformat()}.json",
-            parity_report(result, now),
-        )
+        write_report(target, parity_report(result, now))
     except (ReplayInputError, EngineError, TraceError) as e:
         log("replay_failed", engine=args.engine, code=getattr(e, "code", e.__class__.__name__))
         return EXIT_UNREADABLE
     except ReportError:
         log("report_invalid", kind="replay_parity", engine=args.engine)
         return EXIT_REPORT
-    log("replay_done", engine=args.engine, verdict=result.verdict, sessions=len(result.sessions))
+    # the report's schema is a published contract (quantdesk-api vendors it): the cut date and the session list go here
+    log(
+        "replay_done",
+        engine=args.engine,
+        verdict=result.verdict,
+        sessions=len(result.sessions),
+        cut_date=args.cut_date.isoformat(),
+        session_dates=[d.isoformat() for d in days],
+    )
     return EXIT_OK if result.verdict == "pass" else 1
+
+
+def _cut_date(text: str) -> dt.date:
+    """Only the canonical YYYY-MM-DD: `date.fromisoformat` also reads `20261219`, which no manifest carries."""
+    day = dt.date.fromisoformat(text)
+    if day.isoformat() != text:
+        raise ValueError("cut_date")
+    return day
 
 
 def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> int:
@@ -213,6 +244,12 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     rp.add_argument("--engine", choices=ENGINES, required=True)
     rp.add_argument("--decider", required=True, help="module:factory returning a SessionDecider")
     rp.add_argument("--required-sessions", type=int, default=REQUIRED_SESSIONS, help="at least the pre-registered 20")
+    rp.add_argument(
+        "--cut-date",
+        type=_cut_date,
+        required=True,
+        help="YYYY-MM-DD: the cut every manifest carries; sessions are before it, exactly --required-sessions of them",
+    )
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:

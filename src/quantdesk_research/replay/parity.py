@@ -78,11 +78,12 @@ class ParityReport:
 
     @property
     def verdict(self) -> Verdict:
-        if any(not s.passed for s in self.sessions):
-            return "fail"
-        # QD-EXP-0001/0002 fix 20 sessions in advance: no caller may ask for fewer and get a pass
+        # QD-EXP-0002 rule 4: with fewer sessions than the pre-registered 20 the run is insufficient, whatever any of
+        # them showed; QD-EXP-0001/0002 fix the number in advance, so no caller may ask for fewer and get a pass
         if len(self.sessions) < self.required_sessions:
             return "insufficient"
+        if any(not s.passed for s in self.sessions):
+            return "fail"
         return "pass"
 
 
