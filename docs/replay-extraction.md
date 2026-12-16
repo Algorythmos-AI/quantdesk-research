@@ -78,7 +78,7 @@ handbook.
 
 The experiments select "the 20 most recent regular full sessions before the cut date for which production's
 backups hold every input". Read literally against §1, **no session qualifies for either engine**: minute bars,
-quote streams, option chains and the clone's marks are not in the backups. QD-DEC-0003 (PROPOSED) declares the
+quote streams, option chains and the clone's marks are not in the backups. QD-DEC-0003 (accepted 2026-12-17) declares the
 substitutes: the owner's vendor re-fetch of SIP bars and quotes, the lab tape for option quotes, the engine's marks
 helper checked against the recorded pre-market high and low, and the recorded state blocks as plan input. With
 those, the sessions whose production logic the port matches are:

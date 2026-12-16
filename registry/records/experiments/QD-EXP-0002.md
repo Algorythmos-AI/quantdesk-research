@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0002
 title: Golden replay parity of Options Clone decisions on 20 historical sessions
-status: PROPOSED
+status: ACCEPTED
 date: "2026-11-29"
 decision: QD-DEC-0001
 hypotheses: []
