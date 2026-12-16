@@ -223,7 +223,7 @@ The trial ids are the `trial` values of the `armed` rows (the production hypothe
 trials); they are passed here and recorded nowhere in this repository. The converter prints one JSON line per
 session: `session_extracted` with counts, or `session_skipped` with a code (`no_bars`, `marks_missing`,
 `no_option_quotes`, `trial_not_ported`, `feed_not_allowed`, `not_a_session`, `after_cut_date`,
-`already_extracted`, `edition_missing`, `premarket_missing`, …). A skipped session leaves nothing behind; an extracted one is never overwritten. The
+`already_extracted`, `edition_missing`, `premarket_missing`, `premarket_inverted`, …). A skipped session leaves nothing behind; an extracted one is never overwritten. The
 manifest records the converter's commit, the declared source of every input and the counts; a counts-only copy
 sits at `<out>/<engine>/extraction/<date>.json`.
 

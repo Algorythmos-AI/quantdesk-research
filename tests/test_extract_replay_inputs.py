@@ -400,7 +400,7 @@ def clone_raw(
             "event": "premarket",
             "session": day.isoformat(),
             "window": "04:00-09:30",
-            "high_low": {"XYZ": [98.5, 101.25], "QRS": [49.0, 50.5]},
+            "high_low": {"XYZ": [101.25, 98.5], "QRS": [50.5, 49.0]},  # [high, low], as production writes it
             "minutes": 330,
         },
         {"ts": ny(day, "10:02"), "event": "entry_sent", "session": day.isoformat(), "trade_id": "t1", "symbol": c_call},
@@ -768,3 +768,38 @@ def test_options_clone_refuses_an_edition_name_without_the_edition_or_the_config
     (raw / "editions" / f"{DAY.isoformat()}.json").unlink()
     assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "edition_missing"
+
+
+def _set_premarket(raw: Path, high_low: dict[str, list[float]]) -> None:
+    path = raw / "data" / "live" / "options_journal.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for r in rows:
+        if r.get("event") == "premarket":
+            r["high_low"] = high_low
+    write_jsonl(path, rows)
+
+
+def test_options_clone_reads_the_premarket_row_as_high_then_low(tmp_path: Path) -> None:
+    """Production's `premarket` row is `[high, low]` per root (runner_o `found[root] = [round(pm[0], 4), ...]` with
+    `pm = (max(hs), min(ls))`): the first number is PMKH on the edition path, and the helper's PMKH is checked against
+    it, so a helper file that agrees with production is accepted, not refused."""
+    raw = clone_raw(tmp_path, edition=True)
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 0
+    plan = load_session(out / "options_clone" / DAY.isoformat()).plan
+    xyz = {m["name"]: m["price"] for m in plan["marks"]["XYZ"]}
+    qrs = {m["name"]: m["price"] for m in plan["marks"]["QRS"]}
+    assert xyz["PMKH"] > xyz["PMKL"] and (xyz["PMKH"], xyz["PMKL"]) == (Decimal("101.25"), Decimal("98.5"))
+    assert qrs["PMKH"] > qrs["PMKL"] and (qrs["PMKH"], qrs["PMKL"]) == (Decimal("50.5"), Decimal("49.0"))
+
+
+def test_options_clone_refuses_a_premarket_row_whose_high_is_below_its_low(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row that reads `[low, high]` is not what production writes; the session is refused, never swapped back."""
+    raw = clone_raw(tmp_path, edition=True)
+    _set_premarket(raw, {"XYZ": [98.5, 101.25], "QRS": [50.5, 49.0]})
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "premarket_inverted"
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
