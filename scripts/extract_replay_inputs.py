@@ -765,7 +765,11 @@ def clone_plan(
     high_low = pm.get("high_low") if isinstance(pm, Mapping) and isinstance(pm.get("high_low"), Mapping) else {}
     for root in names:
         hl = high_low.get(root) if isinstance(high_low, Mapping) else None
-        pre = (num(hl[1]), num(hl[0])) if isinstance(hl, list) and len(hl) == 2 else (None, None)
+        # production's `premarket` row writes `[high, low]` per root (`[round(pm[0], 4), round(pm[1], 4)]` with
+        # `pm = (max(hs), min(ls))`), so the first number is PMKH and the second PMKL
+        pre = (num(hl[0]), num(hl[1])) if isinstance(hl, list) and len(hl) == 2 else (None, None)
+        if pre[0] is not None and pre[1] is not None and pre[0] < pre[1]:
+            raise Skip("premarket_inverted")
         if source.get(root) == "edition":
             if edition is None or levels_cfg is None:
                 raise Skip("edition_missing")
