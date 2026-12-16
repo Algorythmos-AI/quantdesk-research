@@ -36,7 +36,8 @@ def check_run(root: Path, engine: str, cut_date: dt.date, required_sessions: int
 
     QD-EXP-0002: the cut date is written into the manifests before any replay runs, the sessions are the ones before
     it, and their number is fixed in advance. A manifest whose `cut_date` is not the run's, a session on or after the
-    cut, or a count other than the required one refuses the run: a session is never dropped or added to make it fit.
+    cut, or more sessions than the required 20 refuses the run: a session is never dropped or added to make it fit.
+    Fewer sessions are replayed and reported, and the verdict is `insufficient` (QD-EXP-0002 rule 4).
     An unreadable manifest raises the loader's `ReplayInputError`.
     """
     days: list[dt.date] = []
@@ -51,9 +52,10 @@ def check_run(root: Path, engine: str, cut_date: dt.date, required_sessions: int
         if day >= cut_date:
             raise RunRefused("session_not_before_cut_date")
         days.append(day)
-    if len(days) != required_sessions or len(days) > REQUIRED_SESSIONS:
-        # QD-EXP-0002 fixes 20: a larger sample is not the registered one, whatever the command line asks for
-        raise RunRefused("sessions_not_exactly_required")
+    if len(days) > min(required_sessions, REQUIRED_SESSIONS):
+        # QD-EXP-0002 fixes 20: a larger sample is not the registered one, whatever the command line asks for. A smaller
+        # one is still run and reported: rule 4 says it is reported as insufficient.
+        raise RunRefused("sessions_more_than_required")
     return days
 
 

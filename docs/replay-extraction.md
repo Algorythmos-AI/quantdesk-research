@@ -270,9 +270,10 @@ cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-gap-hunter
 ```
 Before the decider runs, the command reads every session's manifest and refuses the run (exit 2, a `replay_refused`
 line with a code, no report) when a manifest's `cut_date` is not `--cut-date` (`manifest_cut_date_differs`), a
-session is on or after the cut (`session_not_before_cut_date`), or the number of session directories is not exactly
-the required 20 (`sessions_not_exactly_required`, more as well as fewer: QD-EXP-0002 fixes the sample in advance, and
-no session is dropped or added to fit). An unreadable manifest exits 4.
+session is on or after the cut (`session_not_before_cut_date`), or there are more session directories than the
+required 20 (`sessions_more_than_required`: QD-EXP-0002 fixes the sample in advance, and no session is dropped or added
+to fit). Fewer than 20 are replayed and reported with the verdict `insufficient` (rule 4). An unreadable manifest
+exits 4.
 
 Reports go to `<out>/replay_parity/<engine>/<run-date>.json` (counts and codes only). A result is written once: if
 that file exists the run is refused (exit 2, `report_exists`) and the report is left as it was. The report's schema is

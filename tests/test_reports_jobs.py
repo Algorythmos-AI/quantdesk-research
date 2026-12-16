@@ -337,8 +337,11 @@ def test_replay_job_refuses_more_than_20_sessions_whatever_it_asks_for(
     write_sessions(root, 21)
     out = tmp_path / "out"
     assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT, "--required-sessions", "21"), now=NOW) == 2
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["required_sessions_not_registered"]
+    assert not out.exists()
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT), now=NOW) == 2
     refused = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
-    assert [e["code"] for e in refused] == ["sessions_not_exactly_required"]
+    assert [e["code"] for e in refused] == ["sessions_more_than_required"]
     assert not out.exists()
 
 
@@ -347,15 +350,14 @@ def test_replay_job_refuses_more_than_20_sessions_whatever_it_asks_for(
     [
         (20, "2026-12-18", CUT, "manifest_cut_date_differs"),
         (20, "2026-11-10", "2026-11-10", "session_not_before_cut_date"),
-        (19, CUT, CUT, "sessions_not_exactly_required"),
-        (21, CUT, CUT, "sessions_not_exactly_required"),
+        (21, CUT, CUT, "sessions_more_than_required"),
     ],
 )
 def test_replay_job_refuses_a_run_that_does_not_match_its_registration(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str], n: int, manifest_cut: str, flag: str, code: str
 ) -> None:
-    """QD-EXP-0002: the cut is in every manifest before the replay, the sessions are before it, and there are exactly
-    the pre-registered 20. Otherwise nothing is replayed and no report is written."""
+    """QD-EXP-0002: the cut is in every manifest before the replay, the sessions are before it, and there are no more
+    than the pre-registered 20. Otherwise nothing is replayed and no report is written."""
     root = tmp_path / "replays"
     write_sessions(root, n, cut_date=manifest_cut)
     out = tmp_path / "out"
@@ -363,6 +365,19 @@ def test_replay_job_refuses_a_run_that_does_not_match_its_registration(
     refused = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
     assert [e["code"] for e in refused] == [code]
     assert not out.exists()
+
+
+def test_replay_job_reports_fewer_than_20_sessions_as_insufficient(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QD-EXP-0002 rule 4: fewer than 20 sessions is reported as insufficient, never refused unreported or passed."""
+    root = tmp_path / "replays"
+    write_sessions(root, 19)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT), now=NOW) == 1
+    report = json.loads((out / "replay_parity" / "gap_hunter" / f"{NOW.date().isoformat()}.json").read_text())
+    assert report["replay"]["verdict"] == "insufficient" and report["replay"]["sessions_total"] == 19
+    assert not [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
 
 
 def test_replay_job_never_writes_over_a_report(

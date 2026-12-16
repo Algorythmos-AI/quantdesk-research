@@ -180,6 +180,10 @@ def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, st
         # QD-EXP-0001/0002 fix the number of sessions in advance; a run may not lower it after seeing results
         log("required_sessions_below_floor", engine=args.engine, floor=REQUIRED_SESSIONS)
         return EXIT_USAGE
+    if args.required_sessions > REQUIRED_SESSIONS:
+        # nor raise it: the registered sample is exactly 20, so a larger requirement is a different experiment
+        log("required_sessions_not_registered", engine=args.engine, registered=REQUIRED_SESSIONS)
+        return EXIT_USAGE
     target = args.out / "replay_parity" / args.engine / f"{now.date().isoformat()}.json"
     if target.exists():
         # a result is written once (AGENTS.md rule 10): a second run of the day is refused, never written over the first
