@@ -42,7 +42,7 @@ def raw_with_two_sessions(tmp_path: Path, *, edition_on_first: bool = True) -> P
             {"ts": f"2026-11-19 09:00:00{NY_OFFSET}", "event": "armed", "session": "2026-11-19"},
             names_row("2026-11-19", ["QRS", "XYZ", "SPY"], {"XYZ": "edition", "QRS": "tape", "SPY": "edition"}),
             {"ts": f"2026-11-20 09:00:00{NY_OFFSET}", "event": "armed", "session": "2026-11-20"},
-            names_row("2026-11-20", ["XYZ"], {"XYZ": "edition"}),
+            names_row("2026-11-20", ["XYZ"], {"XYZ": "tape"}),
         ],
     )
     if edition_on_first:
@@ -67,7 +67,7 @@ def test_lists_bars_for_every_name_plus_spy_and_daily_for_tape_names(
     )  # 420 days back, to the day before
     second = doc["2026-11-20"]
     assert second["bars"] == ["XYZ", "SPY"]
-    assert second["daily"] == ["XYZ"]  # no edition copy for this session: the helper marks every name
+    assert second["daily"] == ["XYZ"]  # a `tape` name: the helper marks it, with or without an edition copy
     assert second["edition_copy"] is False
     printed = capsys.readouterr().out
     assert "XYZ" not in printed and "QRS" not in printed and "SPY" not in printed
@@ -111,7 +111,16 @@ def test_runs_as_a_script_with_an_isolated_interpreter_and_a_bare_environment(tm
         check=False,
         cwd=tmp_path,
     )
-    assert done.returncode == 0, done.stderr
+    # two `edition` names and no copy: the converter would refuse the session (edition_missing), so it is flagged now
+    assert done.returncode == 1, done.stderr
+    lines = [json.loads(line) for line in done.stdout.splitlines()]
+    assert lines[0] == {
+        "event": "session_unlisted",
+        "session": "2026-11-19",
+        "code": "edition_names_without_copy",
+        "edition_names": 2,
+    }
+    assert "XYZ" not in done.stdout and "SPY" not in done.stdout
     doc = json.loads((raw / "fetch-list.json").read_text())["sessions"]["2026-11-19"]
-    assert doc["daily"] == ["QRS", "SPY", "XYZ"]  # no edition copy: every name
+    assert doc["daily"] == ["QRS", "SPY", "XYZ"]  # every name, so the bars are at hand if the record is amended
     assert dt.date.fromisoformat(doc["daily_start"]) == dt.date(2026, 11, 19) - dt.timedelta(days=420)

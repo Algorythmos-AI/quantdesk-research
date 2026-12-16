@@ -13,9 +13,11 @@ reads. This writes them to one JSON file for the owner's fetch loop (default `<r
         "daily_start": "YYYY-MM-DD", "daily_end": "YYYY-MM-DD",
         "edition_copy": true | false}}}
 
-`daily` holds the names whose `level_source` is not `edition`; when the session has no edition copy
-(`<raw>/editions/<date>.json` absent) it holds every name, since the converter then needs the helper's marks for all
-of them. The daily window is production's: 420 calendar days before the session to the day before it.
+`daily` holds the names whose `level_source` is not `edition`, the names the marks helper must mark. When the session
+has no edition copy (`<raw>/editions/<date>.json` absent) it holds every name, so the bars are at hand; but the
+converter refuses an `edition` name without a copy (`edition_missing`, QD-DEC-0003 rule 1 declares no fallback), so
+such a session is flagged on standard output (`edition_names_without_copy`) before anything is fetched. The daily window
+is production's: 420 calendar days before the session to the day before it.
 
 The output holds symbols and stays in the owner's folder. Standard output carries one JSON line per session with counts
 or a code (`no_journal_rows`, `no_names_row`), never a symbol. Exit 0 when every session is listed, 1 when one is not,
@@ -55,6 +57,7 @@ def session_list(rows: Sequence[Mapping[str, Any]], session: dt.date, has_editio
         "daily_start": (session - dt.timedelta(days=DAILY_DAYS)).isoformat(),
         "daily_end": (session - dt.timedelta(days=1)).isoformat(),
         "edition_copy": has_edition,
+        "edition_names": sum(1 for n in names if source.get(n) == "edition"),
     }
 
 
@@ -84,6 +87,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         listed[day] = entry
         counts = {"bars": len(entry["bars"]), "daily": len(entry["daily"]), "edition_copy": entry["edition_copy"]}
+        if entry["edition_names"] and not entry["edition_copy"]:
+            # the converter will refuse this session (edition_missing): say so now, by count only
+            print(
+                json.dumps(
+                    {
+                        "event": "session_unlisted",
+                        "session": day,
+                        "code": "edition_names_without_copy",
+                        "edition_names": entry["edition_names"],
+                    }
+                ),
+                flush=True,
+            )
+            worst = 1
         print(json.dumps({"event": "session_listed", "session": day, **counts}), flush=True)
     out: Path = args.out or raw / "fetch-list.json"
     out.write_text(json.dumps({"sessions": listed}, indent=1, sort_keys=True) + "\n", encoding="utf-8")

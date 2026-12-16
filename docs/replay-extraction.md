@@ -190,9 +190,11 @@ for S in AAA BBB; do fetch quotes "$S" "${D}T14:30:00Z" "${D}T16:00:00Z" "$RAW/f
 
 For the clone, `scripts/replay_fetch_list.py --raw "$RAW" --session D …` reads each session's `names` row from the
 restored journal and writes `$RAW/fetch-list.json`: per session, the names plus `SPY` for the 1-minute bars, and the
-names that need daily bars for the marks helper (the `tape` names, or every name when the session has no edition copy)
-with production's 420-day window. Run it after the edition copies are downloaded. It prints counts only; the file
-holds symbols and stays in the owner's folder.
+names that need daily bars for the marks helper (the `tape` names) with production's 420-day window. Run it after the
+edition copies are downloaded. A session with `edition` names and no edition copy is flagged
+(`edition_names_without_copy`): the converter refuses it (`edition_missing`), since QD-DEC-0003 declares no fallback
+for those names (the helper fallback §3.3 describes is not implemented). It prints counts only; the file holds symbols
+and stays in the owner's folder.
 
 (`timeframe` is ignored by the quotes endpoint. Replace the symbols with the session's names; the converter reads
 them from the journal and only converts what it finds under `fetched/`.)
