@@ -220,7 +220,7 @@ and low by more than 1e-4). Names read from the edition need no helper.
 ### 3.6 Convert
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --engine-config ../quantdesk-options-clone/config/options_clone.yaml --session 2026-11-19 --session 2026-11-20 --session 2026-11-23 --session 2026-11-24 --session 2026-11-25 --session 2026-11-30 --session 2026-12-01 --session 2026-12-02 --session 2026-12-03 --session 2026-12-04
+cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date "$CUT" --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --engine-config ../quantdesk-options-clone/config/options_clone.yaml $(for d in $SESSIONS; do printf -- '--session %s ' "$d"; done)
 ```
 
 ```bash
@@ -242,12 +242,11 @@ repositories require (`requirements-dev-extra.txt`), so `src` goes first on `PYT
 commit; the engine's package follows. `python -m quantdesk_research.jobs.cli` has no entry point and does nothing.
 The owner runs each engine from its merged commit.
 
-The clone's decider takes its config; until a `factory()` exists in that repository (a follow-up), a five-line
-module on `PYTHONPATH` that returns `OptionsCloneDecider(load_config(<engine>/config/options_clone.yaml))` serves
-as `--decider <module>:factory`:
+The clone's decider factory is `quantdesk_options_clone.replay:factory` (quantdesk-options-clone#4); it reads the
+package's `config/options_clone.yaml` once, before any decision:
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src:<folder of the factory module> ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine options_clone --decider <module>:factory
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine options_clone --decider quantdesk_options_clone.replay:factory
 ```
 
 Gap Hunter, in the next phase:
@@ -259,9 +258,11 @@ cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-gap-hunter
 only). They are not committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means
 `pass`; `insufficient` and `fail` exit non-zero and the report says which.
 
-Both engines' own test fixtures were taken through this whole chain (production-shaped files → converter → loader →
-decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`; that proves the mapping and
-the commands, not production parity.
+On 2026-12-05 both engines' own test fixtures were taken through this whole chain (production-shaped files →
+converter → loader → decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`. Since #10 and
+#12 the command line refuses any `--required-sessions` below the pre-registered 20, so a synthetic round trip now
+needs 20 sessions; `docs/p3-readiness-2026-12.md` records the clone's. Either way it proves the mapping and the
+commands, not production parity.
 
 ## 4. Normalisation rules the converter applies
 
