@@ -514,6 +514,24 @@ def clone_raw(
         ),
         encoding="utf-8",
     )
+    # the 10:04 entry was refused by the order route after its plan was written (the guard or gateway path)
+    (plans / f"plan_{day.isoformat()}-O-2.json").write_text(
+        json.dumps(
+            {
+                "root": "QRS",
+                "symbol": c_put,
+                "side": "call",
+                "setup": "bounce",
+                "level": "PMKH",
+                "level_price": 50.4,
+                "invalidation": 50.1,
+                "next_level": 51.0,
+                "limit": 0.8,
+                "signal_bar": "10:04",
+            }
+        ),
+        encoding="utf-8",
+    )
     if marks:
         (raw / "marks").mkdir()
         (raw / "marks" / f"{day.isoformat()}.json").write_text(
@@ -664,12 +682,13 @@ def test_options_clone_session_loads_through_the_harness(tmp_path: Path, capsys:
     e_q1 = ents[("QRS", "10:02")]
     assert not e_q1.enter and e_q1.reason == "open_position" and e_q1.side == "short" and e_q1.stop_level is None
     e_q2 = ents[("QRS", "10:04")]
-    assert e_q2.enter and e_q2.reason == "entered" and e_q2.stop_level is None  # the broker refused: no plan file
+    assert e_q2.enter and e_q2.reason == "entered"  # the order route refused: still an entry (rule 5)
+    assert (e_q2.stop_level, e_q2.target_level) == (Decimal("50.1"), Decimal("51.0"))
 
     manifest = json.loads((day_dir / "manifest.json").read_text())
     assert manifest["feeds"] == {"stocks": "sip", "options": "opra"}
     counts = manifest["extraction"]["counts"]
-    assert counts["already_signals"] == 1 and counts["broker_refused"] == 1 and counts["plan_unmatched"] == 1
+    assert counts["already_signals"] == 1 and counts["broker_refused"] == 1 and "plan_unmatched" not in counts
     assert counts["marks_checked"] == 4 and counts["state_block_bars"] == 1
     assert counts["decision_torn_lines"] == 0 and counts["journal_torn_lines"] == 0
     assert manifest["extraction"]["sources"]["quotes"] == "lab_tape_opra"
@@ -702,6 +721,32 @@ def test_options_clone_skips_without_marks_or_option_quotes(
     out = tmp_path / "inputs"
     assert run(clone_args(raw, out, calendar(tmp_path))) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("remove", "plan_unmatched"),  # refused before any plan existed, or the plan is not in the backup
+        ("no_stop", "plan_incomplete"),
+    ],
+)
+def test_options_clone_refuses_an_entry_without_its_recorded_levels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str, code: str
+) -> None:
+    """QD-DEC-0003 rules 4 and 5: an entry's levels come from its plan file and parity compares them, so an entry
+    with no plan, or a plan with no stop, refuses the session (insufficient), never a reference that fails the engine."""
+    raw = clone_raw(tmp_path)
+    plan = raw / "var" / "options" / "plans" / f"plan_{DAY.isoformat()}-O-2.json"
+    if change == "remove":
+        plan.unlink()
+    else:
+        p = json.loads(plan.read_text())
+        p["invalidation"] = None
+        plan.write_text(json.dumps(p), encoding="utf-8")
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
 
 
 def test_options_clone_skips_a_half_day(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
