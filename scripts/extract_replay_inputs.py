@@ -870,7 +870,13 @@ def clone_reference(
     after a restart marks its signals `already` and is not read twice). Entry decision per line with signals: the
     entered signal (action `entered`, or `entry-refused` when the broker or the guard refused the order after the
     decision to enter was taken) or the first signal's refusal reason; stop and target levels from the trade's plan
-    file when entered, none otherwise (production records them only for an order it sent)."""
+    file when entered, none otherwise (production records them only for an order it sent).
+
+    An entered decision (`entered` or `entry-refused`, QD-DEC-0003 rule 5) whose plan file is missing, or whose plan
+    carries no stop (`invalidation`), refuses the session (`plan_unmatched`, `plan_incomplete`): parity compares the
+    levels of every matched entry decision (rule 4), so a reference without them would fail the engine over a missing
+    input. The runner can refuse an entry before any plan exists (an unusable quote): such a session is not converted.
+    """
     cands = [(r, i + 1) for i, r in enumerate(names)]
     signals: dict[tuple[str, str, dt.datetime], tuple[str, str, dt.datetime]] = {}
     entries: dict[tuple[str, dt.datetime], dict[str, Any]] = {}
@@ -880,7 +886,6 @@ def clone_reference(
         "already_signals": 0,
         "broker_refused": 0,
         "repeat_bars": 0,
-        "plan_unmatched": 0,
     }
     by_signal = {
         (str(p.get("root")), str(p.get("signal_bar")), str(p.get("setup")), str(p.get("side"))): p for p in plans
@@ -910,9 +915,10 @@ def clone_reference(
         if entered:
             p = by_signal.get((root, bar, str(chosen.get("setup")), str(chosen.get("side"))))
             if p is None:
-                counts["plan_unmatched"] += 1
-            else:
-                stop, target = dec(p.get("invalidation")), dec(p.get("next_level"))
+                raise Skip("plan_unmatched")  # rule 4: no recorded levels for a decision to enter
+            stop, target = dec(p.get("invalidation")), dec(p.get("next_level"))
+            if stop is None:
+                raise Skip("plan_incomplete")  # a plan with no stop: the reference level is not recorded
         entries[(root, at)] = {
             "key": root,
             "at": at.isoformat(),

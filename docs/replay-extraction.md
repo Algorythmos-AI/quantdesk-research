@@ -242,7 +242,10 @@ trials); they are passed here and recorded nowhere in this repository. The conve
 session: `session_extracted` with counts, or `session_skipped` with a code (`no_bars`, `marks_missing`,
 `no_option_quotes`, `trial_not_ported`, `feed_not_allowed`, `not_a_session`, `half_day`, `after_cut_date`,
 `already_extracted`, `edition_missing`, `edition_after_arm`, `edition_unstamped`, `edition_wrong_session`,
-`arm_missing`, `unknown_level_source`, `premarket_missing`, `premarket_inverted`, `marks_mismatch`, …). Option quotes
+`arm_missing`, `unknown_level_source`, `premarket_missing`, `premarket_inverted`, `marks_mismatch`, `plan_unmatched`,
+`plan_incomplete`, …). An entered decision (`entered` or `entry-refused`) takes its stop and target from its plan
+file; with no plan (the runner can refuse an entry before writing one) or a plan with no stop, the session is refused
+(`plan_unmatched`, `plan_incomplete`), because parity compares every entry's levels. Option quotes
 come from the lab tape only: a session without tape quotes for its names is `no_option_quotes`, whatever was fetched.
 Lines of a journal or of the decision file that are not JSON objects (a torn write) are read past and counted
 (`journal_torn_lines`, `decision_torn_lines`), never dropped silently. A skipped session leaves nothing behind; an extracted one is never overwritten. The
