@@ -1,7 +1,7 @@
 ---
 id: QD-DEC-0001
 title: Execution differences from the paper desks, pre-registered
-status: PROPOSED
+status: ACCEPTED
 date: '2026-11-29'
 execution_differences:
 - code: oto_stop_leg

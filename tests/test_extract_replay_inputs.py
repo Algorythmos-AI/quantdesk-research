@@ -301,6 +301,7 @@ def test_gap_hunter_falls_back_to_journal_quotes_and_marks_the_source(tmp_path: 
     [
         ("2026-11-26", [], "not_a_session"),
         ("2026-12-05", [], "after_cut_date"),
+        ("2026-11-28", [], "half_day"),  # a half day is not a regular full session (QD-EXP-0001/0002)
         ("2026-11-24", [], "no_bars"),  # armed row only, nothing fetched
         (DAY.isoformat(), ["--trial", "T-OTHER=gap"], "trial_not_ported"),
     ],
@@ -400,7 +401,7 @@ def clone_raw(
             "event": "premarket",
             "session": day.isoformat(),
             "window": "04:00-09:30",
-            "high_low": {"XYZ": [98.5, 101.25], "QRS": [49.0, 50.5]},
+            "high_low": {"XYZ": [101.25, 98.5], "QRS": [50.5, 49.0]},  # [high, low], as production writes it
             "minutes": 330,
         },
         {"ts": ny(day, "10:02"), "event": "entry_sent", "session": day.isoformat(), "trade_id": "t1", "symbol": c_call},
@@ -513,6 +514,24 @@ def clone_raw(
         ),
         encoding="utf-8",
     )
+    # the 10:04 entry was refused by the order route after its plan was written (the guard or gateway path)
+    (plans / f"plan_{day.isoformat()}-O-2.json").write_text(
+        json.dumps(
+            {
+                "root": "QRS",
+                "symbol": c_put,
+                "side": "call",
+                "setup": "bounce",
+                "level": "PMKH",
+                "level_price": 50.4,
+                "invalidation": 50.1,
+                "next_level": 51.0,
+                "limit": 0.8,
+                "signal_bar": "10:04",
+            }
+        ),
+        encoding="utf-8",
+    )
     if marks:
         (raw / "marks").mkdir()
         (raw / "marks" / f"{day.isoformat()}.json").write_text(
@@ -588,6 +607,8 @@ def clone_raw(
         pq.write_table(
             pa.table({"symbol": [c_call, far], "open_interest": [2500, 10]}), tdir / "open_interest-0000.parquet"
         )
+        # a later, lower reading: QD-DEC-0003 takes the day's maximum, not the last row
+        pq.write_table(pa.table({"symbol": [c_call], "open_interest": [900]}), tdir / "open_interest-0001.parquet")
     return raw
 
 
@@ -661,13 +682,15 @@ def test_options_clone_session_loads_through_the_harness(tmp_path: Path, capsys:
     e_q1 = ents[("QRS", "10:02")]
     assert not e_q1.enter and e_q1.reason == "open_position" and e_q1.side == "short" and e_q1.stop_level is None
     e_q2 = ents[("QRS", "10:04")]
-    assert e_q2.enter and e_q2.reason == "entered" and e_q2.stop_level is None  # the broker refused: no plan file
+    assert e_q2.enter and e_q2.reason == "entered"  # the order route refused: still an entry (rule 5)
+    assert (e_q2.stop_level, e_q2.target_level) == (Decimal("50.1"), Decimal("51.0"))
 
     manifest = json.loads((day_dir / "manifest.json").read_text())
     assert manifest["feeds"] == {"stocks": "sip", "options": "opra"}
     counts = manifest["extraction"]["counts"]
-    assert counts["already_signals"] == 1 and counts["broker_refused"] == 1 and counts["plan_unmatched"] == 1
-    assert counts["marks_checked"] == 4 and counts["marks_mismatch"] == 0 and counts["state_block_bars"] == 1
+    assert counts["already_signals"] == 1 and counts["broker_refused"] == 1 and "plan_unmatched" not in counts
+    assert counts["marks_checked"] == 4 and counts["state_block_bars"] == 1
+    assert counts["decision_torn_lines"] == 0 and counts["journal_torn_lines"] == 0
     assert manifest["extraction"]["sources"]["quotes"] == "lab_tape_opra"
     printed = capsys.readouterr().out
     assert "XYZ" not in printed and c_call not in printed
@@ -683,7 +706,7 @@ def test_options_clone_refuses_marks_that_disagree_with_the_premarket_row(
     mpath.write_text(json.dumps(doc), encoding="utf-8")
     out = tmp_path / "inputs"
     assert run(clone_args(raw, out, calendar(tmp_path))) == 1
-    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "marks_disagree_with_premarket_row"
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "marks_mismatch"
     assert not (out / "options_clone" / DAY.isoformat()).exists()
 
 
@@ -700,12 +723,166 @@ def test_options_clone_skips_without_marks_or_option_quotes(
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
 
 
-def test_options_clone_half_day_flag_comes_from_the_calendar(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("remove", "plan_unmatched"),  # refused before any plan existed, or the plan is not in the backup
+        ("no_stop", "plan_incomplete"),
+    ],
+)
+def test_options_clone_refuses_an_entry_without_its_recorded_levels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str, code: str
+) -> None:
+    """QD-DEC-0003 rules 4 and 5: an entry's levels come from its plan file and parity compares them, so an entry
+    with no plan, or a plan with no stop, refuses the session (insufficient), never a reference that fails the engine."""
+    raw = clone_raw(tmp_path)
+    plan = raw / "var" / "options" / "plans" / f"plan_{DAY.isoformat()}-O-2.json"
+    if change == "remove":
+        plan.unlink()
+    else:
+        p = json.loads(plan.read_text())
+        p["invalidation"] = None
+        plan.write_text(json.dumps(p), encoding="utf-8")
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
+
+
+def test_options_clone_skips_a_half_day(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """QD-EXP-0002 selects regular full sessions: the calendar's half day is refused, not converted."""
     half = dt.date(2026, 11, 28)
     raw = clone_raw(tmp_path, day=half)
     out = tmp_path / "inputs"
-    assert run(clone_args(raw, out, calendar(tmp_path), session=half)) == 0
-    assert load_session(out / "options_clone" / half.isoformat()).plan["half_day"] is True
+    assert run(clone_args(raw, out, calendar(tmp_path), session=half)) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "half_day"
+    assert not (out / "options_clone" / half.isoformat()).exists()
+
+
+def test_options_clone_takes_option_quotes_from_the_lab_tape_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QD-DEC-0003 lists the lab tape as the only source of option quotes: fetched quotes are no fallback."""
+    raw = clone_raw(tmp_path, tape=False)
+    sym = occ("XYZ", dt.date(2026, 11, 27), "C", 100)
+    qpath = raw / "fetched" / DAY.isoformat() / "quotes" / f"{sym}.json"
+    qpath.parent.mkdir(parents=True, exist_ok=True)
+    qrow = {"t": ny(DAY, "10:00"), "bp": 1.2, "ap": 1.3, "bs": 1, "as": 1}
+    qpath.write_text(json.dumps({"quotes": {sym: [qrow]}}), encoding="utf-8")
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "no_option_quotes"
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
+
+
+def test_options_clone_counts_torn_decision_lines(tmp_path: Path) -> None:
+    raw = clone_raw(tmp_path)
+    dpath = raw / "var" / "options" / "decisions" / f"{DAY.isoformat()}.jsonl"
+    dpath.write_text(dpath.read_text(encoding="utf-8") + '{"bar": "10:0\n', encoding="utf-8")
+    out = tmp_path / "inputs"
+    assert run(clone_args(raw, out, calendar(tmp_path))) == 0
+    manifest = json.loads((out / "options_clone" / DAY.isoformat() / "manifest.json").read_text())
+    assert manifest["extraction"]["counts"]["decision_torn_lines"] == 1
+
+
+@pytest.mark.parametrize("cut", ["20261205", "2026-12-5", "2026-12-05T00:00"])
+def test_cut_date_must_be_canonical(tmp_path: Path, cut: str) -> None:
+    """The manifest's cut date is compared as written; `date.fromisoformat` also reads `20261205`, which is refused."""
+    raw = clone_raw(tmp_path)
+    out = tmp_path / "inputs"
+    args = clone_args(raw, out, calendar(tmp_path))
+    args[args.index("2026-12-05")] = cut
+    with pytest.raises(SystemExit) as e:
+        run(args)
+    assert e.value.code == 2
+    assert not out.exists()
+
+
+def _set_names_row(raw: Path, **fields: Any) -> None:
+    path = raw / "data" / "live" / "options_journal.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for r in rows:
+        if r.get("event") == "names":
+            r.update(fields)
+            for k, v in list(r.items()):
+                if v is None:
+                    del r[k]
+    write_jsonl(path, rows)
+
+
+def _edition_copies(raw: Path) -> list[dict[str, Any]]:
+    loaded: list[dict[str, Any]] = json.loads((raw / "editions" / f"{DAY.isoformat()}.json").read_text())
+    return loaded
+
+
+def _write_copies(raw: Path, copies: list[dict[str, Any]]) -> None:
+    (raw / "editions" / f"{DAY.isoformat()}.json").write_text(json.dumps(copies), encoding="utf-8")
+
+
+def _edition_late_only(raw: Path) -> None:
+    _write_copies(raw, [c for c in _edition_copies(raw) if c["run_id"] == "r2"])
+
+
+def _edition_unstamped_only(raw: Path) -> None:
+    _write_copies(raw, [{k: v for k, v in c.items() if k != "received_at"} for c in _edition_copies(raw)])
+
+
+def _edition_bare(raw: Path) -> None:
+    early = next(c for c in _edition_copies(raw) if c["run_id"] == "r1")
+    (raw / "editions" / f"{DAY.isoformat()}.json").write_text(json.dumps(early["edition"]), encoding="utf-8")
+
+
+def _edition_other_session(raw: Path) -> None:
+    copies = _edition_copies(raw)
+    for c in copies:
+        c["edition"]["session"] = "2026-11-24"
+    _write_copies(raw, copies)
+
+
+def _arm_unknown(raw: Path) -> None:
+    _set_names_row(raw, ts=None)
+
+
+def _unknown_level_source(raw: Path) -> None:
+    _set_names_row(raw, level_source={"XYZ": "edition", "QRS": "daily"})
+
+
+def _tape_name_without_premarket(raw: Path) -> None:
+    _set_premarket(raw, {"XYZ": [101.25, 98.5]})
+
+
+def _helper_without_pmkl(raw: Path) -> None:
+    mpath = raw / "marks" / f"{DAY.isoformat()}.json"
+    doc = json.loads(mpath.read_text())
+    doc["QRS"] = [m for m in doc["QRS"] if m["name"] != "PMKL"]
+    mpath.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (_edition_late_only, "edition_after_arm"),
+        (_edition_unstamped_only, "edition_unstamped"),
+        (_edition_bare, "edition_unstamped"),
+        (_edition_other_session, "edition_wrong_session"),
+        (_arm_unknown, "arm_missing"),
+        (_unknown_level_source, "unknown_level_source"),
+        (_tape_name_without_premarket, "premarket_missing"),
+        (_helper_without_pmkl, "marks_mismatch"),
+    ],
+)
+def test_options_clone_reads_the_marks_qd_dec_0003_allows_and_nothing_else(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: Any, code: str
+) -> None:
+    """QD-DEC-0003 rule 1: the edition is the latest copy received at or before the arm, of the session itself; a
+    `tape` name's helper marks are accepted only when PMKH and PMKL equal the recorded pre-market high and low.
+    Anything else refuses the session; nothing is patched or read from a later copy."""
+    raw = clone_raw(tmp_path, edition=True)
+    change(raw)
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == code
+    assert not (out / "options_clone" / DAY.isoformat()).exists()
 
 
 # ---- pieces ------------------------------------------------------------------------------------------------------
@@ -754,7 +931,8 @@ def test_options_clone_marks_come_from_the_edition_copy_production_read(tmp_path
     manifest = json.loads((day_dir / "manifest.json").read_text())
     counts = manifest["extraction"]["counts"]
     assert counts["marks_from_edition"] == 1 and counts["marks_from_helper"] == 1 and counts["edition_copies"] == 2
-    assert counts["edition_after_arm"] == 0 and counts["marks_checked"] == 2
+    assert counts["edition_copies_after_arm"] == 1 and counts["edition_copies_unstamped"] == 0
+    assert counts["marks_checked"] == 2
     assert manifest["extraction"]["sources"]["marks"] == "edition_copy+engine_helper"
 
 
@@ -768,3 +946,38 @@ def test_options_clone_refuses_an_edition_name_without_the_edition_or_the_config
     (raw / "editions" / f"{DAY.isoformat()}.json").unlink()
     assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "edition_missing"
+
+
+def _set_premarket(raw: Path, high_low: dict[str, list[float]]) -> None:
+    path = raw / "data" / "live" / "options_journal.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for r in rows:
+        if r.get("event") == "premarket":
+            r["high_low"] = high_low
+    write_jsonl(path, rows)
+
+
+def test_options_clone_reads_the_premarket_row_as_high_then_low(tmp_path: Path) -> None:
+    """Production's `premarket` row is `[high, low]` per root (runner_o `found[root] = [round(pm[0], 4), ...]` with
+    `pm = (max(hs), min(ls))`): the first number is PMKH on the edition path, and the helper's PMKH is checked against
+    it, so a helper file that agrees with production is accepted, not refused."""
+    raw = clone_raw(tmp_path, edition=True)
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 0
+    plan = load_session(out / "options_clone" / DAY.isoformat()).plan
+    xyz = {m["name"]: m["price"] for m in plan["marks"]["XYZ"]}
+    qrs = {m["name"]: m["price"] for m in plan["marks"]["QRS"]}
+    assert xyz["PMKH"] > xyz["PMKL"] and (xyz["PMKH"], xyz["PMKL"]) == (Decimal("101.25"), Decimal("98.5"))
+    assert qrs["PMKH"] > qrs["PMKL"] and (qrs["PMKH"], qrs["PMKL"]) == (Decimal("50.5"), Decimal("49.0"))
+
+
+def test_options_clone_refuses_a_premarket_row_whose_high_is_below_its_low(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row that reads `[low, high]` is not what production writes; the session is refused, never swapped back."""
+    raw = clone_raw(tmp_path, edition=True)
+    _set_premarket(raw, {"XYZ": [98.5, 101.25], "QRS": [50.5, 49.0]})
+    out = tmp_path / "inputs"
+    assert run([*clone_args(raw, out, calendar(tmp_path)), "--engine-config", str(engine_config(tmp_path))]) == 1
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["code"] == "premarket_inverted"
+    assert not (out / "options_clone" / DAY.isoformat()).exists()

@@ -68,6 +68,7 @@ def write_session(
     feeds: dict[str, str] | None = None,
     reference: TraceData | None = None,
     bar_time: str | None = None,
+    cut_date: str = "2026-11-27",
 ) -> Path:
     bar_time = bar_time or f"{day.isoformat()}T14:31:00+00:00"
     d = root / engine / day.isoformat()
@@ -90,12 +91,28 @@ def write_session(
         "schema_version": 1,
         "engine": engine,
         "session": day.isoformat(),
-        "cut_date": "2026-11-27",
+        "cut_date": cut_date,
         "feeds": feeds or {"stocks": "sip"},
         "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()},
     }
     (d / "manifest.json").write_text(json.dumps(manifest))
     return d
+
+
+CUT = "2026-12-19"
+
+
+def write_sessions(root: Path, n: int = 20, engine: str = "gap_hunter", cut_date: str = CUT) -> list[dt.date]:
+    """`n` recorded sessions on consecutive days before the cut, each manifest carrying `cut_date`."""
+    days = [dt.date(2026, 11, 1) + dt.timedelta(days=i) for i in range(n)]
+    for day in days:
+        write_session(root, day, engine, cut_date=cut_date)
+    return days
+
+
+def failing_engine() -> ReferenceEngine:
+    """A decider factory for the command line: every session's stop level moves, so every session fails."""
+    return ReferenceEngine("stop")
 
 
 class ReferenceEngine:

@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0002
 title: Golden replay parity of Options Clone decisions on 20 historical sessions
-status: PROPOSED
+status: ACCEPTED
 date: "2026-11-29"
 decision: QD-DEC-0001
 hypotheses: []
@@ -33,6 +33,32 @@ ported from, on the same recorded inputs, session by session?
 - Every execution difference is counted under a code registered in QD-DEC-0001. A code not registered there makes the
   session a failure.
 - A decision-field difference is a failure whatever its code.
+
+### Secondary result (fixed before any result is viewed; amendment of 2026-12-16)
+
+The verdict above is unchanged and is the only verdict: 20 of 20 identical sessions, or not a pass. A secondary
+result is recorded with it, once, from the same run's parity report, and decides nothing about the verdict.
+
+- Every difference in a decision field (missing, extra or changed, in candidates, signals, entry decisions or levels,
+  over all sessions of the run) is either **labelled** or **unlabelled**.
+  - **Labelled** means its key (the name) carries, in that session's candidate trace, a decision-change code
+    registered in QD-DEC-0001; the parity report counts it as `excused`. The code names the deliberate change it
+    may come from. It never excuses the difference: the session still fails.
+  - **Unlabelled** means every other difference: the report's `missing`, `extra` and `changed` counts.
+- The secondary result is written as one of two sentences:
+  - "All N differences carry a registered QD-DEC-0001 code", when the unlabelled count is 0; or
+  - "N differences have no code", with N the unlabelled count, and per category.
+- An unlabelled difference is treated as a port bug. It becomes an engine fix pull request, or a new decision record
+  accepted before any re-run, and a re-run gets a new experiment id. A replay limit (`docs/replay-extraction.md` §5:
+  quote timing, volume at decision time, tape coverage) is not a code and labels nothing.
+- An execution note with a code registered in neither list of QD-DEC-0001 fails its session, as above, and is
+  reported apart from both counts.
+- A label is per name and session, as the engine emits it. A labelled count therefore says that a registered change
+  was in play on that name that day, not that it caused each difference.
+- The secondary result needs an engine that emits the registered decision-change codes. The Results section names
+  the engine release the run used and whether it emits them. If it emits none, the secondary result is written as
+  "not available: the engine emits no decision-change codes", with the difference counts per category, and no
+  difference is called a port bug on that run.
 
 ## Run record
 

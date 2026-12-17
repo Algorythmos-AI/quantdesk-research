@@ -145,8 +145,10 @@ def jsonable(v: Any) -> Any:
     return str(v)
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
+def read_jsonl_counted(path: Path) -> tuple[list[dict[str, Any]], int]:
+    """(rows, torn lines): a line that is not a JSON object (a torn write) is read past and counted, never silently."""
     out: list[dict[str, Any]] = []
+    torn = 0
     try:
         with path.open(encoding="utf-8") as fh:
             for line in fh:
@@ -155,12 +157,19 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
                 try:
                     row = json.loads(line)
                 except ValueError:
-                    continue  # a torn line of a journal: the hash chain reports it, the extraction reads past it
+                    torn += 1  # a torn line: the hash chain reports it, the extraction reads past it and counts it
+                    continue
                 if isinstance(row, dict):
                     out.append(row)
+                else:
+                    torn += 1
     except OSError as e:
         raise Skip("unreadable", path.name) from e
-    return out
+    return out, torn
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return read_jsonl_counted(path)[0]
 
 
 def read_parquet_rows(path: Path) -> list[dict[str, Any]]:
@@ -512,7 +521,7 @@ def gap_journal_quotes(rows: Sequence[Mapping[str, Any]], session: dt.date) -> d
 
 def extract_gap(args: argparse.Namespace, session: dt.date, cal: Calendar, commit: str) -> dict[str, Any]:
     raw: Path = args.raw
-    journal = read_jsonl(raw / "data" / "live" / "smallcap_journal.jsonl")
+    journal, journal_torn = read_jsonl_counted(raw / "data" / "live" / "smallcap_journal.jsonl")
     rows = gap_session_rows(journal, session)
     if not rows:
         raise Skip("no_journal_rows")
@@ -564,7 +573,14 @@ def extract_gap(args: argparse.Namespace, session: dt.date, cal: Calendar, commi
                 "pm_bars": "backup" if pm is not None else "absent",
                 "funnel": "engine_config" if funnel is not None else "engine_default",
             },
-            "counts": {**counts, **rcounts, "bar_rows": bcount, "quote_rows": qcount, "rows_outside_session": dropped},
+            "counts": {
+                **counts,
+                **rcounts,
+                "bar_rows": bcount,
+                "quote_rows": qcount,
+                "rows_outside_session": dropped,
+                "journal_torn_lines": journal_torn,
+            },
         }
         w.finish(args.cut_date, {"stocks": "sip"}, extraction)
     except BaseException:
@@ -658,7 +674,8 @@ def tape_quotes(
             sym = r.get("symbol")
             oi = num(r.get("open_interest"))
             if wanted_contract(sym) and oi is not None:
-                info.setdefault(str(sym), {"volume": 0, "open_interest": 0})["open_interest"] = int(oi)
+                ci = info.setdefault(str(sym), {"volume": 0, "open_interest": 0})
+                ci["open_interest"] = max(int(ci["open_interest"]), int(oi))  # QD-DEC-0003: the day maximum
     return quotes, info, dropped
 
 
@@ -683,32 +700,47 @@ def edition_marks(ticker: Mapping[str, Any], levels_cfg: Mapping[str, Any]) -> l
     return out
 
 
-def read_edition(path: Path, arm_ts: dt.datetime | None) -> tuple[dict[str, Mapping[str, Any]], dict[str, Any]]:
-    """({root: ticker}, counts) from the session's edition file: one edition copy document (`stocksdelta/edition-copy`),
-    a list of them, or a bare edition. With several copies the latest received at or before `arm_ts` (what the
-    arm read) is taken; when none precedes it, the earliest, counted as `edition_after_arm`."""
+def read_edition(
+    path: Path, arm_ts: dt.datetime | None, session: dt.date
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, Any]]:
+    """({root: ticker}, counts) from the session's edition file: one edition copy document (`stocksdelta/edition-copy`)
+    or a list of them. QD-DEC-0003: the edition production read is "the latest received at or before the arm", and
+    nothing else. A copy without a readable `received_at` (or a bare edition) is unstamped and never chosen; with no
+    stamped copy at or before the arm the session is refused (`edition_after_arm`), never read from a later copy. The
+    chosen edition must be the session's own, as the live runner requires (`ed["session"] == session`)."""
+    if arm_ts is None:
+        raise Skip("arm_missing")
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise Skip("edition_unreadable") from e
     copies = doc if isinstance(doc, list) else [doc]
-    stamped: list[tuple[dt.datetime | None, Mapping[str, Any]]] = []
+    stamped: list[tuple[dt.datetime, Mapping[str, Any]]] = []
+    unstamped = 0
     for c in copies:
         if not isinstance(c, Mapping):
             continue
         if isinstance(c.get("edition"), Mapping):
-            stamped.append((when(c.get("received_at")), c["edition"]))
+            t = when(c.get("received_at"))
+            if t is None:
+                unstamped += 1
+            else:
+                stamped.append((t, c["edition"]))
         elif "tickers" in c:
-            stamped.append((None, c))
+            unstamped += 1  # a bare edition carries no receipt time: what the arm read cannot be shown from it
     if not stamped:
-        raise Skip("edition_unreadable")
-    counts: dict[str, Any] = {"edition_copies": len(stamped), "edition_after_arm": 0}
-    before = [x for x in stamped if arm_ts is not None and x[0] is not None and x[0] <= arm_ts]
-    if before:
-        _, ed = max(before, key=lambda x: x[0] or dt.datetime.min.replace(tzinfo=dt.UTC))
-    else:
-        counts["edition_after_arm"] = 1 if arm_ts is not None and any(x[0] for x in stamped) else 0
-        _, ed = min(stamped, key=lambda x: x[0] or dt.datetime.max.replace(tzinfo=dt.UTC))
+        raise Skip("edition_unstamped" if unstamped else "edition_unreadable")
+    before = [x for x in stamped if x[0] <= arm_ts]
+    if not before:
+        raise Skip("edition_after_arm")
+    _, ed = max(before, key=lambda x: x[0])
+    if "session" in ed and str(ed.get("session")) != session.isoformat():
+        raise Skip("edition_wrong_session")
+    counts: dict[str, Any] = {
+        "edition_copies": len(stamped) + unstamped,
+        "edition_copies_unstamped": unstamped,
+        "edition_copies_after_arm": len(stamped) - len(before),
+    }
     tickers = {str(t.get("symbol")): t for t in (ed.get("tickers") or []) if isinstance(t, Mapping) and t.get("symbol")}
     return tickers, counts
 
@@ -757,7 +789,6 @@ def clone_plan(
         "marks_from_edition": 0,
         "marks_from_helper": 0,
         "marks_checked": 0,
-        "marks_mismatch": 0,
         "state_block_bars": 0,
     }
     source = {str(k): str(v) for k, v in (names_row.get("level_source") or {}).items()}
@@ -765,8 +796,15 @@ def clone_plan(
     high_low = pm.get("high_low") if isinstance(pm, Mapping) and isinstance(pm.get("high_low"), Mapping) else {}
     for root in names:
         hl = high_low.get(root) if isinstance(high_low, Mapping) else None
-        pre = (num(hl[1]), num(hl[0])) if isinstance(hl, list) and len(hl) == 2 else (None, None)
-        if source.get(root) == "edition":
+        # production's `premarket` row writes `[high, low]` per root (`[round(pm[0], 4), round(pm[1], 4)]` with
+        # `pm = (max(hs), min(ls))`), so the first number is PMKH and the second PMKL
+        pre = (num(hl[0]), num(hl[1])) if isinstance(hl, list) and len(hl) == 2 else (None, None)
+        if pre[0] is not None and pre[1] is not None and pre[0] < pre[1]:
+            raise Skip("premarket_inverted")
+        kind = source.get(root)
+        if kind not in ("edition", "tape"):
+            raise Skip("unknown_level_source")  # the runner writes only these two; anything else is not read as either
+        if kind == "edition":
             if edition is None or levels_cfg is None:
                 raise Skip("edition_missing")
             ticker = edition.get(root)
@@ -786,18 +824,23 @@ def clone_plan(
                 if px is None or not isinstance(m.get("name"), str):
                     raise Skip("marks_malformed")
                 clean.append((str(m["name"]), px, bool(m.get("strong", False))))
-            if pre[0] is not None and pre[1] is not None:
-                mine = {name: px for name, px, _ in clean}
-                for name, px in (("PMKH", pre[0]), ("PMKL", pre[1])):
-                    counts["marks_checked"] += 1
-                    if name not in mine or abs(mine[name] - px) > 1e-4:
-                        counts["marks_mismatch"] += 1
+            # QD-DEC-0003: a helper's marks are accepted only when its PMKH and PMKL equal the recorded pre-market
+            # high and low (1e-4); without the recorded pair there is nothing to accept them by, so the session is
+            # refused, never patched
+            if pre[0] is None or pre[1] is None:
+                raise Skip("premarket_missing")
+            mine: dict[str, list[float]] = {}
+            for name, px, _ in clean:
+                mine.setdefault(name, []).append(px)
+            for name, want in (("PMKH", pre[0]), ("PMKL", pre[1])):
+                counts["marks_checked"] += 1
+                got = mine.get(name, [])
+                if len(got) != 1 or abs(got[0] - want) > 1e-4:
+                    raise Skip("marks_mismatch")
             counts["marks_from_helper"] += 1
         plan["marks"][root] = [
             {"name": name, "price": px, "strong": strong} for name, px, strong in sorted(clean, key=lambda x: x[1])
         ]
-    if counts["marks_mismatch"]:
-        raise Skip("marks_disagree_with_premarket_row")
     for rec in decisions:
         root, bar = str(rec.get("root", "")), str(rec.get("bar", ""))
         sigs = rec.get("signals")
@@ -827,7 +870,13 @@ def clone_reference(
     after a restart marks its signals `already` and is not read twice). Entry decision per line with signals: the
     entered signal (action `entered`, or `entry-refused` when the broker or the guard refused the order after the
     decision to enter was taken) or the first signal's refusal reason; stop and target levels from the trade's plan
-    file when entered, none otherwise (production records them only for an order it sent)."""
+    file when entered, none otherwise (production records them only for an order it sent).
+
+    An entered decision (`entered` or `entry-refused`, QD-DEC-0003 rule 5) whose plan file is missing, or whose plan
+    carries no stop (`invalidation`), refuses the session (`plan_unmatched`, `plan_incomplete`): parity compares the
+    levels of every matched entry decision (rule 4), so a reference without them would fail the engine over a missing
+    input. The runner can refuse an entry before any plan exists (an unusable quote): such a session is not converted.
+    """
     cands = [(r, i + 1) for i, r in enumerate(names)]
     signals: dict[tuple[str, str, dt.datetime], tuple[str, str, dt.datetime]] = {}
     entries: dict[tuple[str, dt.datetime], dict[str, Any]] = {}
@@ -837,7 +886,6 @@ def clone_reference(
         "already_signals": 0,
         "broker_refused": 0,
         "repeat_bars": 0,
-        "plan_unmatched": 0,
     }
     by_signal = {
         (str(p.get("root")), str(p.get("signal_bar")), str(p.get("setup")), str(p.get("side"))): p for p in plans
@@ -867,9 +915,10 @@ def clone_reference(
         if entered:
             p = by_signal.get((root, bar, str(chosen.get("setup")), str(chosen.get("side"))))
             if p is None:
-                counts["plan_unmatched"] += 1
-            else:
-                stop, target = dec(p.get("invalidation")), dec(p.get("next_level"))
+                raise Skip("plan_unmatched")  # rule 4: no recorded levels for a decision to enter
+            stop, target = dec(p.get("invalidation")), dec(p.get("next_level"))
+            if stop is None:
+                raise Skip("plan_incomplete")  # a plan with no stop: the reference level is not recorded
         entries[(root, at)] = {
             "key": root,
             "at": at.isoformat(),
@@ -888,14 +937,14 @@ def clone_reference(
 def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, commit: str) -> dict[str, Any]:
     raw: Path = args.raw
     day = session.isoformat()
-    journal = read_jsonl(raw / "data" / "live" / "options_journal.jsonl")
+    journal, journal_torn = read_jsonl_counted(raw / "data" / "live" / "options_journal.jsonl")
     rows = clone_session_rows(journal, session)
     if not rows:
         raise Skip("no_journal_rows")
     dpath = raw / "var" / "options" / "decisions" / f"{day}.jsonl"
     if not dpath.is_file():
         raise Skip("no_decision_lines")
-    decisions = read_jsonl(dpath)
+    decisions, decisions_torn = read_jsonl_counted(dpath)
     plans = (
         [
             json.loads(p.read_text(encoding="utf-8"))
@@ -906,9 +955,17 @@ def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, com
     )
     marks_path = raw / "marks" / f"{day}.json"
     marks = json.loads(marks_path.read_text(encoding="utf-8")) if marks_path.is_file() else None
+    names_row = next((r for r in rows if r.get("event") == "names"), None)
+    if names_row is None:
+        raise Skip("no_names_row")
     edition_path = raw / "editions" / f"{day}.json"
-    arm = next((when(r.get("ts")) for r in rows if r.get("event") == "names"), None)
-    edition, ecounts = read_edition(edition_path, arm) if edition_path.is_file() else (None, {})
+    level_source = names_row.get("level_source")
+    edition_names = [k for k, v in level_source.items() if v == "edition"] if isinstance(level_source, Mapping) else []
+    edition: dict[str, Mapping[str, Any]] | None = None
+    ecounts: dict[str, Any] = {}
+    if edition_names and edition_path.is_file():
+        # the arm read its edition at the `names` row; only a copy received by then is what production read
+        edition, ecounts = read_edition(edition_path, when(names_row.get("ts")), session)
     levels_cfg = None
     if args.engine_config is not None:
         import yaml
@@ -919,19 +976,13 @@ def extract_clone(args: argparse.Namespace, session: dt.date, cal: Calendar, com
         levels_cfg = loaded["levels"]
     events_dir = raw / "events" / day
     events = read_events(events_dir if events_dir.is_dir() else None)
-    names_row = next((r for r in rows if r.get("event") == "names"), None)
-    if names_row is None:
-        raise Skip("no_names_row")
     wanted = {str(k): dt.date.fromisoformat(str(v)) for k, v in (names_row.get("expiries") or {}).items()}
     quotes, contracts, dropped = tape_quotes(raw, session, wanted)
-    source = "lab_tape_opra"
-    if not quotes:
-        quotes = fetched(raw, session, "quotes")
-        source = "opra_fetched" if quotes else "absent"
+    source = "lab_tape_opra"  # QD-DEC-0003: option quotes come from the lab tape and from nothing else
     if not quotes:
         raise Skip("no_option_quotes")
     plan, counts = clone_plan(rows, session, cal, marks, events, decisions, contracts, edition, levels_cfg)
-    counts |= ecounts
+    counts |= ecounts | {"journal_torn_lines": journal_torn, "decision_torn_lines": decisions_torn}
     reference, rcounts = clone_reference(decisions, plans, list(plan["names"]), session)
     bars = fetched(raw, session, "bars")
     if not bars or "SPY" not in bars or any(r not in bars for r in plan["names"]):
@@ -1014,8 +1065,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.engine == "gap_hunter" and not args.trial:
         ap.error("gap_hunter needs at least one --trial <journal trial id>=gap|rotation")
     try:
-        dt.date.fromisoformat(args.cut_date)
+        cut = dt.date.fromisoformat(args.cut_date)
     except ValueError:
+        cut = None
+    if cut is None or cut.isoformat() != args.cut_date:
+        # only the canonical form: Python also reads `20261219`, which the manifest must never carry
         ap.error("--cut-date must be YYYY-MM-DD")
     try:
         cal = Calendar(args.calendar)
@@ -1029,7 +1083,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if not cal.is_session(session):
                 raise Skip("not_a_session")
-            if session.isoformat() >= args.cut_date:
+            if cal.half_day(session):
+                raise Skip("half_day")  # QD-EXP-0001/0002 select regular full sessions only
+            if session >= cut:
                 raise Skip("after_cut_date")
             extraction = (
                 extract_gap(args, session, cal, commit)

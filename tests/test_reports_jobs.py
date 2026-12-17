@@ -26,7 +26,7 @@ from quantdesk_research.reports import (
     write_report,
 )
 from quantdesk_research.tca import analyse
-from tests.builders import DAY, ReferenceEngine, core_event, core_intent, write_session
+from tests.builders import CUT, DAY, ReferenceEngine, core_event, core_intent, write_session, write_sessions
 from tests.test_tca import D, ev
 
 NOW = dt.datetime(2026, 11, 20, 22, 30, 12, 999, tzinfo=dt.UTC)
@@ -279,11 +279,8 @@ def test_attribution_job(tmp_path: Path, repo_root: Path) -> None:
     assert json.loads((out / "attribution/gap_hunter/2026-11-20.json").read_text())["days"][0]["net"] == 9.0
 
 
-def test_replay_job_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Path) -> None:
-    root = tmp_path / "replays"
-    write_session(root)
-    out = tmp_path / "out"
-    base = [
+def _replay_argv(root: Path, out: Path, repo_root: Path, *extra: str) -> list[str]:
+    return [
         "--data",
         str(root),
         "--out",
@@ -293,11 +290,109 @@ def test_replay_job_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Pat
         "replay",
         "--engine",
         "gap_hunter",
+        "--decider",
+        "tests.builders:ReferenceEngine",
+        *extra,
     ]
-    # one recorded session against the pre-registered 20: run and reported, never a pass
-    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine"], now=NOW) == 1
+
+
+def _events(out: str) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+
+
+def test_replay_job_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Path) -> None:
+    root = tmp_path / "replays"
+    write_sessions(root)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT), now=NOW) == 0
     assert re.search(r"replay_parity", str(next(out.rglob("*.json"))))
     # QD-EXP-0001/0002 fix 20 sessions in advance: a smaller requirement is refused, not run
-    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine", "--required-sessions", "1"], now=NOW) == 2
-    assert job_main([*base, "--decider", "tests.builders:ReferenceEngine", "--required-sessions", "21"], now=NOW) == 1
-    assert job_main([*base, "--decider", "nope.nothing:Thing"], now=NOW) == 2
+    assert job_main(_replay_argv(root, tmp_path / "o2", repo_root, "--cut-date", CUT, "--required-sessions", "1")) == 2
+    assert job_main(_replay_argv(root, tmp_path / "o3", repo_root, "--cut-date", CUT, "--required-sessions", "21")) == 2
+    argv = _replay_argv(root, tmp_path / "o4", repo_root, "--cut-date", CUT)
+    argv[argv.index("tests.builders:ReferenceEngine")] = "nope.nothing:Thing"
+    assert job_main(argv, now=NOW) == 2
+    # 20 sessions that each fail: run, reported as `fail`, exit 1
+    argv = _replay_argv(root, tmp_path / "o5", repo_root, "--cut-date", CUT)
+    argv[argv.index("tests.builders:ReferenceEngine")] = "tests.builders:failing_engine"
+    assert job_main(argv, now=NOW) == 1
+    report = json.loads(next((tmp_path / "o5").rglob("*.json")).read_text())
+    assert report["replay"]["verdict"] == "fail" and report["replay"]["sessions_total"] == 20
+
+
+@pytest.mark.parametrize("cut", [None, "20261219", "2026-12-19T00:00", "2026-13-01"])
+def test_replay_job_needs_a_canonical_cut_date(tmp_path: Path, repo_root: Path, cut: str | None) -> None:
+    root = tmp_path / "replays"
+    write_sessions(root)
+    out = tmp_path / "out"
+    extra = () if cut is None else ("--cut-date", cut)
+    assert job_main(_replay_argv(root, out, repo_root, *extra), now=NOW) == 2
+    assert not out.exists()
+
+
+def test_replay_job_refuses_more_than_20_sessions_whatever_it_asks_for(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "replays"
+    write_sessions(root, 21)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT, "--required-sessions", "21"), now=NOW) == 2
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["required_sessions_not_registered"]
+    assert not out.exists()
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT), now=NOW) == 2
+    refused = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
+    assert [e["code"] for e in refused] == ["sessions_more_than_required"]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("n", "manifest_cut", "flag", "code"),
+    [
+        (20, "2026-12-18", CUT, "manifest_cut_date_differs"),
+        (20, "2026-11-10", "2026-11-10", "session_not_before_cut_date"),
+        (21, CUT, CUT, "sessions_more_than_required"),
+    ],
+)
+def test_replay_job_refuses_a_run_that_does_not_match_its_registration(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str], n: int, manifest_cut: str, flag: str, code: str
+) -> None:
+    """QD-EXP-0002: the cut is in every manifest before the replay, the sessions are before it, and there are no more
+    than the pre-registered 20. Otherwise nothing is replayed and no report is written."""
+    root = tmp_path / "replays"
+    write_sessions(root, n, cut_date=manifest_cut)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", flag), now=NOW) == 2
+    refused = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
+    assert [e["code"] for e in refused] == [code]
+    assert not out.exists()
+
+
+def test_replay_job_reports_fewer_than_20_sessions_as_insufficient(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QD-EXP-0002 rule 4: fewer than 20 sessions is reported as insufficient, never refused unreported or passed."""
+    root = tmp_path / "replays"
+    write_sessions(root, 19)
+    out = tmp_path / "out"
+    assert job_main(_replay_argv(root, out, repo_root, "--cut-date", CUT), now=NOW) == 1
+    report = json.loads((out / "replay_parity" / "gap_hunter" / f"{NOW.date().isoformat()}.json").read_text())
+    assert report["replay"]["verdict"] == "insufficient" and report["replay"]["sessions_total"] == 19
+    assert not [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_refused"]
+
+
+def test_replay_job_never_writes_over_a_report(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A result is written once: a second run on the same day is refused and the first report stays as it was."""
+    root = tmp_path / "replays"
+    write_sessions(root)
+    out = tmp_path / "out"
+    argv = _replay_argv(root, out, repo_root, "--cut-date", CUT)
+    assert job_main(argv, now=NOW) == 0
+    report = out / "replay_parity" / "gap_hunter" / f"{NOW.date().isoformat()}.json"
+    first = report.read_bytes()
+    done = [e for e in _events(capsys.readouterr().out) if e["event"] == "replay_done"]
+    assert done[0]["cut_date"] == CUT and len(done[0]["session_dates"]) == 20
+    assert job_main(argv, now=NOW + dt.timedelta(minutes=5)) == 2
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["report_exists"]
+    assert report.read_bytes() == first

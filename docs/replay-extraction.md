@@ -25,10 +25,10 @@ Production is read at `origin/integration` of the paper lab as of 2026-12-05; th
 | `plan.names` | the `names` row: the focus names of the session's edition by rank (`source: focus`), or the fallback list (`source: fallback`), capped, with `dropped`, `topped_up`, `off_desk`, `standing` | `data/live/options_journal.jsonl` | yes | as recorded (sorted); `source` and `dropped` go in the manifest counts |
 | `plan.expiry` | `expiries{root: date}` of the `names` row | journal | yes | as recorded |
 | `plan.expiry_days` | names whose expiry is the session | derived | — | derived |
-| `plan.half_day` | the broker calendar at run time | not recorded | — | `--calendar` |
+| `plan.half_day` | the broker calendar at run time | not recorded | — | `--calendar`; a half day is not a regular full session and is skipped (`half_day`), so the flag is always false in a converted session |
 | `plan.macro`, `plan.earnings` | `config/events/macro_events.csv`, `earnings.csv` in git at the release that ran | git | n/a | `events/<date>/` = those two files at that release (`git show <release>:config/events/…`) |
 | `plan.halts` | not recorded (no halt row exists) | — | — | none; a halt the engine would have seen is an open gap |
-| `plan.marks` | the levels production read at arm time: per name, the dashboard's **options edition** for the session (`level_source[root] == "edition"`, the usual case since the desk's names began), else its own daily-bar levels (`tape`); the pre-market high and low are kept exactly (`premarket` row `high_low`); `level_diffs` records where the edition and the bars disagreed by more than 0.05 | the `names` row (which source) and the `premarket` row (PMKH/PMKL); the edition itself is **not in restic**: the dashboard keeps a copy of every edition it received, per session, in its private store (under `<blob-prefix>`, per session) | partly | `editions/<date>.json` = the session's edition copies, the latest received at or before the `names` row's time (what the arm read), read with the engine's `levels.names`/`strong` exactly as production read it (`--engine-config`); `marks/<date>.json` from the engine's helper only for `tape` names, checked against the `premarket` row |
+| `plan.marks` | the levels production read at arm time: per name, the dashboard's **options edition** for the session (`level_source[root] == "edition"`, the usual case since the desk's names began), else its own daily-bar levels (`tape`); the pre-market high and low are kept exactly (`premarket` row `high_low`); `level_diffs` records where the edition and the bars disagreed by more than 0.05 | the `names` row (which source) and the `premarket` row (PMKH/PMKL); the edition itself is **not in restic**: the dashboard keeps a copy of every edition it received, per session, in its private store (under `<blob-prefix>`, per session) | partly | `editions/<date>.json` = the session's edition copies; only the latest copy with a `received_at` at or before the `names` row's time (what the arm read) is used, read with the engine's `levels.names`/`strong` exactly as production read it (`--engine-config`); `marks/<date>.json` from the engine's helper (`scripts/replay_marks.py`) only for `tape` names, accepted only when its PMKH and PMKL equal the `premarket` row's high and low (1e-4), otherwise the session is refused |
 | `plan.contracts` | the chain at decision time: **not persisted** | — | no | the lab tape's `volume` (max over the day) and `open_interest` parts |
 | `plan.state_blocks` | the runner's state blocks per bar (an open position, a latch, a pause, the kill switch), named in each decision line's `gates` | `var/options/decisions/<date>.jsonl` | yes | lifted per (root, bar) where a block gate has `ok: false` |
 | `bars/<ROOT>.jsonl`, `bars/SPY.jsonl` | 1-minute bars: **not persisted** | — | no | the owner's SIP fetch |
@@ -78,7 +78,7 @@ handbook.
 
 The experiments select "the 20 most recent regular full sessions before the cut date for which production's
 backups hold every input". Read literally against §1, **no session qualifies for either engine**: minute bars,
-quote streams, option chains and the clone's marks are not in the backups. QD-DEC-0003 (PROPOSED) declares the
+quote streams, option chains and the clone's marks are not in the backups. QD-DEC-0003 (accepted 2026-12-17) declares the
 substitutes: the owner's vendor re-fetch of SIP bars and quotes, the lab tape for option quotes, the engine's marks
 helper checked against the recorded pre-market high and low, and the recorded state blocks as plan input. With
 those, the sessions whose production logic the port matches are:
@@ -157,8 +157,12 @@ mkdir -p "$RAW/editions/$D.copies" && for u in <the listed URLs>; do curl -sS -H
 python3 -I -c 'import glob, json, sys; print(json.dumps([json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*.json"))]))' "$RAW/editions/$D.copies" > "$RAW/editions/$D.json"
 ```
 
-A session with no copy (the store began keeping copies with the labeller's release) falls back to the engine's
-marks helper for every name, and the manifest says `engine_helper`; that session's marks are then rebuilt, not read.
+QD-DEC-0003 names one edition: the latest copy received at or before the arm. The converter therefore refuses,
+never patches: a session with an `edition` name and no copy (`edition_missing`), whose copies were all received after
+the `names` row (`edition_after_arm`) or carry no readable `received_at` (`edition_unstamped`; a bare edition counts
+as unstamped), or whose chosen copy names another session (`edition_wrong_session`, the check the live runner makes);
+and one whose `names` row has no time (`arm_missing`). There is no fallback to the marks helper for an `edition`
+name. The manifest counts the copies, the unstamped ones and those received after the arm.
 
 ### 3.4 Fetch the SIP bars and quotes (owner only, the key stays in the owner's shell)
 
@@ -188,6 +192,14 @@ for S in AAA BBB; do fetch bars "$S" "${D}T09:00:00Z" "${D}T21:05:00Z" "$RAW/fet
 for S in AAA BBB; do fetch quotes "$S" "${D}T14:30:00Z" "${D}T16:00:00Z" "$RAW/fetched/$D/quotes/$S.json"; done
 ```
 
+For the clone, `scripts/replay_fetch_list.py --raw "$RAW" --session D …` reads each session's `names` row from the
+restored journal and writes `$RAW/fetch-list.json`: per session, the names plus `SPY` for the 1-minute bars, and the
+names that need daily bars for the marks helper (the `tape` names) with production's 420-day window. Run it after the
+edition copies are downloaded. A session with `edition` names and no edition copy is flagged
+(`edition_names_without_copy`): the converter refuses it (`edition_missing`), since QD-DEC-0003 declares no fallback
+for those names (§3.3). It prints counts only; the file holds symbols
+and stays in the owner's folder.
+
 (`timeframe` is ignored by the quotes endpoint. Replace the symbols with the session's names; the converter reads
 them from the journal and only converts what it finds under `fetched/`.)
 
@@ -205,25 +217,38 @@ mkdir -p "$RAW/events/$D" && for f in macro_events.csv earnings.csv; do git -C <
 ```
 
 Marks of names whose `level_source` is `tape` (production built them from daily bars itself): `marks/<D>.json` as
-`{root: [{"name", "price", "strong"}]}` from the engine repository's marks helper (a follow-up in
-`quantdesk-options-clone`; the converter refuses a session whose PMKH/PMKL differ from the recorded pre-market high
-and low by more than 1e-4). Names read from the edition need no helper.
+`{root: [{"name", "price", "strong"}]}` from the engine repository's marks helper, `scripts/replay_marks.py` in
+`quantdesk-options-clone` (its docstring gives the daily-bar window it needs). The converter accepts a `tape` name's
+marks only when the file has exactly one PMKH and one PMKL and they equal the `premarket` row's high and low within
+1e-4 (`marks_mismatch` otherwise), and refuses a `tape` name the `premarket` row does not cover
+(`premarket_missing`). A `level_source` other than `edition` or `tape` is refused (`unknown_level_source`). Names
+read from the edition need no helper.
 
 ### 3.6 Convert
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --engine-config ../quantdesk-options-clone/config/options_clone.yaml --session 2026-11-19 --session 2026-11-20 --session 2026-11-23 --session 2026-11-24 --session 2026-11-25 --session 2026-11-30 --session 2026-12-01 --session 2026-12-02 --session 2026-12-03 --session 2026-12-04
+cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py options_clone --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date "$CUT" --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --engine-config ../quantdesk-options-clone/config/options_clone.yaml $(for d in $SESSIONS; do printf -- '--session %s ' "$d"; done)
 ```
 
 ```bash
 cd ~/Code/quantdesk/quantdesk-research && ../.venv/bin/python scripts/extract_replay_inputs.py gap_hunter --raw "$RAW" --out ~/Code/quantdesk/replay-inputs --cut-date 2026-12-05 --calendar <production-checkout>/dashboard/src/lib/market-calendar.json --bars-feed sip --funnel ../quantdesk-gap-hunter/config/funnel.yaml --trial <gap-trial-id>=gap --trial <rotation-trial-id>=rotation --session 2026-11-23 --session 2026-11-24 --session 2026-11-25 --session 2026-11-30 --session 2026-12-01 --session 2026-12-02
 ```
 
+`CUT` is the experiment's cut date, written `YYYY-MM-DD` exactly (`20261219` is refused): for this QD-EXP-0002 run,
+`2026-12-19`. It goes into every manifest before any replay runs, and the replay command checks it.
+
 The trial ids are the `trial` values of the `armed` rows (the production hypothesis ids of the gap and rotation
 trials); they are passed here and recorded nowhere in this repository. The converter prints one JSON line per
 session: `session_extracted` with counts, or `session_skipped` with a code (`no_bars`, `marks_missing`,
-`no_option_quotes`, `trial_not_ported`, `feed_not_allowed`, `not_a_session`, `after_cut_date`,
-`already_extracted`, `edition_missing`, `premarket_missing`, …). A skipped session leaves nothing behind; an extracted one is never overwritten. The
+`no_option_quotes`, `trial_not_ported`, `feed_not_allowed`, `not_a_session`, `half_day`, `after_cut_date`,
+`already_extracted`, `edition_missing`, `edition_after_arm`, `edition_unstamped`, `edition_wrong_session`,
+`arm_missing`, `unknown_level_source`, `premarket_missing`, `premarket_inverted`, `marks_mismatch`, `plan_unmatched`,
+`plan_incomplete`, …). An entered decision (`entered` or `entry-refused`) takes its stop and target from its plan
+file; with no plan (the runner can refuse an entry before writing one) or a plan with no stop, the session is refused
+(`plan_unmatched`, `plan_incomplete`), because parity compares every entry's levels. Option quotes
+come from the lab tape only: a session without tape quotes for its names is `no_option_quotes`, whatever was fetched.
+Lines of a journal or of the decision file that are not JSON objects (a torn write) are read past and counted
+(`journal_torn_lines`, `decision_torn_lines`), never dropped silently. A skipped session leaves nothing behind; an extracted one is never overwritten. The
 manifest records the converter's commit, the declared source of every input and the counts; a counts-only copy
 sits at `<out>/<engine>/extraction/<date>.json`.
 
@@ -234,26 +259,38 @@ repositories require (`requirements-dev-extra.txt`), so `src` goes first on `PYT
 commit; the engine's package follows. `python -m quantdesk_research.jobs.cli` has no entry point and does nothing.
 The owner runs each engine from its merged commit.
 
-The clone's decider takes its config; until a `factory()` exists in that repository (a follow-up), a five-line
-module on `PYTHONPATH` that returns `OptionsCloneDecider(load_config(<engine>/config/options_clone.yaml))` serves
-as `--decider <module>:factory`:
+The clone's decider factory is `quantdesk_options_clone.replay:factory` (quantdesk-options-clone#4); it reads the
+package's `config/options_clone.yaml` once, before any decision:
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src:<folder of the factory module> ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine options_clone --decider <module>:factory
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-options-clone/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine options_clone --decider quantdesk_options_clone.replay:factory --cut-date "$CUT"
 ```
 
 Gap Hunter, in the next phase:
 
 ```bash
-cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory
+cd ~/Code/quantdesk/quantdesk-research && PYTHONPATH=src:../quantdesk-gap-hunter/src:../quantdesk-core/src ../.venv/bin/qd-research --data ~/Code/quantdesk/replay-inputs --out ~/Code/quantdesk/replay-reports --root . replay --engine gap_hunter --decider quantdesk_gap_hunter.decider:factory --cut-date "$CUT"
 ```
- Reports go to `<out>/replay_parity/<engine>/<run-date>.json` (counts and codes
-only). They are not committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means
-`pass`; `insufficient` and `fail` exit non-zero and the report says which.
+Before the decider runs, the command reads every session's manifest and refuses the run (exit 2, a `replay_refused`
+line with a code, no report) when a manifest's `cut_date` is not `--cut-date` (`manifest_cut_date_differs`), a
+session is on or after the cut (`session_not_before_cut_date`), or there are more session directories than the
+required 20 (`sessions_more_than_required`: QD-EXP-0002 fixes the sample in advance, and no session is dropped or added
+to fit). Fewer than 20 are replayed and reported with the verdict `insufficient` (rule 4). An unreadable manifest
+exits 4.
 
-Both engines' own test fixtures were taken through this whole chain (production-shaped files → converter → loader →
-decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`; that proves the mapping and
-the commands, not production parity.
+Reports go to `<out>/replay_parity/<engine>/<run-date>.json` (counts and codes only). A result is written once: if
+that file exists the run is refused (exit 2, `report_exists`) and the report is left as it was. The report's schema is
+a published contract, so the cut date and the session dates are in the `replay_done` log line. Reports are not
+committed; the experiment's Results section takes the verdict and the counts. Exit code 0 means `pass`, 1 `fail`
+(the report says which sessions). The command never writes `insufficient`: with fewer than 20 sessions it refuses
+the run instead, so no early count is read. `insufficient` remains the library verdict (`ParityReport`) for fewer
+sessions than required, even when a session failed (QD-EXP-0002 rule 4).
+
+On 2026-12-05 both engines' own test fixtures were taken through this whole chain (production-shaped files →
+converter → loader → decider → parity → `qd-research replay --required-sessions 1`) with verdict `pass`. Since #10 and
+#12 the command line refuses any `--required-sessions` below the pre-registered 20, so a synthetic round trip now
+needs 20 sessions; `docs/p3-readiness-2026-12.md` records the clone's. Either way it proves the mapping and the
+commands, not production parity.
 
 ## 4. Normalisation rules the converter applies
 
@@ -269,14 +306,16 @@ the commands, not production parity.
 - `plan.state_blocks` holds only block gates that failed (`ok: false`), with the recorded value as a string.
 - Marks from an edition copy are read as production read them: the levels whose `name` is in the engine's
   `levels.names`, `strong` when the name is in `levels.strong` or in a big zone's members, plus PMKH/PMKL from the
-  `premarket` row; with several copies, the latest received at or before the `names` row's time.
+  `premarket` row; only the latest stamped copy received at or before the `names` row's time, of the session itself.
 - The gap rows of trials that are not in the trial map are counted (`rows_other_trial`) and left out.
 
 ## 5. What a replay cannot show, even with every file
 
-- **Decision-change codes.** Neither decider emits the QD-DEC-0001 decision-change codes, so a bar the clone
-  refuses on a gate production does not have (`halt`, `expiry-day`, its shock pause) is a `changed` entry decision,
-  never an excused one, until the engine emits the code (a follow-up in the engine repository).
+- **Decision-change codes label, they never excuse.** The clone's decider emits the QD-DEC-0001 decision-change
+  codes `shock_pause`, `halt_pause`, `expiry_cutoff` and `quote_max_age` on the name and bar where its own rule
+  differs from production's (`macro_row_fail_closed` is being added in the engine repository). The parity report
+  counts a difference on such a name as `excused`; the session still fails (QD-EXP-0002). Gap Hunter's decider emits
+  none.
 
 - **Quote visibility timing.** Production saw one quote at one instant; the replay sees the vendor's full history
   and takes the latest at or before the decision time. A quote that reached production late shows up early here.
