@@ -104,7 +104,35 @@ def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entr
     return "none"
 
 
-def r6(figures: Any, sha256: str) -> tuple[str, list[str]]:
+def r6(figures: Any, sha256: str, *, snapshots: Sequence[Any] | None) -> tuple[str, list[str]]:
+    """R6: the owner's figures (`_r6_figures`) and the session's snapshots (`_r6_snapshots`). A FAIL in either is
+    FAIL, naming every field; otherwise an UNKNOWN in either is UNKNOWN; PASS only when both pass."""
+    (a, fa), (b, fb) = _r6_figures(figures, sha256), _r6_snapshots(snapshots)
+    if "FAIL" in (a, b):
+        return "FAIL", sorted({*fa, *fb})
+    return ("UNKNOWN", []) if "UNKNOWN" in (a, b) else ("PASS", [])
+
+
+def _r6_snapshots(rows: Sequence[Any] | None) -> tuple[str, list[str]]:
+    """The api's snapshots of the session's New York day, staged as `{env, n}` counts. PASS only when at least one
+    snapshot is staged and every one says `paper`; any other `env` (`live`) is FAIL (`snapshot_env`); none staged, not
+    read (None), a malformed row or a snapshot with no `env` (an @1 snapshot) is UNKNOWN, never PASS."""
+    if rows is None:
+        return "UNKNOWN", []
+    envs: set[Any] = set()
+    total = 0
+    for r in rows:
+        n = r.get("n") if isinstance(r, Mapping) else None
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or "env" not in r:
+            return "UNKNOWN", []
+        envs.add(r["env"])
+        total += n
+    if any(e is not None and e != "paper" for e in envs):
+        return "FAIL", ["snapshot_env"]
+    return ("PASS", []) if total >= 1 and envs == {"paper"} else ("UNKNOWN", [])
+
+
+def _r6_figures(figures: Any, sha256: str) -> tuple[str, list[str]]:
     """R6 from the manifest's `figures`: the staged hash must be the record's, and every figure field of every arming
     equal to the owner's file. Missing, unreadable or incomplete is UNKNOWN; a differing hash or field is FAIL, named
     by field, never by figure."""
