@@ -14,14 +14,15 @@ Exit: 0 pass, 1 fail, 3 insufficient, 8 not_armed (each writes the result); 7 cl
 `superseded_from` on, while the record `superseded_by` names is ACCEPTED, writes the closing report with no verdict;
 6 not a full session (nothing written); 2 refused (a record not ACCEPTED, the figures' hash not written, before the
 first session, already scored, a later day scored, or the experiment already closed); 4 an input missing or
-unreadable, or an earlier armed day with no result (sessions are scored in order: an earlier day staged with a paper
-arming must have its result first)."""
+unreadable, or an earlier day with no result (sessions are scored in order: an earlier day staged with a paper arming
+must have its result first, and from QD-EXP-0003's superseded_from on so must the full session before the day)."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,13 +34,14 @@ from quantdesk_research.rehearsal.armed import (
     NY,
     ArmedError,
     Diff,
-    armed_at,
     arming,
     cascade,
+    disarms,
     exit_bar,
     exit_status,
     explained_at,
     gate,
+    owner_disarmed_before,
     r6,
     refusal_status,
     verdict,
@@ -73,6 +75,9 @@ REQUIRED = (
     "execution-orders.jsonl",
     "clone-plans.jsonl",
 )
+# Every leg of a trade is journaled under the entry's intent id; core's client_order_id(intent, kind, seq) names the
+# leg by its suffix (core ids.py LEGS), as the console's legOf reads it. A guard refusal has no client_order_id.
+LEG = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 FAULT_CODE = "page_lost_fail_closed"  # QD-DEC-0004's code explains nothing on armed paper (QD-DEC-0005's principle)
 Robustness = Callable[[Path], dict[str, str]]
 
@@ -103,6 +108,21 @@ def _ts(v: Any) -> dt.datetime | None:
     except ValueError:
         return None
     return t if t.tzinfo is not None else None
+
+
+def _leg(o: Mapping[str, Any]) -> str | None:
+    """The leg letter of one order event (e, p, x or f), "" for one with no client_order_id (a guard refusal), None
+    for a client_order_id that is not the event's intent's."""
+    cid = o.get("client_order_id")
+    if cid is None or cid == "":
+        return ""
+    m = LEG.match(str(cid))
+    return m["leg"] if m is not None and m["intent"] == str(o.get("intent_id")) else None
+
+
+def _codes(o: Mapping[str, Any]) -> tuple[list[str], bool]:
+    full = o.get("reason_codes")
+    return ([str(c) for c in full], True) if isinstance(full, list) else ([str(o.get("reason_code"))], False)
 
 
 def _key(p: Mapping[str, Any]) -> tuple[str, str, str, str]:
@@ -158,24 +178,58 @@ def score(
         raise JobRefused(A_NOT_A_SESSION, f"{day.isoformat()} is not a full session ({cal.kind(day)})")
     if closing:
         return {"experiment": EXPERIMENT, "day": day.isoformat(), "experiment_state": "closed", "verdict": "closed"}
+    audit = _lines(base / "api-audit.jsonl") if (base / "api-audit.jsonl").is_file() else None
+    version = manifest.get("execution_version")
+    version = version if isinstance(version, str) and version else None
+    explained = explained_refusals(records)
+    by_intent: dict[str, list[Mapping[str, Any]]] = {}
+    for o in orders:
+        by_intent.setdefault(str(o.get("intent_id")), []).append(o)
+    cplan = {_key(p): p for p in cplans}
+    qd_sent = {k for k, p in cplan.items() if p.get("entry_id")}
+    entry_rows = {k: [o for o in by_intent.get(str(cplan[k]["entry_id"]), []) if _leg(o) in ("", "e")] for k in qd_sent}
+    # Every refusal of the day, listed by its codes and read against QD-DEC-0005 as it stood when it was made: the
+    # scan runs before anything can stop the scoring, so an early `insufficient` still lists (and fails on) them.
+    unreadable_latch = any("LATCH_UNREADABLE" in _codes(o)[0] for o in orders if o.get("event") == "rejected")
+    refusals: list[dict[str, Any]] = []
+    refusal_of: dict[tuple[str, ...], str] = {}
+    roots_seen = sorted({k[0] for k in qd_sent})
+    for k in sorted(qd_sent):
+        for o in (o for o in entry_rows[k] if o.get("event") == "rejected"):
+            got, complete = _codes(o)
+            at = _ts(o.get("ts"))
+            here = explained_at(
+                explained,
+                owner_disarmed=at is not None and owner_disarmed_before(audit, at),
+                execution_version=version,
+                latch_builds=LATCH_BUILDS,
+            )
+            st = refusal_status(got, here, complete=complete)
+            refusal_of[k] = st
+            refusals.append({"chain": f"chain {roots_seen.index(k[0]) + 1}", "bar": k[1], "codes": got, "status": st})
     try:
         armed = arming(control, day, FIRST_ENTRY, LAST_ENTRY)
+        fault = disarms(
+            control,
+            dt.datetime.combine(day, LAST_ENTRY, NY),
+            latch_loss=version is not None and version in LATCH_BUILDS and not unreadable_latch,
+        )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
-    if armed == "none":
+    if fault == "fault":
+        doc["disarm"] = "fault"
+    if armed == "none" and fault != "fault":
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base))
     checks["R6"], r6_fields = r6(manifest.get("figures"), sha)
     notes: list[str] = []
-    explained = explained_refusals(records)
-    version = manifest.get("execution_version")
-    version = version if isinstance(version, str) and version else None
+    if audit is None:
+        notes.append("the api's audit rows were not staged: no NOT_ARMED refusal is explained")
     accepted = {r.id for r in records if r.status == "ACCEPTED"}
     codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
     codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
     diffs: list[Diff] = []
-    refusals: list[dict[str, Any]] = []
     missing_input = lplans is None
     if lplans is None:
         notes.append("the paper desk's plans were not staged: its fills and exits are unknown")
@@ -188,16 +242,22 @@ def score(
         lab_keys = lab_entries(lab)
         seen = clone_keys(clone)
     except Insufficient as e:
-        checks_v = verdict(armed, checks, [], inputs_missing=True)
-        return {**doc, "verdict": checks_v, "insufficient": e.code, "checks": checks, "r6_fields": r6_fields}
-    by_intent: dict[str, list[Mapping[str, Any]]] = {}
-    for o in orders:
-        by_intent.setdefault(str(o.get("intent_id")), []).append(o)
-    cplan = {_key(p): p for p in cplans}
+        early = ["unexplained"] if "unexplained" in refusal_of.values() else []
+        v = verdict(armed, checks, early, inputs_missing=True, fault_disarm=fault == "fault")
+        return {
+            **doc,
+            "verdict": v,
+            "insufficient": e.code,
+            "checks": checks,
+            "r6_fields": r6_fields,
+            "refusals": refusals,
+            "notes": notes,
+        }
     lplan = {_key(p): p for p in lplans or []}
-    qd_sent = {k for k, p in cplan.items() if p.get("entry_id")}
     roots = sorted({k[0] for k in lab_keys | qd_sent})
     chain = {r: f"chain {i + 1}" for i, r in enumerate(roots)}
+    for r in refusals:  # renumbered over both desks' roots
+        r["chain"] = chain[roots_seen[int(r["chain"].split()[1]) - 1]]
     decisions: dict[str, list[dt.datetime]] = {}
     for k in lab_keys | qd_sent:
         decisions.setdefault(k[0], []).append(_bar_time(day, k[1]))
@@ -209,14 +269,10 @@ def score(
         diffs.append(Diff(k[0], t, kind, status, _bar_time(day, k[1]), coded=coded, seq=seq, key=(k[2], k[3])))
 
     for k in sorted(lab_keys | qd_sent):
-        ev = by_intent.get(str(cplan[k].get("entry_id")), []) if k in qd_sent else []
+        ev = entry_rows.get(k, [])
         rejected = [o for o in ev if o.get("event") == "rejected"]
-        qd_filled = any(o.get("event") in ("fill", "partial_fill") for o in ev)
+        qd_filled = any(o.get("event") in ("fill", "partial_fill") and _leg(o) == "e" for o in ev)
         lab_filled: bool | None = bool(lplan[k].get("filled")) if k in lplan else (None if lplans is None else False)
-        for o in rejected:
-            full = o.get("reason_codes")
-            got = [str(c) for c in full] if isinstance(full, list) else [str(o.get("reason_code"))]
-            refusals.append({"chain": chain[k[0]], "bar": k[1], "codes": got})
         if k in lab_keys and k not in qd_sent:
             sigs = [x.sig for x in seen.get(k, [])]
             add(k, "entry", "explained" if key_explanation(sigs, codes) is not None else "unexplained")
@@ -225,21 +281,11 @@ def score(
             add(k, "entry", "unexplained")  # QuantDesk only
             continue
         if rejected:
-            o = rejected[-1]
-            full = o.get("reason_codes")
-            got = [str(c) for c in full] if isinstance(full, list) else [str(o.get("reason_code"))]
-            at = _ts(o.get("ts"))
-            here = explained_at(
-                explained,
-                armed_now=at is None or armed_at(control, at),  # no time: read as inside the arming (fail closed)
-                execution_version=version,
-                latch_builds=LATCH_BUILDS,
-            )
-            st = refusal_status(got, here, complete=isinstance(full, list))
+            st = refusal_of[k]
             if lab_filled is None:
                 st = "unexplained" if st == "unexplained" else "unknown"
             if lab_filled is not False or st == "unexplained":
-                add(k, "entry", st, coded=True, seq=o.get("seq"))
+                add(k, "entry", st, coded=True, seq=rejected[-1].get("seq"))
             continue
         if lab_filled is None:
             add(k, "fill", "unknown")
@@ -252,7 +298,7 @@ def score(
             if st != "same":
                 add(k, "exit", st, at=at)
     runs = cascade(diffs, decisions)
-    v = verdict(armed, checks, [r.status for r in runs], inputs_missing=missing_input)
+    v = verdict(armed, checks, [r.status for r in runs], inputs_missing=missing_input, fault_disarm=fault == "fault")
     return {
         **doc,
         "verdict": v,
@@ -282,26 +328,24 @@ def _exit(
     codes: frozenset[str],
     notes: list[str],
 ) -> tuple[str, dt.datetime | None]:
-    """One key's exits: QuantDesk's time from the broker's fill of the closing order (the protect leg for
-    `broker-stop`), `unknown` where none is journaled (never the plan's `exit_at`); the paper desk's from its poll.
-    A `flatten` reads the contract's expiry date from the plan: expiring that day it is `expiry_cutoff`, else
-    `flat_deadline`; with no expiry staged, both readings must agree or the comparison is `unknown`."""
+    """One key's exits. QuantDesk's time is the broker's fill time of the leg that closed the position, found under
+    the entry's intent id by its client_order_id suffix: the protect leg (`-p`) for `broker-stop`, else the exit and
+    flatten legs (`-x`, `-f`). Where none is journaled the time is None (never the plan's `exit_at`), so only a
+    comparison that needs the bar is `unknown`. The paper desk's time is its poll's. A `flatten` reads the contract's
+    expiry date from the plan: expiring that day it is `expiry_cutoff`, else `flat_deadline`; with no expiry staged,
+    both readings must agree or the comparison is `unknown`."""
     qr = str(qd.get("exit_reason") or "") or None
-    ids = [str(qd.get("protect_id"))] if qr == "broker-stop" else [str(i) for i in qd.get("exit_ids") or []]
-    fills = [o for i in ids for o in by_intent.get(i, []) if o.get("event") in ("fill", "partial_fill")]
-    qt: dt.datetime | None = None
-    if fills:
-        qt = _ts(fills[-1].get("broker_filled_at"))
-        if qt is None:
-            return "unknown", None  # a fill without the broker's time
-    elif qr is not None:
-        notes.append(f"{k[1]}: no broker fill time journaled for QuantDesk's exit: unknown")
-        return "unknown", None
-    sent = bool(ids) and not fills
+    legs = ("p",) if qr == "broker-stop" else ("x", "f")
+    rows = [o for o in by_intent.get(str(qd.get("entry_id")), []) if _leg(o) in legs]
+    fills = [o for o in rows if o.get("event") in ("fill", "partial_fill")]
+    qt = _ts(fills[-1].get("broker_filled_at")) if fills else None
+    if qr is not None and qt is None:
+        notes.append(f"{k[1]}: no broker fill time journaled for QuantDesk's exit: only its reason is compared")
+    sent = any(o.get("event") == "sent" for o in rows) and not fills
     lr = str(lab.get("exit_reason") or "") or None
     lt = _ts(lab.get("exit_at"))
     expiry = qd.get("expiry")
-    q, lab_exit = (qr if qt else None, qt), (lr if lt else None, lt)
+    q, lab_exit = (qr, qt), (lr if lt else None, lt)
     if isinstance(expiry, str) and expiry:
         st, _ = exit_status(q, lab_exit, codes, collared_unfilled=sent, expires_today=expiry == day.isoformat())
     else:
@@ -343,6 +387,30 @@ def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any])
             ok = False
         if not ok:
             raise JobRefused(A_ERROR, f"{d.isoformat()} was armed on paper and has no readable result: score it first")
+    # From QD-EXP-0003's superseded_from on, every full session is this record's (not_armed included): the full
+    # session before `day`, by the day's staged calendar, must have its result here.
+    old = next((r for r in records if getattr(r, "id", None) == "QD-EXP-0003"), None)
+    since_raw = old.meta.get("superseded_from") if old is not None else None
+    if since_raw is None:
+        return
+    try:
+        since = dt.date.fromisoformat(str(since_raw))
+        cal = read_calendar(json.loads((staged / day.isoformat() / "calendar.json").read_text(encoding="utf-8")), day)
+        before = cal.full_sessions(cal.start, day - dt.timedelta(days=1))
+    except (OSError, ValueError, CalendarError):
+        raise JobRefused(A_ERROR, "the staged calendar cannot name the session before this one") from None
+    if not before:
+        raise JobRefused(A_ERROR, "the staged calendar holds no full session before this one")
+    prev = before[-1]
+    if prev < since or prev < first:
+        return
+    p = results / f"{prev.isoformat()}.json"
+    try:
+        ok = isinstance(json.loads(p.read_text(encoding="utf-8")).get("verdict"), str)
+    except (OSError, ValueError, AttributeError):
+        ok = False
+    if not ok:
+        raise JobRefused(A_ERROR, f"the full session of {prev.isoformat()} has no readable result: score it first")
 
 
 def write_once(path: Path, doc: Mapping[str, Any]) -> None:

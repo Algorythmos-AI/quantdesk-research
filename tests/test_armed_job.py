@@ -32,6 +32,39 @@ EQ = dict.fromkeys(
 )
 ARM = {"type": "arm", "env": "paper", "issued_at": "2026-12-23T14:00:00Z", "expires_at": "2026-12-23T21:30:00Z"}
 KEY = {"root": "AAA", "signal_bar": "10:04", "setup": "s1", "side": "call"}
+# An intent id as core's ids.py makes it (INTENT_ID_RE); every leg of the trade is journaled under it and named by
+# client_order_id(intent, kind, seq) = f"{intent}-{LEGS[kind]}{seq}".
+I1 = "qd-options_clone-20261223-0123456789abcdef"
+
+
+def ev(event: str, seq: int, leg: str | None, ts: str, filled_at: str | None = None, **kw: Any) -> dict[str, Any]:
+    """One order_event@1 row as qd-rehearsal stages it (event, seq, intent_id, engine, client_order_id, qty_filled,
+    reason_code, reason_codes, ts, broker_filled_at), its fields as execution's outbox/journal.py order_event writes
+    them; a guard refusal (gateway, before any leg) has no client_order_id."""
+    row: dict[str, Any] = {
+        "event": event,
+        "seq": seq,
+        "intent_id": I1,
+        "engine": "options_clone",
+        "client_order_id": f"{I1}-{leg}" if leg else None,
+        "qty_filled": 1 if event in ("fill", "partial_fill") else None,
+        "reason_code": None,
+        "reason_codes": None,
+        "ts": ts,
+        "broker_filled_at": filled_at,
+    }
+    return {**row, **kw}
+
+
+def traded(exit_leg: str = "x1", exit_filled_at: str | None = "2026-12-23T15:30:10Z") -> list[Any]:
+    return [
+        ev("intent_received", 2, None, "2026-12-23T15:04:20Z"),
+        ev("sent", 3, "e1", "2026-12-23T15:04:21Z"),
+        ev("fill", 4, "e1", "2026-12-23T15:04:31Z", "2026-12-23T15:04:30Z"),
+        ev("sent", 5, "p1", "2026-12-23T15:04:32Z"),
+        ev("sent", 8, exit_leg, "2026-12-23T15:30:05Z"),
+        ev("fill", 9, exit_leg, "2026-12-23T15:30:11Z", exit_filled_at),
+    ]
 
 
 def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
@@ -66,6 +99,8 @@ def stage(
     lab_plans: bool = True,
     figures: dict[str, Any] | None = None,
     execution_version: str | None = "exec-48",
+    audit: list[Any] | None = None,
+    lab: bool = True,
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
     base.mkdir(parents=True)
@@ -75,14 +110,7 @@ def stage(
         "clone-decisions.jsonl": jl([entered]),
         "clone-journal.jsonl": jl(journal(D, armed=True)),
         "execution-control.jsonl": jl(control if control is not None else [ARM]),
-        "execution-orders.jsonl": jl(
-            orders
-            if orders is not None
-            else [
-                {"event": "fill", "seq": 3, "intent_id": "i1", "broker_filled_at": "2026-12-23T15:04:30Z"},
-                {"event": "fill", "seq": 9, "intent_id": "i2", "broker_filled_at": "2026-12-23T15:30:10Z"},
-            ]
-        ),
+        "execution-orders.jsonl": jl(orders if orders is not None else traded()),
         "execution-intents.jsonl": "",
         "clone-plans.jsonl": jl(
             [
@@ -94,14 +122,18 @@ def stage(
                     "filled": True,
                     "exit_reason": "time",
                     "exit_at": "2026-12-23T10:30:12-05:00",
-                    "entry_id": "i1",
-                    "exit_ids": ["i2"],
+                    "entry_id": I1,
+                    "exit_ids": [],
                     "protect_id": "",
                 }
             ]
         ),
         "calendar.json": json.dumps(calendar_doc(D + dt.timedelta(days=7), D - dt.timedelta(days=10))) + "\n",
     }
+    if audit is not None:
+        files["api-audit.jsonl"] = jl(audit)
+    if not lab:
+        del files["lab.jsonl"]
     if lab_plans:
         files["lab-plans.jsonl"] = jl(
             [
@@ -124,7 +156,9 @@ def stage(
     manifest: dict[str, Any] = {
         "day": D.isoformat(),
         "counts": counts,
-        "lab": {"name": f"{D.isoformat()}.jsonl"},
+        "lab": {"name": f"{D.isoformat()}.jsonl"}
+        if lab
+        else {"missing": True, "by": "owner", "at": "2026-12-23T22:00:00Z"},
         "figures": figures if figures is not None else {"sha256": SHA, "armings": [{"issued_at": "x", "equal": EQ}]},
         "sources": [],
         "execution_version": execution_version,
@@ -195,21 +229,15 @@ def test_fail_r6_a_figure_differs(tmp_path: Path, repo_root: Path, monkeypatch: 
     assert result(tmp_path)["r6_fields"] == ["max_positions"]
 
 
-def refused(codes: list[str] | None) -> list[Any]:
-    row: dict[str, Any] = {
-        "event": "rejected",
-        "seq": 3,
-        "intent_id": "i1",
-        "reason_code": "MAX_POSITIONS",
-        "broker_filled_at": None,
-        "ts": "2026-12-23T15:04:20Z",
-    }
+def refused(codes: list[str] | None, ts: str = "2026-12-23T15:04:20Z") -> list[Any]:
+    """The gateway's refusal (gateway.py: order_event("rejected", client_order_id=None, reason_code=codes[0]))."""
+    row = ev("rejected", 3, None, ts, reason_code="MAX_POSITIONS")
     if codes is not None:
         row["reason_code"], row["reason_codes"] = codes[0], codes
-    return [row]
+    return [ev("intent_received", 2, None, ts), row]
 
 
-REFUSED_PLAN = {**KEY, "state": "rejected", "filled": False, "exit_reason": "", "exit_at": "", "entry_id": "i1"}
+REFUSED_PLAN = {**KEY, "state": "rejected", "filled": False, "exit_reason": "", "exit_at": "", "entry_id": I1}
 
 
 @pytest.mark.parametrize(
@@ -217,7 +245,7 @@ REFUSED_PLAN = {**KEY, "state": "rejected", "filled": False, "exit_reason": "", 
     [
         (["MAX_POSITIONS"], 0, "pass"),  # the owner's limit: explained
         (["MAX_POSITIONS", "LATCH_DAY"], 0, "pass"),  # on a build with execution #48 (below)
-        (["NOT_ARMED"], 1, "fail"),  # bare NOT_ARMED inside the journal's paper arming: a refused restore
+        (["NOT_ARMED"], 1, "fail"),  # bare NOT_ARMED with no owner disarm: a refused restore
         (["DISARMED_LATCH", "LATCH_UNREADABLE"], 1, "fail"),  # an unreadable latch
         (["PAGE_LOST"], 1, "fail"),  # a fault of QuantDesk or its dependencies
         (None, 3, "insufficient"),  # no reason_codes: only the first (explained) code is known, the rest may be defects
@@ -303,10 +331,35 @@ def test_a_missing_broker_fill_time_is_unknown_never_the_clones_exit_at(
     tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = registry(tmp_path, repo_root)
-    orders = [{"event": "fill", "seq": 3, "intent_id": "i1", "broker_filled_at": "2026-12-23T15:04:30Z"}]
-    stage(tmp_path / "in", orders=orders)  # the exit leg i2 has no fill journaled; the plan's exit_at would match
+    stage(tmp_path / "in", orders=traded(exit_filled_at=None))  # no broker time; the plan's exit_at would match
     assert go(tmp_path, root, all_pass, monkeypatch) == 3
     assert [r["status"] for r in result(tmp_path)["runs"]] == ["unknown"]
+
+
+def test_a_reason_mismatch_fails_with_no_broker_fill_time(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    lab = {**KEY, "state": "closed", "filled": True, "exit_reason": "target", "exit_at": "2026-12-23T10:31:00-05:00"}
+    stage(tmp_path / "in", orders=traded(exit_filled_at=None), lplan=lab)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert [r["status"] for r in result(tmp_path)["runs"]] == ["unexplained"]
+
+
+def test_legs_are_told_by_client_order_id_not_by_intent(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The protect leg's fill is not the exit's, and a broker rejection of the exit leg is not an entry refusal."""
+    root = registry(tmp_path, repo_root)
+    rows = [
+        *traded()[:4],
+        ev("rejected", 6, "x1", "2026-12-23T15:29:00Z", reason_code="BROKER_REJECTED"),
+        ev("fill", 7, "p1", "2026-12-23T15:20:01Z", "2026-12-23T15:20:00Z"),
+    ]
+    stage(tmp_path / "in", orders=rows)  # QuantDesk's plan says `time`; only the stop filled, at another bar
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3  # no fill on -x or -f: the time is unknown, same reason
+    doc = result(tmp_path)
+    assert doc["refusals"] == [] and [r["status"] for r in doc["runs"]] == ["unknown"]
 
 
 FLATTEN = {
@@ -316,14 +369,11 @@ FLATTEN = {
     "filled": True,
     "exit_reason": "flatten",
     "exit_at": "2026-12-23T14:45:05-05:00",
-    "entry_id": "i1",
-    "exit_ids": ["i2"],
+    "entry_id": I1,
+    "exit_ids": [],
     "protect_id": "",
 }
-FLAT_ORDERS = [
-    {"event": "fill", "seq": 3, "intent_id": "i1", "broker_filled_at": "2026-12-23T15:04:30Z"},
-    {"event": "fill", "seq": 9, "intent_id": "i2", "broker_filled_at": "2026-12-23T19:45:05Z"},
-]
+FLAT_ORDERS = traded("f1", "2026-12-23T19:45:05Z")
 
 
 @pytest.mark.parametrize(
@@ -422,3 +472,118 @@ def test_superseded_by_a_record_not_accepted_does_not_close(
     )
     stage(tmp_path / "in")
     assert go(tmp_path, root, all_pass, monkeypatch) == 2
+
+
+def superseded_0003(root: Path, day: dt.date) -> None:
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"
+    p.write_text(p.read_text().replace("superseded_from: null", f'superseded_from: "{day.isoformat()}"', 1))
+
+
+def test_strict_order_after_qd_exp_0003_closes_every_full_session_needs_its_result(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From QD-EXP-0003's superseded_from on, the full session before the day (by the staged calendar) must have a
+    result here, armed on paper or not, staged or not."""
+    root = registry(tmp_path, repo_root)
+    first_session(root, D - dt.timedelta(days=3))
+    superseded_0003(root, D - dt.timedelta(days=2))  # Mon 21: Tue 22 is a full session after it
+    stage(tmp_path / "in")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 4
+    prior = tmp_path / "out" / "armed" / "options_clone" / f"{(D - dt.timedelta(days=1)).isoformat()}.json"
+    prior.parent.mkdir(parents=True, exist_ok=True)
+    prior.write_text(json.dumps({"verdict": "not_armed"}) + "\n")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+
+
+def test_strict_order_the_session_before_qd_exp_0003_closes_is_not_this_records(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    first_session(root, D - dt.timedelta(days=3))
+    superseded_0003(root, D)  # Tue 22 was QD-EXP-0003's
+    stage(tmp_path / "in")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+
+
+def jdisarm(at_utc: str, reason: str) -> dict[str, Any]:
+    """Execution's own disarm as staged from gateway.disarm's control@1 record (type, ts, reason_code)."""
+    return {"type": "disarm", "ts": at_utc, "reason_code": reason}
+
+
+@pytest.mark.parametrize(
+    ("reason", "builds", "code", "verdict"),
+    [
+        ("JOURNAL_FAILURE", frozenset({"exec-48"}), 1, "fail"),
+        ("RECONCILE_MISMATCH", frozenset({"exec-48"}), 1, "fail"),
+        ("LATCH", frozenset(), 1, "fail"),  # a build that cannot tell an unreadable latch apart
+        ("LATCH", frozenset({"exec-48"}), 8, "not_armed"),  # a loss latch: the owner's limit held the day
+    ],
+)
+def test_a_fault_disarm_in_the_window_fails_never_not_armed(
+    tmp_path: Path,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    builds: frozenset[str],
+    code: int,
+    verdict: str,
+) -> None:
+    root = registry(tmp_path, repo_root)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", builds)
+    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T14:30:00Z", reason)])  # 09:30 New York, before 10:00
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+    assert result(tmp_path)["verdict"] == verdict
+
+
+def test_a_latch_disarm_with_an_unreadable_latch_refusal_is_a_fault(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({"exec-48"}))
+    orders = traded()
+    orders.append(
+        {
+            **refused(["DISARMED_LATCH", "LATCH_UNREADABLE"])[1],
+            "intent_id": "qd-options_clone-20261223-00000000000000ff",
+        }
+    )
+    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T16:00:00Z", "LATCH")], orders=orders)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+
+
+def audit_row(action: str, ts: str, actor: str = "owner", reason: str | None = None) -> dict[str, Any]:
+    """The api's audit row as qd-rehearsal stages it: action, ts, actor_kind, reason."""
+    return {"action": action, "ts": ts, "actor_kind": actor, "reason": reason}
+
+
+@pytest.mark.parametrize(
+    ("audit", "code"),
+    [
+        ([audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("disarm", "2026-12-23T15:00:00Z", reason="OWNER")], 0),
+        ([audit_row("arm", "2026-12-23T14:00:00Z")], 1),  # no owner disarm: a refused restore
+        (None, 1),  # the audit rows not staged
+        ([audit_row("disarm", "2026-12-23T15:00:00Z", actor="execution", reason="LATCH")], 1),  # not the owner's
+    ],
+)
+def test_not_armed_is_explained_only_after_the_owners_own_disarm(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any] | None, code: int
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", orders=refused(["NOT_ARMED"]), cplan=REFUSED_PLAN, audit=audit)  # refused 10:04
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+
+
+def test_an_early_insufficient_still_lists_and_fails_on_its_refusals(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", orders=refused(["PAGE_LOST"]), cplan=REFUSED_PLAN, lab=False)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    doc = result(tmp_path)
+    assert doc["insufficient"] == "lab_missing" and doc["verdict"] == "fail"
+    assert doc["refusals"] == [{"chain": "chain 1", "bar": "10:04", "codes": ["PAGE_LOST"], "status": "unexplained"}]
+    root2 = registry(tmp_path / "b", repo_root)
+    stage(tmp_path / "b" / "in", orders=refused(["MAX_POSITIONS"]), cplan=REFUSED_PLAN, lab=False)
+    args = ["--data", str(tmp_path / "b" / "in"), "--out", str(tmp_path / "b" / "out"), "--root", str(root2)]
+    monkeypatch.setattr(armed_job, "robustness_unstaged", all_pass)
+    assert job_main([*args, "armed", "--date", D.isoformat()], now=NOW) == 3
