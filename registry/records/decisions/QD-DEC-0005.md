@@ -10,8 +10,6 @@ explained_refusals:
   why: "before the window of the owner's arming opens"
 - code: ARM_EXPIRED
   why: "after the window of the owner's arming ends"
-- code: DISARMED_OWNER
-  why: "the owner disarmed (`risk/guard.py` `DISARMED_` + the disarm reason)"
 - code: KILL_2
   why: "the owner's kill, state 2 (only the owner's kill files)"
 - code: KILL_3
@@ -128,7 +126,6 @@ Lines are integration's. The sites found and why each code is or is not explaine
 | `NOT_ARMED` | core `safety.py:238` (no arming record), reached from `risk/guard.py:123`; after a restart a restore refused at `gateway.py:849` to 861 (`fix/latch-unreadable` `gateway.py:925` to 940) leaves no arming while the journal's arm still covers the window | the owner has not armed, or has disarmed. Inside a paper arming the journal holds it is a refused restore, a fault: unexplained there (QD-EXP-0004's scorer reads it so) |
 | `ARM_NOT_STARTED` | core `safety.py:244` | before the window of the owner's arming opens |
 | `ARM_EXPIRED` | core `safety.py:246` | after the window of the owner's arming ends |
-| `DISARMED_OWNER` | `risk/guard.py:127` from `gateway.py:627` to 640; every other disarm in execution passes a `DisarmReason` of its own (`JOURNAL_FAILURE`, `CLOCK_SKEW`, `CONTRACT_MISMATCH`, `RECONCILE_MISMATCH`, `LATCH`), so `OWNER` is only the owner's disarm | the owner disarmed |
 | `KILL_2` | `risk/guard.py:129` from the kill files (`kill/controller.py:58` to 63), which only the owner writes (api `control.py:406`, infra `bin/qd-kill`); the gateway's own floor is state 1 only | the owner's kill, state 2 |
 | `KILL_3` | `risk/guard.py:129`, as `KILL_2` | the owner's kill, state 3 |
 | `SIZE_ZERO` | `risk/guard.py:188`; `gateway.py:1974` when a decision is refused with no code; the inputs are the owner's arming and the broker's fresh account (an unreadable account is `ACCOUNT_UNREADABLE`, `risk/guard.py:120` to 121) | the owner's budget, per-trade loss or gross limit, the 0.25 x equity cap or buying power leaves no contract (`risk/sizing.py`) |
@@ -161,6 +158,10 @@ Codes taken off the list because one of their sites is a fault:
   included (market-data `service.py:400` to 405).
 - `QUOTE_BEFORE_OPEN` (`risk/guard.py:101`): after the open, a quote from before it is a feed that has not delivered.
 - `QUOTE_FUTURE_DATED` (`risk/guard.py:97`): a clock or feed fault.
+- `DISARMED_OWNER` (`risk/guard.py:127`): `OWNER` is also execution's fallback for a disarm code it does not know
+  (`gateway.py:638`) and the genesis disarm of a new journal (`outbox/journal.py:124`), while the owner's own disarm
+  through the api never reaches execution's journal (`gateway.py` `_read_arm` only drops the arming). The owner's
+  disarm is read from the api's audit rows instead (QD-EXP-0004 rule 2).
 - `ORDER_RATE` (`risk/guard.py:160`): not an owner-set limit. `max_orders_per_minute` is execution's own constant
   (`risk/limits.py:30`), and a loop that sends too often reaches it.
 
@@ -170,7 +171,7 @@ Every other code is a defect and stays **unexplained** (the session fails), amon
 `DISARMED_JOURNAL_FAILURE`, `DISARMED_RECONCILE_MISMATCH`, `DISARMED_CLOCK_SKEW`, `DISARMED_CONTRACT_MISMATCH`,
 `DISARMED_ARM_SOURCE_UNREACHABLE`, `KILL_UNREADABLE`, `LEASE_NOT_HELD`, `RECONCILE_UNCLEAN`, `BROKER_VIEW_STALE`,
 `ENGINE_HEARTBEAT_LOST`, `OUTCOME_UNKNOWN`, `MARKET_CLOSED`, the `ENTRY_*` shape codes, `MARGIN_UNREADABLE`,
-`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, the nine codes above, `SEND_FAILED`, the faults of QuantDesk's
+`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, the ten codes above, `SEND_FAILED`, the faults of QuantDesk's
 dependencies `PAGE_LOST`, `PAGER_UNAVAILABLE`, `PREDECESSOR_PAGE_UNCLAIMED`, `ENTITLEMENT_LOST`,
 `DISARMED_ENTITLEMENT_LOST`, `BROKER_CLOCK_STALE`, `CALENDAR_STALE` and `CALENDAR_NOT_COVERED`, a broker's 4xx refusal,
 and any code not listed.
