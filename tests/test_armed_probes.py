@@ -25,7 +25,7 @@ OWNER_ARM = {
     "issued_at": "2026-12-23T14:00:00Z",
     "env": "paper",
 }
-SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 24, 0, 0, tzinfo=armed.NY))
+SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY))
 OUT = Path("out") / "armed" / "options_clone" / "2026-12-23.json"
 
 
@@ -267,7 +267,7 @@ def test_11_the_cascade_never_folds_an_unexplained_difference() -> None:
 @pytest.mark.parametrize(
     ("ts", "want"),
     [
-        ("2026-12-24T01:30:00Z", "fault"),  # 20:30 New York on the session day
+        ("2026-12-24T01:30:00Z", "none"),  # 20:30 New York on the session day: after its close, the next session's
         ("2026-12-23T01:30:00Z", "fault"),  # 20:30 New York the evening before: after the previous close
         ("2026-12-22T20:00:00Z", "none"),  # 15:00 New York on 22 Dec: the previous session's
     ],
@@ -304,3 +304,108 @@ def test_live_from_refuses_a_day_on_or_after_it(tmp_path: Path, monkeypatch: pyt
     T.stage(tmp_path / "in", orders=T.protected_day(), evidence=CLEAN)
     assert T.go(tmp_path, root) == 2
     assert not (tmp_path / OUT).exists()
+
+
+def test_07_the_owner_s_disarm_then_re_arm_in_the_window_is_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    od = {"action": "disarm", "ts": "2026-12-23T16:00:00.5Z", "actor_kind": "owner", "reason": "OWNER"}
+    re_arm = {**OWNER_ARM, "ts": "2026-12-23T16:00:01.2Z", "issued_at": "2026-12-23T16:00:01Z"}
+    j2 = {**T.ARM, "issued_at": "2026-12-23T16:00:01Z"}
+    doc = run(tmp_path, control=[T.ARM, j2], audit=[OWNER_ARM, od, re_arm], orders=T.protected_day(), evidence=CLEAN)
+    assert (doc["verdict"], doc["armed"]) == ("insufficient", "partial")
+
+
+@pytest.mark.parametrize(
+    ("disarm_at", "deliv", "want"),
+    [
+        ("2026-12-23T17:00:00Z", True, "insufficient"),  # a loss latch after 12:00: the arming is cut, partial
+        ("2026-12-23T20:00:00Z", True, "pass"),  # a loss latch at 15:00, after last_entry: still armed over the window
+        ("2026-12-23T20:00:00Z", False, "fail"),  # no delivery latches read: the latch is not shown a loss, a fault
+    ],
+)
+def test_14_a_latch_disarm_on_a_latch_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disarm_at: str, deliv: bool, want: str
+) -> None:
+    evb(monkeypatch)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
+    d = {"type": "disarm", "ts": disarm_at, "reason_code": "LATCH"}
+    rej = T.ev(
+        "rejected",
+        20,
+        None,
+        "2026-12-23T16:59:00Z",
+        reason_code="LATCH_DAY",
+        reason_codes=["LATCH_DAY"],
+        intent_id="qd-options_clone-20261223-1111111111111111",
+    )
+    page = [{"code": "DISARMED_LATCH", "channel": "telegram", "accepted": True, "ts": disarm_at, "date": "2026-12-23"}]
+    ev = {**CLEAN, "deliveries": {"serve": page, "job": None} if deliv else None}
+    assert run(tmp_path, control=[T.ARM, d], orders=[*T.protected_day(), rej], evidence=ev)["verdict"] == want
+
+
+def test_an_arm_row_infra_staged_as_unknown_is_never_the_owner_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    doc = run(tmp_path, audit=[{**OWNER_ARM, "actor_kind": "unknown"}], orders=T.protected_day(), evidence=CLEAN)
+    assert (doc["verdict"], doc.get("disarm")) == ("fail", "arm_not_from_owner")
+
+
+def test_an_arm_issued_before_the_span_still_in_force_is_insufficient_never_not_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issued at 15:30 New York on 22 Dec (before the previous close), in force to 15:00 on 23 Dec: its owner row is
+    the previous session's, outside the staged rows, so it can be matched neither way."""
+    evb(monkeypatch)
+    old = {**T.ARM, "issued_at": "2026-12-22T20:30:00Z", "expires_at": "2026-12-23T20:00:00Z"}
+    doc = run(tmp_path, control=[old], audit=[], orders=T.protected_day(), evidence=CLEAN)
+    assert (doc["verdict"], doc["armed"], doc.get("insufficient")) == ("insufficient", "unknown", "arm_before_span")
+
+
+def test_two_paper_desk_entries_at_a_key_quantdesk_none_are_each_one_sided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    l1 = {
+        **T.KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "filled_at": "2026-12-23T10:04:40-05:00",
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T10:31:00-05:00",
+        "broker_stop": "",
+    }
+    base = T.stage(tmp_path / "in", orders=[], evidence=CLEAN, cplan={**T.KEY, "trade_id": "x", "entry_id": ""})
+    (base / "lab-plans.jsonl").write_text(T.jl([l1, {**l1, "trade_id": "2026-12-23-O-2"}]))
+    m = json.loads((base / "manifest.json").read_text())
+    m["counts"]["lab-plans.jsonl"] = 2
+    (base / "manifest.json").write_text(json.dumps(m))
+    T.go(tmp_path, T.registry(tmp_path, R))
+    doc = json.loads((tmp_path / OUT).read_text())
+    assert doc["verdict"] == "fail"
+    assert sum(r["attributed"] + 1 for r in doc["runs"]) == 2  # two differences, never one
+
+
+@pytest.mark.parametrize("close", [None, "2026-12-22T16:00:00", "soon"])
+def test_the_span_reads_each_close_from_the_staged_calendar_and_refuses_without_it(tmp_path: Path, close: Any) -> None:
+    base = T.stage(tmp_path / "in", orders=T.protected_day(), evidence=CLEAN)
+    cal = json.loads((base / "calendar.json").read_text())
+    for r in cal["sessions"]:
+        if r["date"] == "2026-12-22":
+            r["close"] = close
+    (base / "calendar.json").write_text(json.dumps(cal) + "\n")
+    assert T.go(tmp_path, T.registry(tmp_path, R)) == 4
+    assert not (tmp_path / OUT).exists()
+
+
+def test_the_span_starts_at_a_half_day_s_own_close() -> None:
+    cal_doc = calendar_doc(dt.date(2027, 1, 4), dt.date(2026, 12, 18))
+    cal = armed_job.read_calendar(cal_doc, dt.date(2026, 12, 28))
+    got = armed_job.session_span(cal_doc, cal, dt.date(2026, 12, 28))
+    assert got == (
+        dt.datetime(2026, 12, 24, 13, 0, tzinfo=armed.NY),
+        dt.datetime(2026, 12, 28, 16, 0, tzinfo=armed.NY),
+    )

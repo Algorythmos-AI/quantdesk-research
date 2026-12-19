@@ -177,19 +177,28 @@ def _rank(p: Mapping[str, Any]) -> tuple[int, str]:
     return (int(m.group(1)) if m else 0, tid)
 
 
-def session_spans(cal: Calendar, day: dt.date) -> tuple[Span, Span]:
-    """The session's two spans (QD-EXP-0004 rule 2), from the staged calendar in New York time: arms are read from
-    the previous session's close (a full session's 16:00, a half day's 13:00) to this session's 16:00 close; disarms,
-    latches and pages from the same close to the end of the session's New York day, so an evening, weekend, holiday or
-    half-day afternoon before it is the session's and the 16:50 end-of-day reconcile's disarm still fails its own day.
-    A previous session outside the staged calendar is a CalendarError, never a guess."""
+def session_span(doc: Any, cal: Calendar, day: dt.date) -> Span:
+    """The session's span (QD-EXP-0004 rule 2): from the previous session's close to this session's close, each read
+    from its own row of the staged calendar (`close`, a New York time with its offset; a half day's is its own).
+    Arms, disarms, latches and pages are all read over it, so an evening, weekend, holiday or half-day afternoon
+    before the session is the session's and one after its close is the next session's. A close that is missing or
+    not an aware time is a CalendarError, never a guess."""
     d = day - dt.timedelta(days=1)
-    while (kind := cal.kind(d)) == "closed":
+    while cal.kind(d) == "closed":
         d -= dt.timedelta(days=1)
-    prev_close = dt.datetime.combine(d, dt.time(13 if kind == "half" else 16), NY)
-    close = dt.datetime.combine(day, dt.time(16), NY)
-    end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0), NY)
-    return (prev_close, close), (prev_close, end)
+
+    def close_of(x: dt.date) -> dt.datetime:
+        rows = [r for r in doc.get("sessions", []) if isinstance(r, Mapping) and r.get("date") == x.isoformat()]
+        raw = rows[0].get("close") if len(rows) == 1 else None
+        try:
+            t = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
+        except ValueError:
+            t = None
+        if t is None or t.tzinfo is None or t.astimezone(NY).date() != x:
+            raise CalendarError(f"no close of {x.isoformat()}")
+        return t
+
+    return close_of(d), close_of(day)
 
 
 def score(
@@ -226,7 +235,8 @@ def score(
     try:
         has_lab = _check_manifest(base, day)
         manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
-        cal = read_calendar(json.loads((base / "calendar.json").read_text(encoding="utf-8")), day)
+        cal_doc = json.loads((base / "calendar.json").read_text(encoding="utf-8"))
+        cal = read_calendar(cal_doc, day)
         control = _lines(base / "execution-control.jsonl")
         orders = _lines(base / "execution-orders.jsonl")
         cplans = _lines(base / "clone-plans.jsonl")
@@ -245,7 +255,7 @@ def score(
     if closing:
         return {"experiment": EXPERIMENT, "day": day.isoformat(), "experiment_state": "closed", "verdict": "closed"}
     try:
-        span, dspan = session_spans(cal, day)
+        span = session_span(cal_doc, cal, day)
     except CalendarError as e:
         raise JobRefused(
             A_ERROR, f"the previous session's close cannot be read from the staged calendar ({e})"
@@ -321,7 +331,7 @@ def score(
     # must be taken by execution under `env: paper` (an arm with the identical issued_at), and only those taken arms
     # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
     # insufficient.
-    matched, unmatched, not_owner = _arms_taken(audit, control, day, span)
+    matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
     # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
     owner_disarms = [
@@ -339,7 +349,7 @@ def score(
         )
         fault = disarms(
             control,
-            dspan,
+            span,
             latch_loss=latch_loss(
                 refusal_codes,
                 _evidence(base),
@@ -348,8 +358,8 @@ def score(
         )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
-    if audit is None and armed == "none":
-        armed = "unknown"  # no owner's arm can be read: never not_armed, at best insufficient
+    if armed == "none" and (audit is None or before):
+        armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
     if unplanned:
         doc["unplanned_entries"] = len(unplanned)
@@ -363,7 +373,7 @@ def score(
         doc["disarm"] = "arm_not_from_owner"
     if armed == "none" and fault != "fault" and not unplanned:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
-    checks = dict(robustness(base, span=dspan, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s")))
+    checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s")))
     try:
         snapshots = _lines(base / "api-snapshots.jsonl") if (base / "api-snapshots.jsonl").is_file() else None
     except (OSError, ValueError):
@@ -375,13 +385,13 @@ def score(
             f"the api's audit rows were {'unreadable' if audit_unreadable else 'not staged'}: no owner's arm is "
             "read and no NOT_ARMED refusal is explained"
         )
-    if armed == "unknown":  # no owner's arm can be read and the journal holds none: no entry can be judged
+    if armed == "unknown":  # whether the owner armed cannot be read: no entry can be judged
         fd = fault == "fault" or bool(unplanned)
         v = verdict("partial", checks, refused_runs, inputs_missing=True, fault_disarm=fd)
         return {
             **doc,
             "verdict": v,
-            "insufficient": "audit_missing",
+            "insufficient": "audit_missing" if audit is None else "arm_before_span",
             "checks": checks,
             "r6_fields": r6_fields,
             "refusals": refusals,
@@ -483,8 +493,8 @@ def score(
         if qs and (len(legs) > len(qs) or (n_lab and n_lab != len(qs))):
             add(k, "entry", "unexplained")
             continue
-        for i in range(max(len(qs), 1)):
-            compare(k, qs[i] if qs else None, ls[i] if i < len(ls) else None)
+        for i in range(max(len(qs), n_lab, 1)):  # one desk alone at the key: each of its entries is one-sided
+            compare(k, qs[i] if i < len(qs) else None, ls[i] if i < len(ls) else None)
     runs = cascade(diffs, decisions)
     statuses = [r.status for r in runs] + refused_runs  # any unexplained refusal fails, whatever the paper desk did
     v = verdict(armed, checks, statuses, inputs_missing=missing_input, fault_disarm=fault == "fault" or bool(unplanned))
@@ -558,7 +568,7 @@ def _ny_hhmm(o: Mapping[str, Any]) -> str:
 
 def _arms_taken(
     audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date, span: Span
-) -> tuple[list[Any], bool, bool]:
+) -> tuple[list[Any], bool, bool, bool]:
     """The journal's paper arms that are the owner's, and whether an owner arm went untaken. The api writes an arm's
     `issued_at` as its now to the second (api control.py) and execution journals the record unchanged (gateway), while
     the audit row's own time has microseconds: so each owner arm row is matched by a journal arm under `env: paper`
@@ -569,9 +579,11 @@ def _arms_taken(
     a journal arm no row matches is not counted, and one issued in `span` (the previous session's close to this
     close, the span the rows are staged for) makes the third value True: an arm not from the owner (a row whose actor
     infra staged as `unknown` is never the owner's). With no audit rows staged every paper arm is read, and the caller
-    makes the session at best `insufficient` (an input is missing), never `not_armed`."""
+    makes the session at best `insufficient` (an input is missing), never `not_armed`. The fourth value: a paper arm
+    issued at or before the span's start (its owner row, if any, is outside the staged rows) still in force at
+    `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`."""
     if audit is None:
-        return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False
+        return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False, False
     cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
     arms: list[tuple[dt.datetime, Any]] = []
     for r in control:
@@ -600,7 +612,11 @@ def _arms_taken(
         elif t <= cutoff:  # staged from the previous session's close: an arm the evening before counts too
             unmatched = True
     not_owner = any(n not in taken and in_span(at, span) for n, (at, _) in enumerate(arms))
-    return [arms[n][1] for n in sorted(taken)], unmatched, not_owner
+    start = dt.datetime.combine(day, FIRST_ENTRY, NY)
+    before = any(
+        n not in taken and at <= span[0] and (_ts(r.get("expires_at")) or at) > start for n, (at, r) in enumerate(arms)
+    )
+    return [arms[n][1] for n in sorted(taken)], unmatched, not_owner, before
 
 
 def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any]) -> None:

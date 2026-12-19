@@ -785,9 +785,19 @@ def test_a_fault_disarm_after_the_entry_window_still_fails(
     tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = registry(tmp_path, repo_root)
-    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T21:50:00Z", "RECONCILE_MISMATCH")])  # 16:50 New York
+    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T20:50:00Z", "CLOCK_SKEW")])  # 15:50 New York
     assert go(tmp_path, root, all_pass, monkeypatch) == 1
     assert result(tmp_path)["disarm"] == "fault"
+
+
+def test_a_disarm_after_the_session_s_close_is_the_next_session_s(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 16:50 end-of-day reconcile's disarm falls in the next session's span (R4 reads this day's reconcile)."""
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T21:50:00Z", "RECONCILE_MISMATCH")])  # 16:50 New York
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+    assert "disarm" not in result(tmp_path)
 
 
 def test_the_owner_s_disarm_through_the_api_cuts_the_arming_so_the_day_is_partial(
