@@ -43,12 +43,12 @@ does, as `insufficient` (`calendar_unavailable`) under calendars/unavailable/<da
 fresh calendar staged alone) moves to calendars/quarantine/ (never deleted) every archived window that cannot be
 read or disagrees with the fresh one on a day with no result. When the fresh one does not cover the day and the
 readable windows disagree on it (or none is left to cover it, a weekday whose windows were all set aside included),
-no side can be chosen: nothing more is moved, and the result settles the day. Every archive change is written first as
-one pending record (calendars/pending-change), then the result, then the change is applied; the next run finishes a
-change whose result exists and drops one whose result does not. It archives the fresh window and records the day `insufficient` (`calendar_conflict`), or
-exits 6 when the fresh calendar says it is not a full session. An ordinary evening archives its window only after its
-result (or closing report) is written. Both owner records are refused when the day fails any other check, before
-anything is moved or written.
+no side can be chosen: nothing more is moved, and the result settles the day. It archives the fresh window and records
+the day `insufficient` (`calendar_conflict`), or exits 6 when the fresh calendar says it is not a full session. An
+ordinary evening archives its window only after its result (or closing report) is written. Every archive change is
+written first as one pending record (calendars/pending-change), then the result, then the change is applied; the
+next run finishes a change whose result exists and drops one whose result does not. Both owner records are refused
+when the day fails any other check, before anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
