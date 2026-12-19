@@ -375,3 +375,11 @@ def test_qd_exp_0004_names_its_figures_only_by_a_hash_unset_while_proposed(repo_
     assert "paper_figures_sha256" in rec.meta
     assert (rec.meta["paper_figures_sha256"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
     assert "nonce" in rec.body
+
+
+def test_qd_exp_0004_without_paper_figures_sha256_is_refused(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 5):  # ids in sequence up to QD-EXP-0004
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    assert "bad-paper-figures-sha256" in codes(root)

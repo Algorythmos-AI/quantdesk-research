@@ -114,14 +114,19 @@ lines 54 to 57 and 203 to 208); a plan whose `state` is `cancelled` or `rejected
 fill. A QuantDesk entry filled when execution's journal holds a `fill` or `partial_fill` for its intent.
 
 Each is **explained** only by codes of a `QD-DEC` record that is ACCEPTED when the session is scored (QD-DEC-0001's
-execution differences and decision changes, QD-DEC-0004's `page_lost_fail_closed`, and any later accepted record),
-through a fixed table of clone fields to codes, as in QD-EXP-0003.
+execution differences and decision changes, and any later accepted record), through a fixed table of clone fields to
+codes, as in QD-EXP-0003. QD-DEC-0004's `page_lost_fail_closed` explains nothing here: a lost page is a fault of
+QuantDesk or its pager, and by QD-DEC-0005's principle a fault fails an armed paper session even when entries stop
+as they must.
 
 A **gateway refusal** is explained only by QD-DEC-0005's table "Gateway refusals counted as explained", read from
 its front matter `explained_refusals`, only while QD-DEC-0005 is ACCEPTED, and only when every reason code of the
 refusal is in that list by its exact upper-case name (one code outside it leaves the whole refusal unexplained).
-Every code not in the list is a defect, the codes QD-DEC-0005 names as defects included (`BROKER_VIEW_STALE`,
-`LATCH_UNPROTECTED`), and fails the session. An entry that did not fill with no refusal code is unexplained too.
+The codes are read from execution's `order_event@1` `rejected` row, its `reason_codes` list (core v0.4.0); a
+`rejected` row without `reason_codes` holds only the first code, so the refusal is `unknown` (the session is at best
+`insufficient`) unless that code alone already fails it. Every code not in the list is a defect, the codes
+QD-DEC-0005 names as defects included (`BROKER_VIEW_STALE`, `LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, the faults of
+QuantDesk's dependencies), and fails the session. An entry that did not fill with no refusal code is unexplained too.
 Every refusal, explained or not, is listed in the session report by its codes, so the owner sees each one. Every
 other difference is **unexplained**. There is no switch that widens or narrows
 this: the departure QD-EXP-0003 makes from QD-DEC-0001 rule 2 is this record's rule too, because an armed desk is
@@ -152,27 +157,40 @@ difference, explained only by the table below.
   `exit_at`, a poll time, by this stated fallback.
 - **The exit bar** is the clock-aligned 2-minute bar of QD-EXP-0003 that contains the exit time (a bar holds the
   times from its start, inclusive, to its end, exclusive, and is named by its end). A broker stop filled mid-bar is
-  in the bar that contains its fill time. Because the paper desk's time is a poll time, two exits with the same
-  reason are at the same bar when their bars are equal or adjacent (the paper desk's bar one before or one after
-  QuantDesk's), for every reason except `broker-stop`; a pair two or more bars apart is a difference. `broker-stop`
-  pairs are not compared by bar: the table's first row applies at any bar.
+  in the bar that contains its fill time. QuantDesk's time is the broker's; the paper desk's is the poll that saw the
+  fill, never earlier than the fill and at most one poll later. So two exits are **in the window** when
+  `0 <= paper bar - QuantDesk bar <= N` bars, for every reason, `broker-stop` included, where
+  `N = max(1, ceil(poll interval / 2 minutes))`. The paper desk polls every `feeds.poll_s` = 10 seconds
+  (`config/options_clone.yaml` line 44 at `96b66c09`; `src/wt/live/runner_o.py` lines 1499 and 1506 sleep the rest
+  of each poll), so N = 1. A paper bar before QuantDesk's, or more than N after it, is a difference.
 - **The table** (fixed now; a pair not in it is unexplained, and a code explains only while an ACCEPTED record
   registers it):
 
 | QuantDesk | Paper desk | Explained by |
 |---|---|---|
-| `broker-stop` | `premium`, `breakeven` or `broker-stop`, at any bar | `option_resting_stop` |
+| `broker-stop` | `premium`, `breakeven` or `broker-stop`, in the window | `option_resting_stop` |
 | `flatten`, at a bar before the paper desk's exit | any reason, or still open at the session's end | `flat_deadline`, or `expiry_cutoff` when the contract expires that day |
 | any reason, exit not filled by the session's end | flat | `collared_exit` only when execution's journal shows the collared limit sent and unfilled; otherwise unexplained |
 
-**Cascade.** A session's differences are grouped in chains, one per root. Each difference has a time: an entry or
-fill difference the end of its key's signal bar, an exit difference its exit bar's end (QuantDesk's when both desks
-have one). An **entry decision** is a key of that root at which either desk has an entry. A difference D2 is
-**attributed** to the difference D1 just before it in the same chain when D2's time is later than D1's, or equal
-for the exit of D1's own key, and no entry decision lies strictly between D1's time and D2's time. An attributed
-difference takes the status, explained or unexplained, of the first difference of its run (the one not attributed)
-and is not counted again; a difference not attributed starts a new run and is counted on its own. Nothing is
-attributed across roots. The report lists each run's first difference and the count attributed to it.
+**Cascade (rule B always wins).** Every difference first gets its own status by B and C. Then, in each root's chain:
+
+1. **Order.** A root's differences are ordered by time (an entry or fill difference: the end of its key's signal
+   bar; an exit difference: its exit bar's end, QuantDesk's when both desks have one), ties by execution's journal
+   `seq` (QuantDesk's side; a difference with none comes after those with one), then by key (signal bar, setup,
+   side).
+2. **Coded differences are never attributed.** A difference that carries a refusal code of its own (a gateway
+   refusal of that key's intent) keeps the status B gives it: any code outside QD-DEC-0005's list fails the
+   session, whatever came before it.
+3. **Derived differences.** A difference with no refusal code of its own (an entry, exit or open position that
+   exists on one side only) is **attributed** to the difference D1 just before it in the same chain when all hold:
+   its key is D1's own key or a key of the same root whose signal bar is later than D1's key's (never an earlier
+   key); its time is at or after D1's; and no **entry decision** (a key of that root at which either desk has an
+   entry) lies strictly between D1's time and its own. It then takes the status of its run's first difference and
+   is not counted again.
+4. **Runs.** A difference not attributed starts a new run. A derived difference that starts a run has no code to
+   explain it and is unexplained (B: every other difference is unexplained). Nothing is attributed across roots.
+
+The report lists each run's first difference and the count attributed to it.
 
 **Verdict.** Every full session gets exactly one of these four, written once; there is no other verdict (the one
 closing report of selection rule 4 has none).
