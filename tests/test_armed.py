@@ -14,10 +14,12 @@ from quantdesk_research.rehearsal.armed import (
     WINDOW_BARS,
     ArmedError,
     Diff,
+    armed_at,
     arming,
     cascade,
     exit_bar,
     exit_status,
+    explained_at,
     gate,
     r6,
     refusal_status,
@@ -280,6 +282,21 @@ def test_never_attributed_to_an_earlier_key() -> None:
     assert [r.status for r in cascade([d1, d2], entry_decisions={"A": []})] == ["explained", "unexplained"]
 
 
+def test_a_different_setup_or_side_at_the_same_bar_is_never_attributed() -> None:
+    """The auditor's case: a derived difference at the same signal bar, another setup, is its own run."""
+    d1 = Diff("A", ny("10:04"), "entry", "explained", ny("10:04"), coded=True, key=("s1", "call"))
+    d2 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s2", "call"))
+    d3 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "put"))
+    runs = cascade([d1, d2, d3], entry_decisions={"A": []})
+    assert [r.status for r in runs] == ["explained", "unexplained", "unexplained"]
+
+
+def test_the_same_key_is_attributed() -> None:
+    d1 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "call"))
+    d2 = Diff("A", ny("10:20"), "exit", "explained", ny("10:04"), key=("s1", "call"))
+    assert [(r.status, len(r.attributed)) for r in cascade([d1, d2], entry_decisions={"A": []})] == [("unexplained", 1)]
+
+
 def test_ties_order_by_seq_then_key() -> None:
     a = d("A", "10:04", "entry", "unexplained", "10:04", coded=True, seq=9)
     b = d("A", "10:04", "entry", "explained", "10:04", coded=True, seq=3)
@@ -290,20 +307,72 @@ def test_ties_order_by_seq_then_key() -> None:
 # ---- verdict -------------------------------------------------------------------------------------------------------
 
 
+OK = {f"R{i}": "PASS" for i in range(1, 7)}
+
+
 @pytest.mark.parametrize(
     ("armed", "checks", "runs", "missing", "want"),
     [
         ("none", {}, [], False, "not_armed"),
-        ("armed", {"R6": "PASS"}, ["explained"], False, "pass"),
-        ("armed", {"R6": "FAIL"}, [], False, "fail"),
-        ("armed", {"R2": "REVIEW"}, [], False, "fail"),
-        ("armed", {"R6": "PASS"}, ["unexplained"], False, "fail"),
-        ("armed", {"R1": "UNKNOWN", "R6": "PASS"}, ["explained"], False, "insufficient"),
-        ("armed", {"R6": "PASS"}, ["unknown"], False, "insufficient"),
-        ("armed", {"R6": "PASS"}, [], True, "insufficient"),
-        ("partial", {"R6": "PASS"}, [], False, "insufficient"),
-        ("partial", {"R6": "FAIL"}, [], False, "fail"),
+        ("armed", OK, ["explained"], False, "pass"),
+        ("armed", {"R6": "PASS"}, ["explained"], False, "insufficient"),  # R1 to R5 missing: never a pass
+        ("armed", {**OK, "R3": "pass"}, [], False, "insufficient"),  # not exactly PASS
+        ("armed", {**OK, "R3": "ok"}, [], False, "insufficient"),
+        ("armed", {**OK, "R7": "FAIL"}, [], False, "pass"),  # only R1 to R6 are the checks
+        ("armed", {**OK, "R6": "FAIL"}, [], False, "fail"),
+        ("armed", {**OK, "R2": "REVIEW"}, [], False, "fail"),  # the record reads REVIEW as FAIL
+        ("armed", OK, ["unexplained"], False, "fail"),
+        ("armed", {**OK, "R1": "UNKNOWN"}, ["explained"], False, "insufficient"),
+        ("armed", OK, ["unknown"], False, "insufficient"),
+        ("armed", OK, ["maybe"], False, "insufficient"),  # a run status not in the list
+        ("armed", OK, [], True, "insufficient"),
+        ("partial", OK, [], False, "insufficient"),
+        ("partial", {**OK, "R6": "FAIL"}, [], False, "fail"),
+        ("covered", OK, [], False, "insufficient"),  # an arming value not in the list
     ],
 )
 def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], missing: bool, want: str) -> None:
     assert verdict(armed, checks, runs, inputs_missing=missing) == want
+
+
+# ---- explained for one refusal ---------------------------------------------------------------------------------------
+
+LATCHY = frozenset({"MAX_POSITIONS", "NOT_ARMED", "DISARMED_LATCH", "LATCH_DAY"})
+
+
+def test_not_armed_inside_a_paper_arming_is_unexplained() -> None:
+    """A restore refused after a restart leaves a bare NOT_ARMED while the journal's arm covers the window."""
+    recs = [arm("09:55", "15:00")]
+    assert armed_at(recs, ny("11:00")) and not armed_at(recs, ny("15:30"))
+    inside = explained_at(LATCHY, armed_now=True, execution_version="v1", latch_builds=frozenset({"v1"}))
+    outside = explained_at(LATCHY, armed_now=False, execution_version="v1", latch_builds=frozenset({"v1"}))
+    assert refusal_status(["NOT_ARMED"], inside, complete=True) == "unexplained"
+    assert refusal_status(["NOT_ARMED"], outside, complete=True) == "explained"
+
+
+def test_a_disarm_ends_the_arming_for_not_armed() -> None:
+    recs = [arm("09:55", "15:00"), {"type": "disarm", "ts": ny("11:00").isoformat()}]
+    assert armed_at(recs, ny("10:30")) and not armed_at(recs, ny("11:30"))
+
+
+@pytest.mark.parametrize(
+    ("version", "builds", "want"),
+    [
+        ("abc", frozenset({"abc"}), "explained"),  # a build with #48
+        ("old", frozenset({"abc"}), "unexplained"),  # a build without it
+        (None, frozenset({"abc"}), "unexplained"),  # execution's version not staged
+        ("abc", frozenset(), "unexplained"),  # #48's merge commit not yet known
+    ],
+)
+def test_latch_codes_are_explained_only_on_a_build_with_48(
+    version: str | None, builds: frozenset[str], want: str
+) -> None:
+    ex = explained_at(LATCHY, armed_now=False, execution_version=version, latch_builds=builds)
+    assert refusal_status(["DISARMED_LATCH", "LATCH_DAY"], ex, complete=True) == want
+    assert refusal_status(["MAX_POSITIONS"], ex, complete=True) == "explained"
+
+
+def test_no_build_is_known_to_include_48_yet() -> None:
+    from quantdesk_research.rehearsal.armed import LATCH_BUILDS
+
+    assert frozenset() == LATCH_BUILDS

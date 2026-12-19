@@ -5,17 +5,15 @@ status: PROPOSED
 date: "2026-12-19"
 explained_refusals:
 - code: NOT_ARMED
-  why: "the owner has not armed, or has disarmed: arming is his alone (core `safety.arming_violations`)"
+  why: "the owner has not armed, or has disarmed, and only outside a paper arming the journal holds"
 - code: ARM_NOT_STARTED
   why: "before the window of the owner's arming opens"
 - code: ARM_EXPIRED
   why: "after the window of the owner's arming ends"
 - code: DISARMED_OWNER
   why: "the owner disarmed (`risk/guard.py` `DISARMED_` + the disarm reason)"
-- code: KILL_1
-  why: "the owner's kill, state 1 (`risk/guard.py`)"
 - code: KILL_2
-  why: "the owner's kill, state 2"
+  why: "the owner's kill, state 2 (only the owner's kill files)"
 - code: KILL_3
   why: "the owner's kill, state 3"
 - code: SIZE_ZERO
@@ -46,22 +44,8 @@ explained_refusals:
   why: "after the flat-before-close cut (QD-DEC-0001 `flat_deadline`)"
 - code: EXPIRY_NO_OPENINGS
   why: "no opening on an expiring contract late in its day (QD-DEC-0001 `expiry_cutoff`)"
-- code: MARKET_WIDE_HALT
-  why: "a market-wide halt (QD-DEC-0001 `halt_pause`)"
-- code: HALTED
-  why: "the name is halted (QD-DEC-0001 `halt_pause`)"
-- code: QUOTE_MISSING
-  why: "no usable quote (QD-DEC-0001 `blocking_quote_check`)"
-- code: QUOTE_STALE
-  why: "the quote is too old (QD-DEC-0001 `quote_max_age`)"
-- code: QUOTE_NOT_USABLE
-  why: "the quote cannot be used (QD-DEC-0001 `blocking_quote_check`)"
 - code: QUOTE_CROSSED_OR_LOCKED
   why: "a crossed or locked quote (QD-DEC-0001 `blocking_quote_check`)"
-- code: QUOTE_BEFORE_OPEN
-  why: "the quote predates the session (QD-DEC-0001 `blocking_quote_check`)"
-- code: QUOTE_FUTURE_DATED
-  why: "a future-dated quote is never fresh (QD-DEC-0001 `future_dated_quote`)"
 - code: SPREAD_TOO_WIDE
   why: "the spread is over the limit (QD-DEC-0001 `blocking_quote_check`)"
 - code: PRICE_COLLAR
@@ -125,47 +109,61 @@ therefore a failed session even though QD-DEC-0004 makes entries stop correctly;
 behind it is what the session reports. The owner reviews this list at acceptance.
 
 **Latches.** A loss latch whose file cannot be read must not pass for a real one. Execution refuses an unreadable
-latch with its own code `LATCH_UNREADABLE` (worker B's execution change), and every later refusal while it stands
+latch with its own code `LATCH_UNREADABLE` (quantdesk-execution #48), and every later refusal while it stands
 carries both `DISARMED_LATCH` and `LATCH_UNREADABLE` until the owner re-arms (the disarm record's reason stays
 `LATCH`). `LATCH_UNREADABLE` is not in the list, so the all-codes rule fails those sessions with no special case.
-Until the deployed execution emits `LATCH_UNREADABLE`, an unreadable latch cannot be told from a real one: `LATCH_*`
-and `DISARMED_LATCH` are explained only on an execution build that emits it (the PR is named here when it opens). Codes are taken from execution at
-`origin/integration` (`gateway.py`, `risk/guard.py`, `risk/latches.py`, `risk/margin.py`, core `safety.py` at
-02c738d) and execution #43, #44 and #45.
+Before #48 an unreadable latch file is journaled as `LATCH_<its name>` (`risk/latches.py:89`, `risk/guard.py:130`)
+and cannot be told from a real one: `LATCH_*` and `DISARMED_LATCH` are explained only when the session's staged
+execution version is a build that includes #48 (the scorer's list of such builds is empty until #48's merge commit
+is known).
 
-| Code | Why it is explained |
-|---|---|
-| `NOT_ARMED` | the owner has not armed, or has disarmed: arming is his alone (core `safety.arming_violations`) |
-| `ARM_NOT_STARTED` | before the window of the owner's arming opens |
-| `ARM_EXPIRED` | after the window of the owner's arming ends |
-| `DISARMED_OWNER` | the owner disarmed (`risk/guard.py` `DISARMED_` + the disarm reason) |
-| `KILL_1` | the owner's kill, state 1 (`risk/guard.py`) |
-| `KILL_2` | the owner's kill, state 2 |
-| `KILL_3` | the owner's kill, state 3 |
-| `SIZE_ZERO` | the owner's budget, per-trade loss or gross limit, the 0.25 x equity cap or buying power leaves no contract (`risk/guard.py`, `risk/sizing.py`) |
-| `MAX_POSITIONS` | the owner's `max_positions` is reached |
-| `CONCENTRATION` | one symbol would exceed its share of the owner's `max_gross_usd` |
-| `MARGIN_DEFICIT` | the broker's buying power does not cover it (QD-DEC-0001 `buying_power_sizing`; `risk/margin.py`) |
-| `ORDER_RATE` | the orders-per-minute limit |
-| `ALREADY_HELD` | QuantDesk never adds to a symbol it holds |
-| `LATCH_DAY` | the day-loss latch (`risk/latches.py`) |
-| `LATCH_WEEK` | the week-loss latch |
-| `LATCH_CORRELATED` | the correlated-loss latch |
-| `LATCH_STOP_SLIPPAGE` | the stop-slippage latch |
-| `LATCH_ENGINE` | the engine's own latch |
-| `DISARMED_LATCH` | a loss latch disarmed trading (`gateway.py`, `DisarmReason.LATCH`) |
-| `OUTSIDE_ENTRY_WINDOW` | after the flat-before-close cut (QD-DEC-0001 `flat_deadline`) |
-| `EXPIRY_NO_OPENINGS` | no opening on an expiring contract late in its day (QD-DEC-0001 `expiry_cutoff`) |
-| `MARKET_WIDE_HALT` | a market-wide halt (QD-DEC-0001 `halt_pause`) |
-| `HALTED` | the name is halted (QD-DEC-0001 `halt_pause`) |
-| `QUOTE_MISSING` | no usable quote (QD-DEC-0001 `blocking_quote_check`) |
-| `QUOTE_STALE` | the quote is too old (QD-DEC-0001 `quote_max_age`) |
-| `QUOTE_NOT_USABLE` | the quote cannot be used (QD-DEC-0001 `blocking_quote_check`) |
-| `QUOTE_CROSSED_OR_LOCKED` | a crossed or locked quote (QD-DEC-0001 `blocking_quote_check`) |
-| `QUOTE_BEFORE_OPEN` | the quote predates the session (QD-DEC-0001 `blocking_quote_check`) |
-| `QUOTE_FUTURE_DATED` | a future-dated quote is never fresh (QD-DEC-0001 `future_dated_quote`) |
-| `SPREAD_TOO_WIDE` | the spread is over the limit (QD-DEC-0001 `blocking_quote_check`) |
-| `PRICE_COLLAR` | the limit is outside the collar (QD-DEC-0001 `blocking_quote_check`) |
+**Emission sites.** A code is explained only if **every** place execution can emit it is an owner-set limit or rule;
+one emission site that is a fault makes the code unexplained. Every code below was checked against every site in
+quantdesk-execution `origin/integration` 52d178e and its branches `fix/core-0.3.1-roles` 8a4bb87,
+`fix/position-intent` 11f7eda, `fix/calendar-stale-arming` c98e1d6 and `fix/latch-unreadable` 2db3b95 (the guard,
+quote, kill and margin code is the same on all five except `risk/guard.py:130`, which #48 replaces at lines 130 to
+135), and against core's `safety.arming_violations` (`safety.py:233`, quantdesk-core `origin/integration` 3285dcd).
+Lines are integration's. The sites found and why each code is or is not explained:
+
+| Code | Emission sites | Why it is explained |
+|---|---|---|
+| `NOT_ARMED` | core `safety.py:238` (no arming record), reached from `risk/guard.py:123`; after a restart a restore refused at `gateway.py:849` to 861 (`fix/latch-unreadable` `gateway.py:925` to 940) leaves no arming while the journal's arm still covers the window | the owner has not armed, or has disarmed. Inside a paper arming the journal holds it is a refused restore, a fault: unexplained there (QD-EXP-0004's scorer reads it so) |
+| `ARM_NOT_STARTED` | core `safety.py:244` | before the window of the owner's arming opens |
+| `ARM_EXPIRED` | core `safety.py:246` | after the window of the owner's arming ends |
+| `DISARMED_OWNER` | `risk/guard.py:127` from `gateway.py:627` to 640; every other disarm in execution passes a `DisarmReason` of its own (`JOURNAL_FAILURE`, `CLOCK_SKEW`, `CONTRACT_MISMATCH`, `RECONCILE_MISMATCH`, `LATCH`), so `OWNER` is only the owner's disarm | the owner disarmed |
+| `KILL_2` | `risk/guard.py:129` from the kill files (`kill/controller.py:58` to 63), which only the owner writes (api `control.py:406`, infra `bin/qd-kill`); the gateway's own floor is state 1 only | the owner's kill, state 2 |
+| `KILL_3` | `risk/guard.py:129`, as `KILL_2` | the owner's kill, state 3 |
+| `SIZE_ZERO` | `risk/guard.py:188`; `gateway.py:1974` when a decision is refused with no code; the inputs are the owner's arming and the broker's fresh account (an unreadable account is `ACCOUNT_UNREADABLE`, `risk/guard.py:120` to 121) | the owner's budget, per-trade loss or gross limit, the 0.25 x equity cap or buying power leaves no contract (`risk/sizing.py`) |
+| `MAX_POSITIONS` | `risk/guard.py:166` | the owner's `max_positions` is reached |
+| `CONCENTRATION` | `risk/guard.py:186` | one symbol would exceed its share of the owner's `max_gross_usd` |
+| `MARGIN_DEFICIT` | `risk/margin.py:54`, from `risk/guard.py:190` | the broker's buying power does not cover it (QD-DEC-0001 `buying_power_sizing`) |
+| `ORDER_RATE` | `risk/guard.py:160` | the orders-per-minute limit |
+| `ALREADY_HELD` | `risk/guard.py:139` | QuantDesk never adds to a symbol it holds |
+| `LATCH_DAY` | `risk/guard.py:130` from `risk/latches.py:78` to 99; before #48 also an unreadable `day` file (`risk/latches.py:89`) | the day-loss latch, on a build with #48 only |
+| `LATCH_WEEK` | `risk/guard.py:130` from `risk/latches.py:78` to 99, an unreadable file included before #48 | the week-loss latch, on a build with #48 only |
+| `LATCH_CORRELATED` | `risk/guard.py:130` from `risk/latches.py:78` to 99, an unreadable file included before #48 | the correlated-loss latch, on a build with #48 only |
+| `LATCH_STOP_SLIPPAGE` | `risk/guard.py:130` from `risk/latches.py:78` to 99, an unreadable file included before #48 (tripped at `gateway.py:1517`) | the stop-slippage latch, on a build with #48 only |
+| `LATCH_ENGINE` | `risk/guard.py:130` from `risk/latches.py:78` to 99, an unreadable file included before #48 | the engine's own latch, on a build with #48 only |
+| `DISARMED_LATCH` | `risk/guard.py:127` from `gateway.py:1432` and `1454` (a latch tripped); on #48 also `fix/latch-unreadable` `gateway.py:750` to 752 (unreadable latches), always beside `LATCH_UNREADABLE` | a loss latch disarmed trading, on a build with #48 only |
+| `OUTSIDE_ENTRY_WINDOW` | `risk/guard.py:156` | after the flat-before-close cut (QD-DEC-0001 `flat_deadline`) |
+| `EXPIRY_NO_OPENINGS` | `risk/guard.py:158` | no opening on an expiring contract late in its day (QD-DEC-0001 `expiry_cutoff`) |
+| `QUOTE_CROSSED_OR_LOCKED` | `risk/guard.py:107` | a crossed or locked quote (QD-DEC-0001 `blocking_quote_check`) |
+| `SPREAD_TOO_WIDE` | `risk/guard.py:111` | the spread is over the limit (QD-DEC-0001 `blocking_quote_check`) |
+| `PRICE_COLLAR` | `risk/guard.py:113` | the limit is outside the collar (QD-DEC-0001 `blocking_quote_check`) |
+
+Codes taken off the list because one of their sites is a fault:
+
+- `MARKET_WIDE_HALT` (`risk/guard.py:137`): `quotes.py:62` to 66 answers "halted" when market-data cannot be read.
+  A real market-wide halt stops the paper desk too, so it makes no difference to score.
+- `KILL_1` (`risk/guard.py:129`): `kill/controller.py:61` floors the kill at state 1 on that same market-halt
+  answer and when the engine's heartbeat is lost.
+- `HALTED` (`risk/guard.py:103`): `quotes.py:51` reads every halt state but `trading`, `unknown` included, as halted.
+- `QUOTE_MISSING` (`risk/guard.py:91`): `quotes.py:59` returns no quote on any read or parse error.
+- `QUOTE_STALE` (`risk/guard.py:99`): a feed that stops delivering.
+- `QUOTE_NOT_USABLE` (`risk/guard.py:105`): market-data's `usable` is false on its own quality codes, a stream gap
+  included (market-data `service.py:400` to 405).
+- `QUOTE_BEFORE_OPEN` (`risk/guard.py:101`): after the open, a quote from before it is a feed that has not delivered.
+- `QUOTE_FUTURE_DATED` (`risk/guard.py:97`): a clock or feed fault.
 
 Every other code is a defect and stays **unexplained** (the session fails), among them `INTENT_INVALID`,
 `ENGINE_NOT_AUTHENTICATED`, `ENGINE_UNKNOWN`, `INTENT_NOT_TODAY`, `DUPLICATE_TERMS_DIFFER`, every `ACCOUNT_*` code
@@ -173,7 +171,7 @@ Every other code is a defect and stays **unexplained** (the session fails), amon
 `DISARMED_JOURNAL_FAILURE`, `DISARMED_RECONCILE_MISMATCH`, `DISARMED_CLOCK_SKEW`, `DISARMED_CONTRACT_MISMATCH`,
 `DISARMED_ARM_SOURCE_UNREACHABLE`, `KILL_UNREADABLE`, `LEASE_NOT_HELD`, `RECONCILE_UNCLEAN`, `BROKER_VIEW_STALE`,
 `ENGINE_HEARTBEAT_LOST`, `OUTCOME_UNKNOWN`, `MARKET_CLOSED`, the `ENTRY_*` shape codes, `MARGIN_UNREADABLE`,
-`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, `SEND_FAILED`, the faults of QuantDesk's
+`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, the eight codes above, `SEND_FAILED`, the faults of QuantDesk's
 dependencies `PAGE_LOST`, `PAGER_UNAVAILABLE`, `PREDECESSOR_PAGE_UNCLAIMED`, `ENTITLEMENT_LOST`,
 `DISARMED_ENTITLEMENT_LOST`, `BROKER_CLOCK_STALE`, `CALENDAR_STALE` and `CALENDAR_NOT_COVERED`, a broker's 4xx refusal,
 and any code not listed.

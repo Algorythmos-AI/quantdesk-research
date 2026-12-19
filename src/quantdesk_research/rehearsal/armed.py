@@ -34,6 +34,7 @@ WINDOW_BARS = max(1, math.ceil(PAPER_POLL_S / BAR.total_seconds()))
 BROKER_STOP = "broker-stop"
 RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
 VERDICTS = ("pass", "fail", "insufficient", "not_armed")
+CHECKS = ("R1", "R2", "R3", "R4", "R5", "R6")
 
 
 class ArmedError(ValueError):
@@ -62,12 +63,8 @@ def _utc(v: Any) -> dt.datetime | None:
     return t if t.tzinfo is not None else None
 
 
-def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entry: dt.time) -> str:
-    """`armed` when armings under `env: paper` cover the entry window (issued at or before `first_entry`, lasting past
-    `last_entry`, no disarm between), `partial` when they cover part of it, `none` otherwise. An arm with no `env` (an
-    older core) or another `env` is not an arming here. A record that cannot be read refuses."""
-    a0 = dt.datetime.combine(day, first_entry, NY)
-    b0 = dt.datetime.combine(day, last_entry, NY)
+def _spans(records: Sequence[Any]) -> list[list[dt.datetime]]:
+    """The merged spans armed under `env: paper`, each cut at the first disarm after its arm."""
     arms: list[tuple[dt.datetime, dt.datetime, Any]] = []
     disarms: list[dt.datetime] = []
     for r in records:
@@ -90,6 +87,16 @@ def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entr
             merged[-1][1] = max(merged[-1][1], b)
         elif b > a:
             merged.append([a, b])
+    return merged
+
+
+def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entry: dt.time) -> str:
+    """`armed` when armings under `env: paper` cover the entry window (issued at or before `first_entry`, lasting past
+    `last_entry`, no disarm between), `partial` when they cover part of it, `none` otherwise. An arm with no `env` (an
+    older core) or another `env` is not an arming here. A record that cannot be read refuses."""
+    a0 = dt.datetime.combine(day, first_entry, NY)
+    b0 = dt.datetime.combine(day, last_entry, NY)
+    merged = _spans(records)
     if any(a <= a0 and b > b0 for a, b in merged):
         return "armed"
     if any(a <= b0 and b > a0 for a, b in merged):
@@ -115,6 +122,32 @@ def r6(figures: Any, sha256: str) -> tuple[str, list[str]]:
             return "UNKNOWN", []
         bad |= {f for f in FIGURE_FIELDS if equal[f] is False}
     return ("FAIL", sorted(bad)) if bad else ("PASS", [])
+
+
+def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
+    """Whether the journal's armings under `env: paper` cover the instant `t`."""
+    return any(a <= t < b for a, b in _spans(records))
+
+
+# Execution builds (its health's `version`: a release or a commit sha) that include quantdesk-execution #48, the build
+# that emits LATCH_UNREADABLE beside DISARMED_LATCH. Empty until #48 merges; its merge commit is added then.
+LATCH_BUILDS: frozenset[str] = frozenset()
+
+
+def explained_at(
+    explained: frozenset[str], *, armed_now: bool, execution_version: str | None, latch_builds: frozenset[str]
+) -> frozenset[str]:
+    """QD-DEC-0005's explained codes as they stand for one refusal. A code is explained only when every place execution
+    can emit it is an owner-set limit or rule, so: NOT_ARMED is unexplained while the journal's paper arming covers the
+    refusal (a restore refused after a restart leaves a bare NOT_ARMED inside an arming); DISARMED_LATCH and LATCH_*
+    are unexplained unless the staged execution build is one that includes #48, since an older build cannot say a latch
+    it could not read."""
+    out = set(explained)
+    if armed_now:
+        out.discard("NOT_ARMED")
+    if execution_version is None or execution_version not in latch_builds:
+        out = {c for c in out if c != "DISARMED_LATCH" and not c.startswith("LATCH_")}
+    return frozenset(out)
 
 
 def refusal_status(codes: Sequence[str], explained: frozenset[str], *, complete: bool) -> str:
@@ -206,7 +239,8 @@ def _order(d: Diff) -> tuple[Any, ...]:
 def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.datetime]]) -> list[Run]:
     """Rule B always wins. Per root, ordered by time, then execution's seq (none last), then key: a difference with a
     refusal code of its own is never attributed. A derived one (no code of its own) is attributed to the run of the
-    difference D1 just before it when its key is D1's or a later one of the root (never an earlier key), its time is
+    difference D1 just before it when its key is D1's own (same bar, setup and side) or has a later signal bar of the
+    root (never an earlier key, never another setup or side at the same bar), its time is
     at or after D1's, and no entry decision of the root lies strictly between the two times. Anything else starts a
     run with its own status. Nothing crosses roots."""
     roots: dict[str, list[Diff]] = {}
@@ -220,7 +254,7 @@ def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.dat
             if (
                 prev is not None
                 and not d.coded
-                and d.key_time >= prev.key_time
+                and ((d.key_time, d.key) == (prev.key_time, prev.key) or d.key_time > prev.key_time)
                 and d.time >= prev.time
                 and not any(prev.time < e < d.time for e in decided)
             ):
@@ -237,9 +271,15 @@ def verdict(armed: str, checks: Mapping[str, str], runs: Iterable[str], *, input
     arming over part of the entry window; `pass` otherwise."""
     if armed == "none":
         return "not_armed"
-    statuses = list(runs)
-    if any(v in ("FAIL", "REVIEW") for v in checks.values()) or "unexplained" in statuses:
+    # Fail closed: R1 to R6 must each be there and read exactly PASS, FAIL or UNKNOWN (REVIEW is read as FAIL, as the
+    # record says); anything else, or a check missing, is UNKNOWN. A run status outside the list is unknown.
+    got = {k: checks.get(k) for k in CHECKS}
+    got = {
+        k: "FAIL" if v == "REVIEW" else (v if v in ("PASS", "FAIL", "UNKNOWN") else "UNKNOWN") for k, v in got.items()
+    }
+    statuses = [s if s in ("explained", "unexplained", "unknown") else "unknown" for s in runs]
+    if "FAIL" in got.values() or "unexplained" in statuses:
         return "fail"
-    if any(v == "UNKNOWN" for v in checks.values()) or "unknown" in statuses or inputs_missing or armed != "armed":
+    if "UNKNOWN" in got.values() or "unknown" in statuses or inputs_missing or armed != "armed":
         return "insufficient"
     return "pass"
