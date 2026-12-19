@@ -10,7 +10,7 @@ Data class: RESTRICTED. Nothing from the paper-trading monolith's research recor
 
 | Path | What |
 |---|---|
-| `registry/records/{decisions,experiments,hypotheses}` | The `QD-` records: `QD-DEC-0001` (execution differences from the paper desks), `QD-DEC-0002` (the evidence gate), `QD-DEC-0003` (what a golden replay reads when the backups hold less than the layout assumes), `QD-EXP-0001` and `QD-EXP-0002` (golden replay parity). The owner accepts: `QD-DEC-0001`, `QD-DEC-0003` and `QD-EXP-0002` were accepted on 2026-12-17; `QD-DEC-0002` and `QD-EXP-0001` are PROPOSED. |
+| `registry/records/{decisions,experiments,hypotheses}` | The `QD-` records: `QD-DEC-0001` (execution differences from the paper desks), `QD-DEC-0002` (the evidence gate), `QD-DEC-0003` (what a golden replay reads when the backups hold less than the layout assumes), `QD-EXP-0001` and `QD-EXP-0002` (golden replay parity), `QD-EXP-0003` (the disarmed rehearsal of the Options Clone against the paper desk's entries). The owner accepts: `QD-DEC-0001`, `QD-DEC-0003` and `QD-EXP-0002` were accepted on 2026-12-17; `QD-DEC-0002`, `QD-EXP-0001` and `QD-EXP-0003` are PROPOSED. |
 | `registry/templates` | Templates for a decision, an experiment, a hypothesis and a gate. |
 | `registry/forbidden_patterns.txt` | Regexes and hashed word-windows a record must not match. No forbidden text is stored. |
 | `scripts/registry.py` | `validate`, `next <DEC\|EXP\|HYP>`, `shingles <file>`. |
@@ -19,6 +19,7 @@ Data class: RESTRICTED. Nothing from the paper-trading monolith's research recor
 | `src/quantdesk_research/tca` | Slippage vs decision, vs arrival, spread paid, fill rate, time to fill: per engine, per day. |
 | `src/quantdesk_research/attribution` | Net P&L into entry, exit, slippage and fees. |
 | `src/quantdesk_research/drift` | Live decisions against the same engine's paper production decisions: counts and codes. |
+| `src/quantdesk_research/rehearsal` | QD-EXP-0003, the disarmed rehearsal: the paper desk's and the clone's decision lines of one session into drift's two inputs, the session verdict (`pass`, `fail`, `insufficient`) and the streak. Run by `qd-research rehearsal --date <day>`, which the owner's evening command in quantdesk-infra starts once the inputs, the exchange calendar and a manifest of their counts are staged under `--data/rehearsal/options_clone/<day>/`. It runs only while QD-EXP-0003 is ACCEPTED, with the figures of its front matter, and scores sessions in order, once each. |
 | `src/quantdesk_research/reports` and `schemas/report.schema.json` | Report documents (numbers and codes only), validated before they are written. `quantdesk-api` ingests them. |
 | `jobs.yaml` | The nightly `tca` and `drift` jobs at 17:30 New York. |
 
