@@ -131,7 +131,16 @@ def stage(
         "calendar.json": json.dumps(calendar_doc(D + dt.timedelta(days=7), D - dt.timedelta(days=10))) + "\n",
     }
     if audit == "owner-arm":  # the api's audit row of the owner's arm that ARM (execution's journal) took
-        audit = [{"action": "arm", "ts": "2026-12-23T14:00:00Z", "actor_kind": "owner", "reason": None}]
+        audit = [
+            {
+                "action": "arm",
+                "ts": "2026-12-23T14:00:00.734512Z",
+                "actor_kind": "owner",
+                "reason": None,
+                "issued_at": "2026-12-23T14:00:00Z",
+                "env": "paper",
+            }
+        ]
     if isinstance(audit, list):
         files["api-audit.jsonl"] = jl(audit)
     if not lab:
@@ -556,9 +565,23 @@ def test_a_latch_disarm_with_an_unreadable_latch_refusal_is_a_fault(
     assert go(tmp_path, root, all_pass, monkeypatch) == 1
 
 
-def audit_row(action: str, ts: str, actor: str = "owner", reason: str | None = None) -> dict[str, Any]:
-    """The api's audit row as qd-rehearsal stages it: action, ts, actor_kind, reason."""
-    return {"action": action, "ts": ts, "actor_kind": actor, "reason": reason}
+NO = object()
+
+
+def audit_row(
+    action: str, ts: str, actor: str = "owner", reason: str | None = None, issued_at: Any = None, env: Any = "paper"
+) -> dict[str, Any]:
+    """The api's audit row as qd-rehearsal stages it: action, ts (the api's iso_utc, with microseconds), actor_kind,
+    reason, and an arm's record issued_at (the api's now to the second: by default `ts` cut to the second) and env.
+    `issued_at=NO` stages a row without the field (the fallback)."""
+    row: dict[str, Any] = {"action": action, "ts": ts, "actor_kind": actor, "reason": reason}
+    if action == "arm":
+        if issued_at is not NO:
+            row["issued_at"] = issued_at if issued_at is not None else ts[:19] + "Z"
+        row["env"] = env
+    else:
+        row["issued_at"], row["env"] = None, None
+    return row
 
 
 @pytest.mark.parametrize(
@@ -736,28 +759,52 @@ def paper_arm(issued: str, expires: str) -> dict[str, Any]:
     return {**ARM, "issued_at": issued, "expires_at": expires}
 
 
+MORNING = "2026-12-23T14:00:00Z"  # 09:00 New York, to the second, as the api writes an arm's issued_at
+
+
 @pytest.mark.parametrize(
     ("control", "audit", "code"),
     [
+        # the audit's probe: the row's time has microseconds, the arm's issued_at is the second: matched, a pass
+        ([paper_arm(MORNING, "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00.734512Z")], 0),
+        # a row staged without issued_at: matched on its time cut to the second
+        (
+            [paper_arm(MORNING, "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.734512Z", issued_at=NO)],
+            0,
+        ),
         # the morning arm refused, a later one taken at 15:00 New York: the refused one fails the session
         (
             [paper_arm("2026-12-23T20:00:00Z", "2026-12-23T21:30:00Z")],
-            [audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("arm", "2026-12-23T20:00:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.734512Z"), audit_row("arm", "2026-12-23T20:00:00.002211Z")],
             1,
         ),
         # a short arm before 10:00 that expires, its re-arm refused: fails
         (
-            [paper_arm("2026-12-23T14:00:00Z", "2026-12-23T14:50:00Z")],
-            [audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("arm", "2026-12-23T14:55:00Z")],
+            [paper_arm(MORNING, "2026-12-23T14:50:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.734512Z"), audit_row("arm", "2026-12-23T14:55:00.410000Z")],
             1,
         ),
-        # taken within 60 s after the row: matched
-        ([paper_arm("2026-12-23T14:00:30Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 0),
-        # issued before the row, or more than 60 s after it: not the owner's arm, unmatched
-        ([paper_arm("2026-12-23T13:59:50Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 1),
-        ([paper_arm("2026-12-23T14:01:01Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 1),
+        # a journal arm whose issued_at is not the row's: not the owner's arm, unmatched
+        (
+            [paper_arm("2026-12-23T14:00:01Z", "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.734512Z")],
+            1,
+        ),
+        # the row's own record says env live: never matched by a paper arm
+        (
+            [paper_arm(MORNING, "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.734512Z", env="live")],
+            1,
+        ),
+        # one journal arm cannot take two owner rows
+        (
+            [paper_arm(MORNING, "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00.100000Z"), audit_row("arm", "2026-12-23T14:00:00.900000Z")],
+            1,
+        ),
         # a paper arm in the journal with no owner arm in the api's rows does not count: not_armed
-        ([paper_arm("2026-12-23T14:00:00Z", "2026-12-23T21:30:00Z")], [], 8),
+        ([paper_arm(MORNING, "2026-12-23T21:30:00Z")], [], 8),
     ],
 )
 def test_every_owner_arm_before_the_last_entry_must_be_taken_on_paper(
@@ -779,3 +826,18 @@ def test_without_the_api_audit_rows_no_session_passes(
     root = registry(tmp_path, repo_root)
     stage(tmp_path / "in", audit=None)
     assert go(tmp_path, root, all_pass, monkeypatch) == 3
+
+
+@pytest.mark.parametrize("leg", ["p1", "x1", "f1"])
+def test_a_rejection_of_a_protect_exit_or_flatten_leg_is_unexplained_whatever_its_codes(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch, leg: str
+) -> None:
+    """No owner limit may block an exit: an explained code on a closing leg's rejection explains nothing."""
+    root = registry(tmp_path, repo_root)
+    rows = [
+        *traded(),
+        ev("rejected", 20, leg, "2026-12-23T15:29:00Z", reason_code="MAX_POSITIONS", reason_codes=["MAX_POSITIONS"]),
+    ]
+    stage(tmp_path / "in", orders=rows)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert [r["status"] for r in result(tmp_path)["refusals"]] == ["unexplained"]

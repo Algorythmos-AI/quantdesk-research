@@ -211,6 +211,8 @@ def score(
             latch_builds=LATCH_BUILDS,
         )
         st = refusal_status(got, here, complete=complete)
+        if _leg(o) not in ("", "e"):
+            st = "unexplained"  # a protect, exit or flatten leg refused: no owner limit may block an exit
         if st == "unexplained":
             refused_runs = ["unexplained"]  # any unexplained refusal fails, whatever the paper desk did
         if k is not None and _leg(o) in ("", "e"):
@@ -220,8 +222,9 @@ def score(
             where = {"chain": "no plan" if k is None else f"chain {roots_seen.index(k[0]) + 1}", "bar": _ny_hhmm(o)}
         refusals.append({**where, "codes": got, "status": st})
     # An arming counts only when it is the owner's: every owner arm row of the api's audit log before `last_entry`
-    # must be taken by execution under `env: paper` (issued at or after the row, within ARM_MATCH), and only those
-    # taken arms (with execution's disarms) can make the session armed. Without the audit rows nothing is matched.
+    # must be taken by execution under `env: paper` (an arm with the identical issued_at), and only those taken arms
+    # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
+    # insufficient.
     matched, unmatched = _arms_taken(audit, control, day)
     try:
         armed = arming(
@@ -390,30 +393,30 @@ def _exit(
     return st, at
 
 
-ARM_MATCH = dt.timedelta(seconds=60)
-
-
 def _ny_hhmm(o: Mapping[str, Any]) -> str:
     t = _ts(o.get("ts"))
     return t.astimezone(NY).strftime("%H:%M") if t is not None else "unknown"
 
 
 def _arms_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date) -> tuple[list[Any], bool]:
-    """The journal's paper arms that are the owner's, and whether an owner arm went untaken. Each owner arm row of the
-    api's audit log on `day` at or before `last_entry` is matched by a journal arm under `env: paper` issued at or
-    after the row and within ARM_MATCH of it; a row with none is untaken (execution refused it, or took it under
-    another env). A journal arm no row matches is not counted. With no audit rows staged every paper arm is read, and
-    the caller makes the session at best `insufficient` (an input is missing)."""
+    """The journal's paper arms that are the owner's, and whether an owner arm went untaken. The api writes an arm's
+    `issued_at` as its now to the second (api control.py) and execution journals the record unchanged (gateway), while
+    the audit row's own time has microseconds: so each owner arm row is matched by a journal arm under `env: paper`
+    whose `issued_at` is identical to the row's staged record `issued_at` (a row staged without it: its time cut to
+    the second), and whose row env, when staged, is paper. Each journal arm matches at most one row (by index). A row
+    on `day` at or before `last_entry` with no match is untaken (execution refused it, or took it under another env);
+    a journal arm no row matches is not counted. With no audit rows staged every paper arm is read, and the caller
+    makes the session at best `insufficient` (an input is missing)."""
     if audit is None:
         return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False
     cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
-    arms = []
+    arms: list[tuple[dt.datetime, Any]] = []
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "arm" and r.get("env") == "paper":
             t = _ts(r.get("issued_at"))
             if t is not None:
                 arms.append((t, r))
-    matched: list[Any] = []
+    taken: set[int] = set()
     unmatched = False
     for r in audit:
         t = _ts(r.get("ts")) if isinstance(r, Mapping) else None
@@ -421,12 +424,19 @@ def _arms_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.dat
             raise JobRefused(A_ERROR, "the api's audit rows cannot be read")
         if r.get("actor_kind") != "owner" or r.get("action") != "arm":
             continue
-        took = [a for at, a in arms if t <= at <= t + ARM_MATCH and a not in matched]
-        if took:
-            matched.append(took[0])
+        if "issued_at" in r:
+            issued = _ts(r.get("issued_at"))
+            if issued is None:
+                raise JobRefused(A_ERROR, "an owner arm row's issued_at cannot be read")
+        else:
+            issued = t.replace(microsecond=0)
+        paper = r.get("env", "paper") == "paper"
+        i = next((n for n, (at, _) in enumerate(arms) if paper and n not in taken and at == issued), None)
+        if i is not None:
+            taken.add(i)
         elif t.astimezone(NY).date() == day and t <= cutoff:
             unmatched = True
-    return matched, unmatched
+    return [arms[n][1] for n in sorted(taken)], unmatched
 
 
 def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any]) -> None:
