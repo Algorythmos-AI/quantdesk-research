@@ -31,7 +31,16 @@ that does not match the inputs, a staged calendar that cannot be trusted or arch
 earlier full session with no readable result: the message names it); 5 the result did not match its schema and was
 not written. No result is written on 2, 4, 5 or 6. The staged calendar window (ten days before to a week after the
 day) is archived once under --out/rehearsal/options_clone/calendars/<day>.json as soon as it is read as sound; the
-span from the first session to the day is read from the union of that archive.
+span from the first session to the day is read from the union of that archive: a day no window covers is closed on
+a weekend, a full session the owner recorded unavailable, and otherwise a gap that refuses (named).
+
+Two owner records arrive through the staging manifest's `calendar` field (qd-rehearsal writes them, with who and
+when): `{"unavailable": true}` (nothing else staged) records a weekday no archived window covers, refused if one
+does, as `insufficient` (`calendar_unavailable`) under calendars/unavailable/<day>.json; `{"conflict": true}` (the
+fresh calendar staged alone) moves every archived window that cannot be read or disagrees with it to
+calendars/quarantine/ (never deleted), archives the fresh one, and records the day `insufficient`
+(`calendar_conflict`), or exits 6 when the fresh calendar says it is not a full session. Both are refused when the
+day fails any other check, before anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -343,6 +352,61 @@ def _check_manifest(base: Path, day: dt.date) -> bool:
     return True
 
 
+def _owner_mode(base: Path, day: dt.date) -> tuple[str, dict[str, str]]:
+    """The manifest's calendar record: ("normal", {}) for an ordinary evening, or the owner's explicit
+    `--calendar-unavailable` ("unavailable": nothing else staged) or `--calendar-conflict` ("conflict": only the fresh
+    calendar staged) with who and when. Anything else is an error."""
+    path = base / "manifest.json"
+    if not path.is_file():
+        raise _Refused(R_ERROR, "input_missing", f"input missing: {path.parent.name}/manifest.json.")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("day") != day.isoformat():
+        raise _Refused(R_ERROR, "manifest_day", "the staging manifest is for another day.")
+    cal = doc.get("calendar")
+    if cal is None:
+        return "normal", {}
+    mode = next((m for m in ("unavailable", "conflict") if isinstance(cal, dict) and cal.get(m) is True), None)
+    by, at = (cal.get("by"), cal.get("at")) if isinstance(cal, dict) else (None, None)
+    if mode is None or not (isinstance(by, str) and by) or not (isinstance(at, str) and at.endswith("Z")):
+        raise _Refused(R_ERROR, "manifest_calendar", "the owner's calendar record in the manifest is incomplete.")
+    want = set() if mode == "unavailable" else {"calendar.json"}
+    staged = {p.name for p in base.iterdir() if p.is_file() and p.name != "manifest.json"}
+    counts = doc.get("counts")
+    if staged != want or not isinstance(counts, dict) or set(counts) != want:
+        raise _Refused(R_ERROR, "manifest_counts", f"the owner's calendar-{mode} record stages {sorted(want)} only.")
+    for name, n in counts.items():
+        if not isinstance(n, int) or isinstance(n, bool) or _nonblank(base / name) != n:
+            raise _Refused(R_ERROR, "manifest_counts", f"{name} does not hold the lines the staging manifest counts.")
+    return mode, {"by": by, "at": at}
+
+
+def _unavailable_days(archive: Path) -> frozenset[dt.date]:
+    """The days the owner recorded with `--calendar-unavailable` (calendars/unavailable/<day>.json)."""
+    folder = archive / "unavailable"
+    out = set()
+    for p in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            out.add(dt.date.fromisoformat(p.stem))
+        except ValueError:
+            raise _Refused(
+                R_ERROR, "calendar_archive", f"the owner's record {p.name} is not named for a day."
+            ) from None
+    return frozenset(out)
+
+
+def _write_once(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("xb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _archive(folder: Path, day: dt.date, raw: bytes) -> None:
     """The staged calendar window of `day`, kept once: an archived window is never replaced (a second staging of the
     same day leaves the first; the union check then compares them)."""
@@ -360,6 +424,10 @@ def _archive(folder: Path, day: dt.date, raw: bytes) -> None:
             os.link(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _days(a: dt.date, b: dt.date) -> list[dt.date]:
+    return [a + dt.timedelta(days=i) for i in range((b - a).days + 1)] if a <= b else []
 
 
 def _archived(folder: Path) -> list[Calendar]:
@@ -428,27 +496,84 @@ def _rehearse(
         raise _Refused(R_REFUSED, "before_first_session", f"{day.isoformat()} is before the first session.")
     rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
     base = args.data / rel
-    missing = [n for n in REQUIRED_INPUTS if not (base / n).is_file()]
-    if missing:
-        raise _Refused(R_ERROR, "input_missing", "input missing: " + ", ".join(str(rel / n) for n in missing) + ".")
     try:
-        has_lab = _check_manifest(base, day)
-        raw = (base / "calendar.json").read_bytes()
-        read_calendar(json.loads(raw.decode("utf-8")), day)
-    except (OSError, ValueError) as e:
-        if isinstance(e, CalendarError):
-            raise _Refused(R_ERROR, "calendar_untrusted", f"the staged calendar cannot be trusted ({e}).") from None
-        raise _Refused(R_ERROR, "input_unreadable", f"the staged inputs cannot be read ({type(e).__name__}).") from None
+        mode, owner = _owner_mode(base, day)
+    except (OSError, ValueError):
+        raise _Refused(R_ERROR, "input_unreadable", "the staging manifest cannot be read.") from None
     folder = args.out / "rehearsal" / REHEARSAL_ENGINE
     archive = folder / "calendars"
+    has_lab = False
+    raw = b""
+    staged: Calendar | None = None
+    if mode != "unavailable":
+        names = REQUIRED_INPUTS if mode == "normal" else ("calendar.json",)
+        missing = [n for n in names if not (base / n).is_file()]
+        if missing:
+            raise _Refused(R_ERROR, "input_missing", "input missing: " + ", ".join(str(rel / n) for n in missing) + ".")
+        try:
+            if mode == "normal":
+                has_lab = _check_manifest(base, day)
+            raw = (base / "calendar.json").read_bytes()
+            staged = read_calendar(json.loads(raw.decode("utf-8")), day)
+        except (OSError, ValueError) as e:
+            if isinstance(e, CalendarError):
+                raise _Refused(R_ERROR, "calendar_untrusted", f"the staged calendar cannot be trusted ({e}).") from None
+            raise _Refused(
+                R_ERROR, "input_unreadable", f"the staged inputs cannot be read ({type(e).__name__})."
+            ) from None
+    if mode == "normal":
+        try:
+            _archive(archive, day, raw)
+        except OSError as e:
+            raise _Refused(
+                R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
+            ) from None
+    marks = _unavailable_days(archive)
+    quarantine: list[Path] = []
+    if mode == "normal":
+        windows = _archived(archive)
+    else:
+        kept: list[Calendar] = []
+        for p in sorted(archive.glob("*.json")) if archive.is_dir() else []:
+            try:
+                c = read_calendar(json.loads(p.read_text(encoding="utf-8")), dt.date.fromisoformat(p.stem))
+            except (OSError, ValueError):
+                if mode == "unavailable":
+                    raise _Refused(
+                        R_ERROR, "calendar_archive", f"the archived calendar {p.name} cannot be read."
+                    ) from None
+                quarantine.append(p)  # unreadable: set aside by the owner's conflict record
+                continue
+            if (
+                mode == "conflict"
+                and staged is not None
+                and any(c.kind(d) != staged.kind(d) for d in _days(max(c.start, staged.start), min(c.end, staged.end)))
+            ):
+                quarantine.append(p)
+                continue
+            kept.append(c)
+        if mode == "unavailable":
+            if day.weekday() >= 5:
+                raise _Refused(R_REFUSED, "calendar_unavailable_weekend", f"{day.isoformat()} is a weekend day.")
+            covering = [c for c in kept if c.start <= day <= c.end]
+            if covering:
+                raise _Refused(
+                    R_REFUSED,
+                    "calendar_covered",
+                    f"an archived calendar covers {day.isoformat()}: it is scored by an ordinary evening, not recorded"
+                    " unavailable.",
+                )
+            marks = marks | {day}
+            windows = kept
+        else:
+            if not quarantine:
+                raise _Refused(
+                    R_REFUSED, "calendar_no_conflict", "no archived calendar is unreadable or disagrees with today's."
+                )
+            assert staged is not None
+            windows = [*kept, staged]
     try:
-        _archive(archive, day, raw)
-    except OSError as e:
-        raise _Refused(
-            R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
-        ) from None
-    try:
-        cal = union(_archived(archive), fig.first_session, day)
+        cal = union(windows, fig.first_session, day, marks)
     except CalendarGap as e:
         raise _Refused(
             R_REFUSED, "calendar_gap", f"no staged calendar covers {e.day.isoformat()}; the span cannot be read."
@@ -456,7 +581,7 @@ def _rehearse(
     except CalendarError as e:
         raise _Refused(R_ERROR, "calendar_disagrees", f"the archived calendars disagree ({e}).") from None
     kind = cal.kind(day)
-    if kind != "full":
+    if kind != "full" and mode != "conflict":
         raise _Refused(R_NOT_A_SESSION, "not_a_full_session", f"{day.isoformat()} is not a full session ({kind}).")
     target = folder / f"{day.isoformat()}.json"
     if target.exists():
@@ -469,6 +594,8 @@ def _rehearse(
             if json.loads(p.read_text(encoding="utf-8")).get("experiment_state") == "closed":
                 raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} is closed ({p.stem}).")
     days = cal.full_sessions(fig.first_session, day)
+    if kind != "full":
+        days = [*days, day]  # checked as the last day only; nothing is scored for it below
     closing = fig.superseded_from is not None and day >= fig.superseded_from
     if closing:
         assert fig.superseded_from is not None
@@ -477,12 +604,42 @@ def _rehearse(
     before = streak(days[:-1], results, fig)
     if before.state != "running":
         raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} already {before.state}.")
+    # Every check has passed: only now does an owner's record change the archive.
+    stamp = now.astimezone(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    if mode == "unavailable":
+        _write_once(
+            archive / "unavailable" / f"{day.isoformat()}.json",
+            (json.dumps({"day": day.isoformat(), **owner}, sort_keys=True) + "\n").encode(),
+        )
+    elif mode == "conflict":
+        qdir = archive / "quarantine"
+        qdir.mkdir(parents=True, exist_ok=True)
+        for p in quarantine:
+            os.replace(p, qdir / f"{p.name}.{stamp}")  # moved aside, never deleted
+        _archive(archive, day, raw)
+        log("calendar_quarantined", day=day.isoformat(), windows=[p.name for p in quarantine], **owner)
+        if kind != "full":
+            _say(f"{day.isoformat()}: the conflicting calendars are set aside; the day is not a full session ({kind}).")
+            return R_NOT_A_SESSION
     if closing:
         try:
             return _closed_report(target, day, before, now)
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             return R_REPORT
+    if mode != "normal":
+        code = f"calendar_{mode}"
+        r0 = SessionResult(day, "insufficient", insufficient=code)
+        results[day] = ("insufficient", 0)
+        st0 = streak(days, results, fig)
+        try:
+            write_rehearsal(target, rehearsal_doc(r0, st0, now))
+        except RehearsalError:
+            log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            return R_REPORT
+        log("rehearsal_scored", day=day.isoformat(), verdict="insufficient", insufficient=code, **owner)
+        _say(f"{day.isoformat()}: insufficient ({code}), recorded by the owner; the streak starts again.")
+        return R_INSUFFICIENT
     # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2. page_lost_fail_closed is QD-DEC-0004's
     # own safety difference: it explains only when QD-DEC-0004 is ACCEPTED and lists it in its own decision_changes,
     # and no other record's list can supply it

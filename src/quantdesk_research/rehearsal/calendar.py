@@ -54,15 +54,26 @@ class Calendar:
 
 
 def read_calendar(doc: Any, day: dt.date) -> Calendar:
-    """`doc` must ask for a range that holds `day` and ends after it, cover that range, report quality ok, and hold a
-    session row after `day` (a calendar cut short is not read)."""
+    """`doc` must ask for a range that ends after `day`, cover that range, report quality ok, and hold a session row
+    after `day` (a calendar cut short is not read). Its start may be after `day`: an evening run more than nine days
+    late can only get a window from nine days before its own date (market-data holds ten), and the union of the
+    archive then decides `day`."""
     if not isinstance(doc, Mapping):
         raise CalendarError("not an object")
     start, end = _iso(doc.get("start")), _iso(doc.get("end"))
     covers = doc.get("covers")
     c0 = _iso(covers.get("start")) if isinstance(covers, Mapping) else None
     c1 = _iso(covers.get("end")) if isinstance(covers, Mapping) else None
-    if start is None or end is None or not start <= day < end or c0 is None or c1 is None or c0 > start or c1 < end:
+    if (
+        start is None
+        or end is None
+        or start > end
+        or not day < end
+        or c0 is None
+        or c1 is None
+        or c0 > start
+        or c1 < end
+    ):
         raise CalendarError("range")
     quality = doc.get("quality")
     if not (isinstance(quality, Mapping) and quality.get("ok") is True):
@@ -82,16 +93,28 @@ def read_calendar(doc: Any, day: dt.date) -> Calendar:
     return Calendar(start, end, frozenset(full), frozenset(half))
 
 
-def union(calendars: Sequence[Calendar], start: dt.date, end: dt.date) -> Calendar:
-    """One calendar for [start, end] from the archived windows: every day must be covered by at least one window
-    (CalendarGap names the first that is not), and every window that covers a day must say the same of it."""
+def union(
+    calendars: Sequence[Calendar], start: dt.date, end: dt.date, unavailable: frozenset[dt.date] = frozenset()
+) -> Calendar:
+    """One calendar for [start, end] from the archived windows. A day a window covers takes its kind, and every window
+    that covers a day must say the same of it. A day no window covers is: a full session when the owner recorded that
+    its calendar is unavailable (`unavailable`; scored `insufficient`, never a pass); closed when it is a Saturday or
+    a Sunday (no US exchange session falls on one); otherwise a gap (CalendarGap names the first). An owner's
+    unavailable record on a day a window covers is a contradiction, an error."""
     full: set[dt.date] = set()
     half: set[dt.date] = set()
     d = start
     while d <= end:
         kinds = {c.kind(d) for c in calendars if c.start <= d <= c.end}
+        if kinds and d in unavailable:
+            raise CalendarError(f"{d.isoformat()} is recorded unavailable, yet a staged calendar covers it")
         if not kinds:
-            raise CalendarGap(d)
+            if d in unavailable:
+                kinds = {"full"}
+            elif d.weekday() >= 5:
+                kinds = {"closed"}
+            else:
+                raise CalendarGap(d)
         if len(kinds) > 1:
             raise CalendarError(f"the staged calendars disagree on {d.isoformat()}")
         kind = kinds.pop()

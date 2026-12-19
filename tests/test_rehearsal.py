@@ -844,6 +844,157 @@ def test_only_qd_dec_0004_s_own_list_can_explain_a_lost_page(tmp_path: Path, rep
     assert (result(out, DAY)["explained"], result(out, DAY)["unexplained"]) == (0, 1)
 
 
+# ---------------------------------------------------------------- late evenings and the owner's calendar records
+def md_window(day: dt.date, run: dt.date) -> dict[str, Any]:
+    """What qd-rehearsal asks market-data for on the evening of `run`: from max(day - 10, run - 9) to day + 7 (UTC
+    today - 9 always lies inside market-data's coverage, which starts at the UTC date of its last refresh - 10), to a
+    week after the later of the two."""
+    start = max(day - dt.timedelta(days=10), run - dt.timedelta(days=9))
+    return calendar_doc(max(day, start) + dt.timedelta(days=7), start)
+
+
+def put_owner(data: Path, day: dt.date, mode: str, calendar: dict[str, Any] | None = None) -> Path:
+    """The staging of `qd-rehearsal --calendar-<mode> <day>`: the manifest, and for a conflict the fresh calendar."""
+    base = data / "rehearsal" / "options_clone" / day.isoformat()
+    if base.exists():
+        shutil.rmtree(base)
+    base.mkdir(parents=True)
+    counts: dict[str, int] = {}
+    if calendar is not None:
+        (base / "calendar.json").write_text(json.dumps(calendar) + "\n")
+        counts["calendar.json"] = 1
+    doc = {
+        "day": day.isoformat(),
+        "counts": counts,
+        "calendar": {mode: True, "by": "owner", "at": "2027-01-02T23:00:00Z"},
+    }
+    (base / "manifest.json").write_text(json.dumps(doc) + "\n")
+    return base
+
+
+def matched_day(data: Path, d: dt.date, calendar: dict[str, Any]) -> None:
+    put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d), calendar=calendar)
+
+
+@pytest.mark.parametrize("late", [0, 1, 6, 12])
+def test_an_evening_run_late_is_scored_from_the_archive(tmp_path: Path, repo_root: Path, late: int) -> None:
+    """21 and 22 December on time; 23 December run `late` days late, with market-data's real range rule. Up to nine
+    days late its own window still holds it; twelve days late it does not, and 22 December's window (to 29 December)
+    covers it."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    for d in (dt.date(2026, 12, 21), dt.date(2026, 12, 22)):
+        matched_day(data, d, md_window(d, d))
+        assert job_main(argv(data, out, root, d), now=NOW) == 0
+    d = dt.date(2026, 12, 23)
+    cal = md_window(d, d + dt.timedelta(days=late))
+    assert (dt.date.fromisoformat(cal["start"]) > d) == (late == 12)
+    matched_day(data, d, cal)
+    assert job_main(argv(data, out, root, d), now=NOW) == 0
+    assert result(out, d)["streak"]["sessions"] == 3
+
+
+def test_a_day_no_window_covers_is_recorded_unavailable_by_the_owner_and_the_experiment_moves_on(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """21 December on time (its window reaches 28 December); nothing else run until 12 January, when market-data
+    holds only from 3 January: 22, 23 and 28 December are covered by 21 December's window and scored; 29 December is
+    covered by none, refused and named; the owner records it unavailable; the next refusal names 30 December."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    run = dt.date(2027, 1, 12)
+    for d in (dt.date(2026, 12, 22), dt.date(2026, 12, 23), dt.date(2026, 12, 28)):
+        matched_day(data, d, md_window(d, run))
+        assert job_main(argv(data, out, root, d), now=NOW) == 0, d
+    gap = dt.date(2026, 12, 29)
+    matched_day(data, gap, md_window(gap, run))
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, gap), now=NOW) == 2
+    assert "2026-12-29" in capsys.readouterr().err
+    put_owner(data, gap, "unavailable")
+    assert job_main(argv(data, out, root, gap), now=NOW) == 3
+    doc = result(out, gap)
+    assert (doc["verdict"], doc["insufficient"], doc["streak"]["sessions"]) == (
+        "insufficient",
+        "calendar_unavailable",
+        0,
+    )
+    marker = out / "rehearsal" / "options_clone" / "calendars" / "unavailable" / "2026-12-29.json"
+    assert json.loads(marker.read_text())["by"] == "owner"
+    nxt = dt.date(2026, 12, 30)
+    matched_day(data, nxt, md_window(nxt, run))
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, nxt), now=NOW) == 2
+    assert "2026-12-30" in capsys.readouterr().err
+
+
+def test_the_owner_s_unavailable_record_is_refused_when_a_window_covers_the_day_or_it_is_a_weekend(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    d = dt.date(2026, 12, 22)  # 21 December's window reaches 28 December
+    put_owner(data, d, "unavailable")
+    assert job_main(argv(data, out, root, d), now=NOW) == 2
+    sat = dt.date(2027, 1, 9)
+    put_owner(data, sat, "unavailable")
+    assert job_main(argv(data, out, root, sat), now=NOW) == 2
+    assert not (out / "rehearsal" / "options_clone" / "calendars" / "unavailable").exists()
+
+
+def test_a_calendar_conflict_is_recorded_by_the_owner_and_the_bad_window_set_aside(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    """An unscheduled closure on 22 December, announced after 21 December's window was archived: 23 December's window
+    disagrees with it (exit 4, and every later day too); the owner's conflict record sets the old window aside (moved,
+    never deleted), records 23 December insufficient (calendar_conflict), and the next session scores."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+
+    def closed_22(c: dict[str, Any]) -> dict[str, Any]:
+        c["sessions"] = [r for r in c["sessions"] if r["date"] != "2026-12-22"]
+        return c
+
+    d3 = dt.date(2026, 12, 23)
+    matched_day(data, d3, closed_22(md_window(d3, d3)))
+    assert job_main(argv(data, out, root, d3), now=NOW) == 4
+    put_owner(data, d3, "conflict", closed_22(md_window(d3, d3)))
+    assert job_main(argv(data, out, root, d3), now=NOW) == 3
+    assert result(out, d3)["insufficient"] == "calendar_conflict"
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    assert [p.name.split(".json")[0] for p in (arch / "quarantine").iterdir()] == ["2026-12-21"]
+    assert not (arch / "2026-12-21.json").exists()
+    d4 = dt.date(2026, 12, 28)
+    matched_day(data, d4, closed_22(md_window(d4, d4)))
+    assert job_main(argv(data, out, root, d4), now=NOW) == 0
+
+
+def test_a_corrupt_archived_window_is_set_aside_by_the_owner_s_conflict_record(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    (arch / "2026-12-21.json").write_text("{not json")
+    d2 = dt.date(2026, 12, 22)
+    matched_day(data, d2, md_window(d2, d2))
+    assert job_main(argv(data, out, root, d2), now=NOW) == 4
+    put_owner(data, d2, "conflict", md_window(d2, d2))
+    assert job_main(argv(data, out, root, d2), now=NOW) == 3
+    assert (arch / "quarantine").is_dir() and len(list((arch / "quarantine").iterdir())) == 1
+
+
+def test_the_owner_s_conflict_record_is_refused_when_nothing_conflicts(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    d2 = dt.date(2026, 12, 22)
+    put_owner(data, d2, "conflict", md_window(d2, d2))
+    assert job_main(argv(data, out, root, d2), now=NOW) == 2
+    assert not (out / "rehearsal" / "options_clone" / f"{d2}.json").exists()
+
+
 def test_the_command_fails_loudly_on_missing_inputs_and_writes_nothing(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
