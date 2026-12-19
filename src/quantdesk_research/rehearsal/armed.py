@@ -326,8 +326,9 @@ def verdict(
 ) -> str:
     """The one verdict of a full session: `fail` when execution disarmed itself for a fault in or before the window
     (never `not_armed`: the disarm is what cut the arming); `not_armed` with no arming that counts; `fail` on a FAIL
-    or REVIEW check or an unexplained run; `insufficient` on an UNKNOWN check, a run whose status is unknown, a missing input, or an
-    arming over part of the entry window; `pass` otherwise."""
+    or REVIEW check or an unexplained run; `insufficient` on an UNKNOWN check, a run whose status is unknown, a
+    missing input, or an arming over part of the entry window; `pass` otherwise.
+    """
     if fault_disarm:
         return "fail"
     if armed == "none":
