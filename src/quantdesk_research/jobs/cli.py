@@ -796,6 +796,8 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         p.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     hp = sub.add_parser("rehearsal", help="QD-EXP-0003: score one session of the disarmed rehearsal")
     hp.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
+    ap4 = sub.add_parser("armed", help="QD-EXP-0004: score one armed paper session of the Options Clone")
+    ap4.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     rp = sub.add_parser("replay")
     rp.add_argument("--engine", choices=ENGINES, required=True)
     rp.add_argument("--decider", required=True, help="module:factory returning a SessionDecider")
@@ -819,6 +821,13 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         return EXIT_UNREADABLE
     if args.cmd == "rehearsal":
         return _rehearsal(args, stamp, registered, decision_changes(records), records)
+    if args.cmd == "armed":
+        from quantdesk_research.rehearsal.armed_job import run as armed_run
+
+        code, line = armed_run(args.data, args.out, args.date or stamp.astimezone(NY).date(), records)
+        log("armed_scored", day=(args.date or stamp.astimezone(NY).date()).isoformat(), exit=code)
+        _say(line)
+        return code
     if args.cmd == "replay":
         return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()

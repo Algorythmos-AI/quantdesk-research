@@ -1,0 +1,312 @@
+"""QD-EXP-0004's `armed` command: one armed paper session of the Options Clone, scored from the folder qd-rehearsal
+stages (infra #141) with the rules of `rehearsal.armed`, its result written once.
+
+Inputs (under <data>/rehearsal/options_clone/<day>/, as the staging manifest counts them): lab.jsonl (the paper desk's
+decision lines), clone-decisions.jsonl, clone-journal.jsonl, execution-control.jsonl (arm and disarm records with
+`env`), execution-orders.jsonl (order events with `reason_codes` and `broker_filled_at`), clone-plans.jsonl,
+lab-plans.jsonl (absent when the paper desk's plans were not copied), calendar.json and manifest.json (its `figures`
+for R6 and `sources` for the files read).
+
+Output: <out>/armed/options_clone/<day>.json, written once. It names differences by chain number, bar and status, and
+refusals by their codes: never a symbol, price, figure or account.
+
+Exit: 0 pass, 1 fail, 3 insufficient, 8 not_armed (each writes the result); 6 not a full session (nothing written);
+2 refused (a record not ACCEPTED, the figures' hash not written, before the first session, already scored or a later
+day scored); 4 an input missing or unreadable."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
+from quantdesk_research.rehearsal.armed import (
+    EXPERIMENT,
+    NY,
+    ArmedError,
+    Diff,
+    arming,
+    cascade,
+    exit_bar,
+    exit_status,
+    gate,
+    r6,
+    refusal_status,
+    verdict,
+)
+from quantdesk_research.rehearsal.calendar import CalendarError, read_calendar
+from quantdesk_research.rehearsal.session import (
+    Insufficient,
+    clone_keys,
+    key_explanation,
+    lab_entries,
+    session_facts,
+)
+
+ENGINE = "options_clone"
+# The clone's entry window, `day.first_entry` and `day.last_entry` of config/options_clone.yaml at the clone commit
+# research pins (4f2ccbf): read from that pin, never chosen here.
+FIRST_ENTRY, LAST_ENTRY = dt.time(10, 0), dt.time(14, 30)
+A_PASS, A_FAIL, A_REFUSED, A_INSUFFICIENT, A_ERROR, A_NOT_A_SESSION, A_NOT_ARMED = 0, 1, 2, 3, 4, 6, 8
+EXIT_OF = {"pass": A_PASS, "fail": A_FAIL, "insufficient": A_INSUFFICIENT, "not_armed": A_NOT_ARMED}
+REQUIRED = (
+    "manifest.json",
+    "calendar.json",
+    "clone-journal.jsonl",
+    "execution-control.jsonl",
+    "execution-orders.jsonl",
+    "clone-plans.jsonl",
+)
+FAULT_CODE = "page_lost_fail_closed"  # QD-DEC-0004's code explains nothing on armed paper (QD-DEC-0005's principle)
+Robustness = Callable[[Path], dict[str, str]]
+
+
+class JobRefused(Exception):
+    def __init__(self, code: int, why: str) -> None:
+        super().__init__(why)
+        self.code, self.why = code, why
+
+
+def robustness_unstaged(base: Path) -> dict[str, str]:
+    """R1 to R5 of infra design section 19.2: their inputs (execution's trade store, latches, reconcile, pager check,
+    end-of-day result and page ledger, execution PR 7b) are not staged yet, so each is UNKNOWN, never PASS."""
+    return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN")
+
+
+def _lines(path: Path) -> list[Any]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def _bar_time(day: dt.date, hhmm: str) -> dt.datetime:
+    return dt.datetime.combine(day, dt.time.fromisoformat(hhmm), NY)
+
+
+def _ts(v: Any) -> dt.datetime | None:
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def _key(p: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    return (str(p["root"]), str(p["signal_bar"]), str(p["setup"]), str(p["side"]))
+
+
+def score(
+    day: dt.date,
+    records: Sequence[Any],
+    base: Path,
+    robustness: Robustness = robustness_unstaged,
+) -> dict[str, Any]:
+    """The session's result document. Raises JobRefused for what is refused before any result."""
+    try:
+        sha = gate(records)
+    except ArmedError as e:
+        raise JobRefused(A_REFUSED, str(e)) from None
+    rec = next(r for r in records if r.id == EXPERIMENT)
+    if day < dt.date.fromisoformat(str(rec.meta["first_session"])):
+        raise JobRefused(A_REFUSED, f"{day.isoformat()} is before the first armed session")
+    missing = [n for n in REQUIRED if not (base / n).is_file()]
+    if missing:
+        raise JobRefused(A_ERROR, "input missing: " + ", ".join(missing))
+    from quantdesk_research.jobs.cli import _check_manifest, _Refused  # the staging contract QD-EXP-0003 checks
+
+    try:
+        has_lab = _check_manifest(base, day)
+        manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+        cal = read_calendar(json.loads((base / "calendar.json").read_text(encoding="utf-8")), day)
+        control = _lines(base / "execution-control.jsonl")
+        orders = _lines(base / "execution-orders.jsonl")
+        cplans = _lines(base / "clone-plans.jsonl")
+        lplans = _lines(base / "lab-plans.jsonl") if (base / "lab-plans.jsonl").is_file() else None
+        journal = _lines(base / "clone-journal.jsonl")
+        clone = _lines(base / "clone-decisions.jsonl") if (base / "clone-decisions.jsonl").is_file() else []
+        lab = _lines(base / "lab.jsonl") if has_lab else None
+    except _Refused as e:
+        raise JobRefused(A_ERROR, e.text) from None
+    except (OSError, ValueError) as e:
+        if isinstance(e, CalendarError):
+            raise JobRefused(A_ERROR, f"the staged calendar cannot be trusted ({e})") from None
+        raise JobRefused(A_ERROR, f"the staged inputs cannot be read ({type(e).__name__})") from None
+    if cal.kind(day) != "full":
+        raise JobRefused(A_NOT_A_SESSION, f"{day.isoformat()} is not a full session ({cal.kind(day)})")
+    try:
+        armed = arming(control, day, FIRST_ENTRY, LAST_ENTRY)
+    except ArmedError as e:
+        raise JobRefused(A_ERROR, str(e)) from None
+    doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
+    if armed == "none":
+        return {**doc, "verdict": "not_armed"}
+    checks = dict(robustness(base))
+    checks["R6"], r6_fields = r6(manifest.get("figures"), sha)
+    notes: list[str] = []
+    explained = explained_refusals(records)
+    accepted = {r.id for r in records if r.status == "ACCEPTED"}
+    codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
+    codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
+    diffs: list[Diff] = []
+    refusals: list[dict[str, Any]] = []
+    missing_input = lplans is None
+    if lplans is None:
+        notes.append("the paper desk's plans were not staged: its fills and exits are unknown")
+    facts = session_facts(journal, day)
+    try:
+        if lab is None:
+            raise Insufficient("lab_missing")
+        if not facts.ended:
+            raise Insufficient("clone_not_ended")
+        lab_keys = lab_entries(lab)
+        seen = clone_keys(clone)
+    except Insufficient as e:
+        checks_v = verdict(armed, checks, [], inputs_missing=True)
+        return {**doc, "verdict": checks_v, "insufficient": e.code, "checks": checks, "r6_fields": r6_fields}
+    by_intent: dict[str, list[Mapping[str, Any]]] = {}
+    for o in orders:
+        by_intent.setdefault(str(o.get("intent_id")), []).append(o)
+    cplan = {_key(p): p for p in cplans}
+    lplan = {_key(p): p for p in lplans or []}
+    qd_sent = {k for k, p in cplan.items() if p.get("entry_id")}
+    roots = sorted({k[0] for k in lab_keys | qd_sent})
+    chain = {r: f"chain {i + 1}" for i, r in enumerate(roots)}
+    decisions: dict[str, list[dt.datetime]] = {}
+    for k in lab_keys | qd_sent:
+        decisions.setdefault(k[0], []).append(_bar_time(day, k[1]))
+
+    def add(
+        k: tuple[str, ...], kind: str, status: str, coded: bool = False, seq: int | None = None, at: Any = None
+    ) -> None:
+        t = at or _bar_time(day, k[1])
+        diffs.append(Diff(k[0], t, kind, status, _bar_time(day, k[1]), coded=coded, seq=seq, key=(k[2], k[3])))
+
+    for k in sorted(lab_keys | qd_sent):
+        ev = by_intent.get(str(cplan[k].get("entry_id")), []) if k in qd_sent else []
+        rejected = [o for o in ev if o.get("event") == "rejected"]
+        qd_filled = any(o.get("event") in ("fill", "partial_fill") for o in ev)
+        lab_filled: bool | None = bool(lplan[k].get("filled")) if k in lplan else (None if lplans is None else False)
+        for o in rejected:
+            full = o.get("reason_codes")
+            got = [str(c) for c in full] if isinstance(full, list) else [str(o.get("reason_code"))]
+            refusals.append({"chain": chain[k[0]], "bar": k[1], "codes": got})
+        if k in lab_keys and k not in qd_sent:
+            sigs = [x.sig for x in seen.get(k, [])]
+            add(k, "entry", "explained" if key_explanation(sigs, codes) is not None else "unexplained")
+            continue
+        if k in qd_sent and k not in lab_keys:
+            add(k, "entry", "unexplained")  # QuantDesk only
+            continue
+        if rejected:
+            o = rejected[-1]
+            full = o.get("reason_codes")
+            got = [str(c) for c in full] if isinstance(full, list) else [str(o.get("reason_code"))]
+            st = refusal_status(got, explained, complete=isinstance(full, list))
+            if lab_filled is None:
+                st = "unexplained" if st == "unexplained" else "unknown"
+            if lab_filled is not False or st == "unexplained":
+                add(k, "entry", st, coded=True, seq=o.get("seq"))
+            continue
+        if lab_filled is None:
+            add(k, "fill", "unknown")
+            continue
+        if qd_filled != lab_filled:
+            add(k, "fill", "unexplained")
+            continue
+        if qd_filled:
+            st, at = _exit(day, k, cplan[k], lplan[k], by_intent, frozenset(codes), notes)
+            if st != "same":
+                add(k, "exit", st, at=at)
+    runs = cascade(diffs, decisions)
+    v = verdict(armed, checks, [r.status for r in runs], inputs_missing=missing_input)
+    return {
+        **doc,
+        "verdict": v,
+        "checks": checks,
+        "r6_fields": r6_fields,
+        "runs": [
+            {
+                "chain": chain[r.first.root],
+                "kind": r.first.kind,
+                "bar": r.first.key_time.astimezone(NY).strftime("%H:%M"),
+                "status": r.status,
+                "attributed": len(r.attributed),
+            }
+            for r in runs
+        ],
+        "refusals": refusals,
+        "notes": notes,
+    }
+
+
+def _exit(
+    day: dt.date,
+    k: tuple[str, ...],
+    qd: Mapping[str, Any],
+    lab: Mapping[str, Any],
+    by_intent: Mapping[str, list[Mapping[str, Any]]],
+    codes: frozenset[str],
+    notes: list[str],
+) -> tuple[str, dt.datetime | None]:
+    """One key's exits: QuantDesk's time from the broker's fill of the closing order (the protect leg for
+    `broker-stop`), its plan's `exit_at` only where none is journaled (noted); the paper desk's from its poll."""
+    qr = str(qd.get("exit_reason") or "") or None
+    ids = [str(qd.get("protect_id"))] if qr == "broker-stop" else [str(i) for i in qd.get("exit_ids") or []]
+    fills = [o for i in ids for o in by_intent.get(i, []) if o.get("event") in ("fill", "partial_fill")]
+    qt: dt.datetime | None = None
+    if fills:
+        qt = _ts(fills[-1].get("broker_filled_at"))
+        if qt is None:
+            return "unknown", None  # a fill without the broker's time
+    elif qr is not None:
+        qt = _ts(qd.get("exit_at"))
+        notes.append(f"{k[1]}: QuantDesk's exit time from its plan, no broker fill time journaled")
+    sent = bool(ids) and not fills
+    lr = str(lab.get("exit_reason") or "") or None
+    lt = _ts(lab.get("exit_at"))
+    st, _ = exit_status((qr if qt else None, qt), (lr if lt else None, lt), codes, collared_unfilled=sent)
+    at = exit_bar(qt) if qt else (exit_bar(lt) if lt else None)
+    return st, at
+
+
+def write_once(path: Path, doc: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        os.link(tmp, path)  # never replaces a written result
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def run(
+    data: Path,
+    out: Path,
+    day: dt.date,
+    records: Sequence[Any],
+    robustness: Robustness | None = None,
+) -> tuple[int, str]:
+    """Score `day` and write its result once. Returns the exit code and one line for the owner."""
+    folder = out / "armed" / ENGINE
+    target = folder / f"{day.isoformat()}.json"
+    try:
+        if target.exists():
+            raise JobRefused(A_REFUSED, f"the result of {day.isoformat()} is already written, once")
+        later = sorted(p.name for p in folder.glob("*.json") if p.name > target.name) if folder.is_dir() else []
+        if later:
+            raise JobRefused(A_REFUSED, f"a later session ({later[-1][:10]}) is already scored")
+        rb = robustness if robustness is not None else robustness_unstaged  # looked up at call time
+        doc = score(day, records, data / "rehearsal" / ENGINE / day.isoformat(), rb)
+        write_once(target, doc)
+    except JobRefused as e:
+        return e.code, f"{day.isoformat()}: refused ({e.why})"
+    except FileExistsError:
+        return A_REFUSED, f"{day.isoformat()}: refused (the result is already written, once)"
+    v = str(doc["verdict"])
+    unexplained = sum(1 for r in doc.get("runs", []) if r["status"] == "unexplained")
+    return EXIT_OF[v], (
+        f"{day.isoformat()}: {v}; checks {doc.get('checks', {})}; unexplained runs {unexplained}; "
+        f"refusals {len(doc.get('refusals', []))}"
+    )
