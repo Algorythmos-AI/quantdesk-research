@@ -15,6 +15,17 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
+
+# The session's span (QD-EXP-0004 rule 2): from the previous session's close (exclusive) to this session's close
+# (inclusive), in New York time, by the staged calendar. Arms, disarms and their pages are all read over it, so an
+# evening, a weekend or a holiday before the session is the session's.
+Span = tuple[dt.datetime, dt.datetime]
+
+
+def in_span(t: dt.datetime, span: Span) -> bool:
+    return span[0] < t <= span[1]
+
+
 EXPERIMENT = "QD-EXP-0004"
 REQUIRED = (EXPERIMENT, "QD-DEC-0004", "QD-DEC-0005")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -162,8 +173,9 @@ def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
 LOSS_LATCH = "LATCH"
 
 
-def disarms(records: Sequence[Any], day: dt.date, *, latch_loss: bool) -> str:
-    """`fault` when execution disarmed itself at any time of the session's New York day for anything but a loss
+def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
+    """`fault` when execution disarmed itself at any time of the session's span (the previous session's close to this
+    session's close, so the evening, weekend or holiday before it is read, as its arms are) for anything but a loss
     latch (`latch_loss`), `none` otherwise. Every disarm in execution's journal is execution's own (gateway.disarm,
     actor execution; a code it does not know is written as OWNER): the owner's disarm through the api is never there.
     A disarm with no reason_code is a fault."""
@@ -173,7 +185,7 @@ def disarms(records: Sequence[Any], day: dt.date, *, latch_loss: bool) -> str:
         t = _utc(r.get("ts"))
         if t is None:
             raise ArmedError("execution's control records cannot be read")
-        if t.astimezone(NY).date() != day:
+        if not in_span(t, span):
             continue
         if not (r.get("reason_code") == LOSS_LATCH and latch_loss):
             return "fault"
@@ -445,12 +457,22 @@ def _event_order(o: Mapping[str, Any]) -> tuple[dt.datetime, int]:
     return t, seq if isinstance(seq, int) else 0
 
 
-def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str, list[int]]:
-    """Every fill had a stop resting at the broker within the gateway's own bound: the `unprotected` latch (it trips at
-    that bound, counted in polls; no bound in seconds exists to compare the times with) is not in force and was not
-    paged that day (the ledger and the delivery latches, so a removed latch file cannot hide a trip), every
-    `protect_missing` was re-rested, and every filled entry has its `protected` row (a trade without one is UNKNOWN,
-    never passed: execution #47 can lose a row). A page ledger not read is UNKNOWN."""
+def _ceiling(v: Any) -> float | None:
+    """The owner's `r1_protect_ceiling_s` (QD-EXP-0004 front matter): a positive number of seconds, or None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return None
+    return float(v)
+
+
+def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any) -> tuple[str, list[int]]:
+    """Every fill had a stop resting at the broker within the owner's ceiling: each filled entry's `protected` time
+    (execution #47's order event, written when a poll sees the trade's stop resting) minus its fill time (the broker's
+    `broker_filled_at` on the fill event, else the fill event's own time) is at or under `r1_protect_ceiling_s`; one
+    over it is FAIL; with the ceiling null (the owner has not set it) R1 is UNKNOWN. Also: the `unprotected` latch
+    (the gateway's own bound, counted in polls) is not in force and was not paged (the ledger and the delivery
+    latches, so a removed latch file cannot hide a trip), every `protect_missing` was re-rested, and every filled
+    entry has its `protected` row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row). A page
+    ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
     if isinstance(latch, Mapping):
         return "FAIL", []
@@ -481,9 +503,13 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str
             del missing[iid]
     if missing:
         return "FAIL", []
-    if latch is not None or not isinstance(pages, list) or any(i not in protected for i in filled):
-        return "UNKNOWN", []
-    secs = [max(0, round((protected[i] - filled[i]).total_seconds())) for i in sorted(filled)]
+    gaps = [(protected[i] - filled[i]).total_seconds() for i in sorted(filled) if i in protected]
+    secs = [max(0, round(g)) for g in gaps]
+    top = _ceiling(ceiling)
+    if top is not None and any(g > top for g in gaps):
+        return "FAIL", secs
+    if latch is not None or not isinstance(pages, list) or any(i not in protected for i in filled) or top is None:
+        return "UNKNOWN", secs
     return "PASS", secs
 
 
@@ -544,13 +570,13 @@ def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
     return "UNKNOWN" if unknown or not isinstance(orphans, int) else "PASS"
 
 
-def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, *, evidence_build: bool) -> str:
+def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool) -> str:
     """End-of-day reconcile clean: the day's result file with no mismatch, no reconcile block, no RECONCILE_MISMATCH
     disarm. No result file is FAIL on a build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
             t = _utc(r.get("ts"))
-            if t is not None and t.astimezone(NY).date() == day:
+            if t is not None and in_span(t, span):
                 return "FAIL"
     if ev.get("reconcile_block") is True:
         return "FAIL"
@@ -567,14 +593,15 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, *, evidence
     return "PASS"
 
 
-def _delivered(ev: Mapping[str, Any]) -> set[str] | None:
-    """Page codes of the day some channel sent, from core's per-channel delivery latches in execution's two pager
-    folders (staged as `deliveries`). None when the gateway's folder could not be read; a jobs folder that is absent
-    is empty (a job that never paged has none)."""
+def _delivered(ev: Mapping[str, Any]) -> set[tuple[str, str]] | None:
+    """(page code, New York date of its page key) pairs some channel sent, from core's per-channel delivery latches in
+    execution's two pager folders (staged as `deliveries`; a page's key is `<code>:<New York date>`). A row with no
+    readable `date` is not counted. None when the gateway's folder could not be read; a jobs folder that is absent is
+    empty (a job that never paged has none)."""
     d = ev.get("deliveries")
     if not isinstance(d, Mapping):
         return None
-    out: set[str] = set()
+    out: set[tuple[str, str]] = set()
     for proc in ("serve", "job"):
         rows = d.get(proc)
         if rows is None and proc == "job":
@@ -583,24 +610,38 @@ def _delivered(ev: Mapping[str, Any]) -> set[str] | None:
             return None  # the gateway's folder is not there: what it sent cannot be read
         if not isinstance(rows, list):
             return None
-        out |= {str(r.get("code")) for r in rows if isinstance(r, Mapping) and r.get("accepted") is True}
+        out |= {
+            (str(r.get("code")), str(r.get("date")))
+            for r in rows
+            if isinstance(r, Mapping) and r.get("accepted") is True and _date(r.get("date")) is not None
+        }
     return out
+
+
+def _date(v: Any) -> dt.date | None:
+    try:
+        d = dt.date.fromisoformat(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
+    return d if d is not None and d.isoformat() == v else None
 
 
 def _r5(
     ev: Mapping[str, Any],
     day: dt.date,
+    span: Span,
     orders: Sequence[Mapping[str, Any]],
     control: Sequence[Any],
     *,
     evidence_build: bool,
 ) -> str:
     """Expected pages were received (QD-EXP-0004, A). FAIL on: the day's 09:05 check not passed on every channel (or
-    not the day's); a disarm of the day without its DISARMED_<code> page sent by a channel; the `unprotected` latch of
-    the day without LATCH_UNPROTECTED; fewer PROTECT_MISSING_T<n> pages sent than trades with `protect_missing`; a
-    `lost` line in the day's page ledger; an arm taken that day not `env: paper` (execution prefixes every non-live
-    page with its policy's env, the only env it arms in). PASS only when every input was read and none holds, on a
-    build in EVIDENCE_BUILDS; otherwise UNKNOWN. Whether the phone rang is the owner's note, never scored."""
+    not the day's); a disarm of the session's span (the previous session's close to this close) without its
+    DISARMED_<code> page of its own New York date sent by a channel; the `unprotected` latch of the span without
+    LATCH_UNPROTECTED; fewer PROTECT_MISSING_T<n> pages sent than trades with `protect_missing`; a
+    `lost` line in the staged page ledger; an arm of the span not `env: paper` (execution prefixes every non-live page
+    with its policy's env, the only env it arms in). PASS only when every input was read and none holds, on a build in
+    EVIDENCE_BUILDS; otherwise UNKNOWN. Whether the phone rang is the owner's note, never scored."""
     fail = unknown = False
     pc = ev.get("pager_check")
     if isinstance(pc, Mapping):
@@ -615,21 +656,21 @@ def _r5(
     else:
         unknown = True
     sent = _delivered(ev)
-    required: set[str] = set()
+    required: set[tuple[str, str]] = set()
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm":
             t = _utc(r.get("ts"))
             if t is None:
                 unknown = True
-            elif t.astimezone(NY).date() == day:
-                required.add(f"DISARMED_{r.get('reason_code')}")
+            elif in_span(t, span):
+                required.add((f"DISARMED_{r.get('reason_code')}", t.astimezone(NY).date().isoformat()))
     latch = ev.get("latch_unprotected")
     if isinstance(latch, Mapping):
         at = _utc(latch.get("at"))
         if at is None:
             unknown = True
-        elif at.astimezone(NY).date() == day:
-            required.add("LATCH_UNPROTECTED")
+        elif in_span(at, span):
+            required.add(("LATCH_UNPROTECTED", at.astimezone(NY).date().isoformat()))
     elif latch is not None:
         unknown = True
     missing = {str(o.get("intent_id")) for o in orders if o.get("event") == "protect_missing"}
@@ -638,7 +679,7 @@ def _r5(
     else:
         if required - sent:
             fail = True
-        if len(missing) > sum(1 for c in sent if re.fullmatch(r"PROTECT_MISSING_T\d+", c)):
+        if len(missing) > sum(1 for c, _ in sent if re.fullmatch(r"PROTECT_MISSING_T\d+", c)):
             fail = True
     pages = ev.get("pages")
     if isinstance(pages, list):
@@ -646,10 +687,9 @@ def _r5(
             fail = True
     else:
         unknown = True
-    d0 = dt.datetime.combine(day, dt.time(0), NY)
-    d1 = d0 + dt.timedelta(days=1)
+    d0, d1 = span
     arms = []
-    for r in control:  # only the session day's arms: an arm whose span meets the New York day
+    for r in control:  # only the session's arms: an arm whose own span meets the session's
         if isinstance(r, Mapping) and r.get("type") == "arm":
             a, b = _utc(r.get("issued_at")), _utc(r.get("expires_at"))
             if a is None or b is None:
@@ -671,19 +711,22 @@ def robustness_checks(
     control: Sequence[Any],
     day: dt.date,
     *,
+    span: Span,
     evidence_build: bool,
+    r1_ceiling_s: Any,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, reported, never compared:
-    the gateway's bound is in polls). Every check is UNKNOWN unless the staged evidence says execution's journal hash
-    chain verified (`journal_chain_ok`): a broken or unverified chain, or no evidence staged, reads nothing."""
+    """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, compared with the owner's
+    `r1_protect_ceiling_s`; null is UNKNOWN). Disarms, latches, pages and arms are read over `span`. Every check is
+    UNKNOWN unless the staged evidence says execution's journal hash chain verified (`journal_chain_ok`): a broken or
+    unverified chain, or no evidence staged, reads nothing."""
     if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
         return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
-    r1, secs = _r1(orders, evidence)
+    r1, secs = _r1(orders, evidence, r1_ceiling_s)
     out = {
         "R1": r1,
         "R2": _r2(orders),
         "R3": _r3(orders, evidence),
-        "R4": _r4(evidence, control, day, evidence_build=evidence_build),
-        "R5": _r5(evidence, day, orders, control, evidence_build=evidence_build),
+        "R4": _r4(evidence, control, day, span, evidence_build=evidence_build),
+        "R5": _r5(evidence, day, span, orders, control, evidence_build=evidence_build),
     }
     return out, {"r1_seconds": secs}

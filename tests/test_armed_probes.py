@@ -1,0 +1,306 @@
+"""The third audit's probes of the QD-EXP-0004 scorer (2026-12-19), kept as tests with the outcome the record now
+requires: each was a hole that let a session read better than it was."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from quantdesk_research.registry import load_records
+from quantdesk_research.rehearsal import armed, armed_job
+from tests import test_armed_job as T
+from tests.test_rehearsal import calendar_doc
+
+R = Path(T.__file__).resolve().parents[1]
+CLEAN = T.EVIDENCE_CLEAN
+OWNER_ARM = {
+    "action": "arm",
+    "ts": "2026-12-23T14:00:00.734512Z",
+    "actor_kind": "owner",
+    "reason": None,
+    "issued_at": "2026-12-23T14:00:00Z",
+    "env": "paper",
+}
+SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 24, 0, 0, tzinfo=armed.NY))
+OUT = Path("out") / "armed" / "options_clone" / "2026-12-23.json"
+
+
+def evb(mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+
+
+def run(tmp: Path, **kw: Any) -> dict[str, Any]:
+    root = T.registry(tmp, R)
+    T.stage(tmp / "in", **kw)
+    T.go(tmp, root)
+    p = tmp / OUT
+    doc = json.loads(p.read_text()) if p.exists() else {"verdict": None}
+    assert isinstance(doc, dict)
+    return doc
+
+
+def test_the_good_day_passes_on_an_evidence_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    assert run(tmp_path, orders=T.protected_day(), evidence=CLEAN)["verdict"] == "pass"
+
+
+def test_02_a_fault_disarm_the_evening_before_inside_the_arming_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner arms 19:30 New York on 22 Dec; execution disarms itself for a fault at 20:30; the owner re-arms at 09:00."""
+    evb(monkeypatch)
+    eve = {"type": "arm", "env": "paper", "issued_at": "2026-12-23T00:30:00Z", "expires_at": "2026-12-23T21:30:00Z"}
+    fault = {"type": "disarm", "ts": "2026-12-23T01:30:00Z", "reason_code": "JOURNAL_FAILURE"}
+    audit = [{**OWNER_ARM, "ts": "2026-12-23T00:30:00.1Z", "issued_at": "2026-12-23T00:30:00Z"}, OWNER_ARM]
+    page = {
+        "code": "DISARMED_JOURNAL_FAILURE",
+        "channel": "telegram",
+        "accepted": True,
+        "ts": "x",
+        "date": "2026-12-22",
+    }
+    ev = {**CLEAN, "deliveries": {"serve": [page], "job": None}}
+    doc = run(tmp_path, control=[eve, fault, T.ARM], audit=audit, orders=T.protected_day(), evidence=ev)
+    assert (doc["verdict"], doc.get("disarm")) == ("fail", "fault")
+
+
+def test_03_a_journal_arm_with_no_owner_row_in_a_staged_empty_audit_file_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    doc = run(tmp_path, audit=[], orders=T.protected_day(), evidence=CLEAN)
+    assert (doc["verdict"], doc.get("disarm")) == ("fail", "arm_not_from_owner")
+
+
+@pytest.mark.parametrize("audit", [None, "unreadable"])
+def test_03_audit_rows_absent_or_unreadable_are_insufficient_never_not_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: Any
+) -> None:
+    evb(monkeypatch)
+    root = T.registry(tmp_path, R)
+    base = T.stage(tmp_path / "in", audit=None, control=[], orders=[], evidence=CLEAN)
+    if audit == "unreadable":
+        (base / "api-audit.jsonl").write_text("{not json\n")
+        m = json.loads((base / "manifest.json").read_text())
+        m["counts"]["api-audit.jsonl"] = 1
+        (base / "manifest.json").write_text(json.dumps(m))
+    assert T.go(tmp_path, root) == 3
+    doc = json.loads((tmp_path / OUT).read_text())
+    assert (doc["verdict"], doc["armed"]) == ("insufficient", "unknown")
+
+
+def two_entries(tmp: Path, lab_two: bool) -> int:
+    i2 = "qd-options_clone-20261223-fedcba9876543210"
+    second = [
+        {
+            **o,
+            "intent_id": i2,
+            "client_order_id": (o["client_order_id"] or "").replace(T.I1, i2) or None,
+            "seq": o["seq"] + 100,
+        }
+        for o in T.protected_day()
+    ]
+    p1 = {
+        **T.KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T10:30:12-05:00",
+        "entry_id": T.I1,
+        "exit_ids": [],
+        "protect_id": "",
+    }
+    l1 = {
+        **T.KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "filled_at": "2026-12-23T10:04:40-05:00",
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T10:31:00-05:00",
+        "broker_stop": "",
+    }
+    base = T.stage(tmp / "in", orders=T.protected_day() + second, evidence=CLEAN)
+    m = json.loads((base / "manifest.json").read_text())
+    (base / "clone-plans.jsonl").write_text(T.jl([p1, {**p1, "trade_id": "2026-12-23-O-2", "entry_id": i2}]))
+    m["counts"]["clone-plans.jsonl"] = 2
+    if lab_two:
+        (base / "lab-plans.jsonl").write_text(T.jl([l1, {**l1, "trade_id": "2026-12-23-O-2"}]))
+        m["counts"]["lab-plans.jsonl"] = 2
+    (base / "manifest.json").write_text(json.dumps(m))
+    return T.go(tmp, T.registry(tmp, R))
+
+
+def test_04_two_quantdesk_entries_at_one_key_against_one_paper_desk_entry_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    assert two_entries(tmp_path, lab_two=False) == 1
+    assert json.loads((tmp_path / OUT).read_text())["verdict"] == "fail"
+
+
+def test_04_two_entries_at_one_key_on_both_desks_are_each_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    assert two_entries(tmp_path, lab_two=True) == 0
+
+
+def test_04_a_second_entry_leg_of_one_plan_is_a_second_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    extra = T.ev("sent", 90, "e2", "2026-12-23T15:05:00Z")
+    doc = run(tmp_path, orders=[*T.protected_day(), extra], evidence=CLEAN)
+    assert doc["verdict"] == "fail"
+
+
+@pytest.mark.parametrize(("ceiling", "want"), [(None, "UNKNOWN"), (30, "FAIL"), (3600, "PASS")])
+def test_05_r1_compares_a_stop_rested_40_minutes_after_the_fill_with_the_owner_s_ceiling(
+    ceiling: Any, want: str
+) -> None:
+    orders = [{**o, "ts": "2026-12-23T15:44:30Z"} if o["event"] == "protected" else o for o in T.protected_day()]
+    checks, _ = armed.robustness_checks(
+        orders, CLEAN, [T.ARM], T.D, span=SPAN, evidence_build=True, r1_ceiling_s=ceiling
+    )
+    assert checks["R1"] == want
+
+
+def test_05_the_record_s_null_ceiling_never_passes_r1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    root = T.registry(tmp_path, R)
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(p.read_text().replace("r1_protect_ceiling_s: 30", "r1_protect_ceiling_s: null"))
+    T.stage(tmp_path / "in", orders=T.protected_day(), evidence=CLEAN)
+    assert T.go(tmp_path, root) == 3
+    assert json.loads((tmp_path / OUT).read_text())["checks"]["R1"] == "UNKNOWN"
+
+
+def test_06_the_owner_s_disarm_mid_window_is_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    od = {"action": "disarm", "ts": "2026-12-23T16:00:00.5Z", "actor_kind": "owner", "reason": "OWNER"}
+    assert run(tmp_path, audit=[OWNER_ARM, od], orders=T.protected_day(), evidence=CLEAN)["verdict"] == "insufficient"
+
+
+def test_08_a_latch_disarm_with_no_latch_build_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    d = {"type": "disarm", "ts": "2026-12-23T20:00:00Z", "reason_code": "LATCH"}
+    rej = T.ev(
+        "rejected",
+        20,
+        None,
+        "2026-12-23T19:00:00Z",
+        reason_code="LATCH_DAY",
+        reason_codes=["LATCH_DAY"],
+        intent_id="qd-options_clone-20261223-1111111111111111",
+    )
+    assert run(tmp_path, control=[T.ARM, d], orders=[*T.protected_day(), rej], evidence=CLEAN)["verdict"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [
+        "evidence",
+        "snapshots",
+        "audit",
+        "lab_plans",
+        "figures",
+        "serve",
+        "pages",
+        "pager_check",
+        "eod",
+        "latch",
+        "chain",
+    ],
+)
+def test_09_a_missing_input_never_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drop: str) -> None:
+    evb(monkeypatch)
+    ev: Any = dict(CLEAN)
+    kw: dict[str, Any] = {"orders": T.protected_day()}
+    if drop == "evidence":
+        ev = None
+    elif drop in ("snapshots", "audit"):
+        kw[drop] = None
+    elif drop == "lab_plans":
+        kw["lab_plans"] = False
+    elif drop == "figures":
+        kw["figures"] = {"missing": True}
+    elif drop == "serve":
+        ev["deliveries"] = {"serve": None, "job": None}
+    elif drop == "latch":
+        ev["latch_unprotected"] = "unreadable"
+    elif drop == "chain":
+        ev["journal_chain_ok"] = False
+    else:
+        ev[drop] = None
+    assert run(tmp_path, evidence=ev, **kw)["verdict"] != "pass", drop
+
+
+def test_10_an_unknown_refusal_never_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    rej = T.ev(
+        "rejected",
+        20,
+        None,
+        "2026-12-23T19:00:00Z",
+        reason_code="MAX_POSITIONS",
+        reason_codes=None,
+        intent_id="qd-options_clone-20261223-2222222222222222",
+    )
+    assert run(tmp_path, orders=[*T.protected_day(), rej], evidence=CLEAN)["verdict"] != "pass"
+
+
+def test_11_the_cascade_never_folds_an_unexplained_difference() -> None:
+    def t(h: int, m: int) -> dt.datetime:
+        return dt.datetime(2026, 12, 23, h, m, tzinfo=armed.NY)
+
+    d1 = armed.Diff("r", t(10, 4), "entry", "explained", t(10, 4), one_sided=True, key=("s1", "call"))
+    d2 = armed.Diff("r", t(10, 6), "entry", "unexplained", t(10, 6), one_sided=True, key=("s1", "call"))
+    d3 = armed.Diff("r", t(10, 8), "exit", "unknown", t(10, 6), one_sided=True, key=("s1", "call"))
+    runs = armed.cascade([d1, d2, d3], {"r": [t(10, 4), t(10, 6)]})
+    assert "unexplained" in [r.status for r in runs]
+
+
+@pytest.mark.parametrize(
+    ("ts", "want"),
+    [
+        ("2026-12-24T01:30:00Z", "fault"),  # 20:30 New York on the session day
+        ("2026-12-23T01:30:00Z", "fault"),  # 20:30 New York the evening before: after the previous close
+        ("2026-12-22T20:00:00Z", "none"),  # 15:00 New York on 22 Dec: the previous session's
+    ],
+)
+def test_12_disarms_are_read_over_the_session_s_span(ts: str, want: str) -> None:
+    assert armed.disarms([{"type": "disarm", "ts": ts, "reason_code": "CLOCK_SKEW"}], SPAN, latch_loss=False) == want
+
+
+def test_13_a_half_day_is_not_scored_and_never_holds_the_next_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Armed on paper on Thu 24 Dec (a half day): it is logged not_scored and Mon 28 Dec is scored after 23 Dec."""
+    root = T.registry(tmp_path, R)
+    records = load_records(root)[0]
+    got: dict[dt.date, tuple[int, str]] = {}
+    for day in (dt.date(2026, 12, 23), dt.date(2026, 12, 24), dt.date(2026, 12, 28)):
+        monkeypatch.setattr(T, "D", day)
+        arm = {**T.ARM, "issued_at": f"{day}T14:00:00Z", "expires_at": f"{day}T21:30:00Z"}
+        base = T.stage(tmp_path / "in", audit=None, control=[arm])
+        cal = calendar_doc(day + dt.timedelta(days=7), day - dt.timedelta(days=10))
+        (base / "calendar.json").write_text(json.dumps(cal) + "\n")
+        got[day] = armed_job.run(tmp_path / "in", tmp_path / "out", day, records)
+    assert got[dt.date(2026, 12, 24)] == (6, "2026-12-24: not_scored: half_day (2026-12-24 is not a full session)")
+    assert got[dt.date(2026, 12, 23)][0] == 3
+    assert got[dt.date(2026, 12, 28)][0] != 4, got[dt.date(2026, 12, 28)]
+    assert not (tmp_path / "out" / "armed" / "options_clone" / "2026-12-24.json").exists()
+
+
+def test_live_from_refuses_a_day_on_or_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evb(monkeypatch)
+    root = T.registry(tmp_path, R)
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(p.read_text().replace("live_from: null", 'live_from: "2026-12-23"'))
+    T.stage(tmp_path / "in", orders=T.protected_day(), evidence=CLEAN)
+    assert T.go(tmp_path, root) == 2
+    assert not (tmp_path / OUT).exists()

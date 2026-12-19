@@ -103,6 +103,8 @@ def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
         text = re.sub(r"(?m)^status: PROPOSED$", "status: ACCEPTED", p.read_text(), count=1)
         if sha is not None:
             text = text.replace("paper_figures_sha256: null", f"paper_figures_sha256: '{sha}'")
+        # a test value only: the real ceiling is the owner's, null in the record until he accepts it
+        text = text.replace("r1_protect_ceiling_s: null", "r1_protect_ceiling_s: 30")
         p.write_text(text)
     return root
 
@@ -208,7 +210,7 @@ def stage(
     return base
 
 
-def all_pass(base: Path) -> dict[str, str]:
+def all_pass(base: Path, **_: Any) -> dict[str, str]:
     """R1 to R5 as they will read once execution PR 7b's inputs are staged: here, every one PASS."""
     return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "PASS")
 
@@ -640,6 +642,8 @@ def earlier(data: Path, day: dt.date, env: str = "paper") -> None:
     base.mkdir(parents=True)
     arm = {**ARM, "env": env, "issued_at": f"{day}T14:00:00Z", "expires_at": f"{day}T21:30:00Z"}
     (base / "execution-control.jsonl").write_text(json.dumps(arm) + "\n")
+    cal = calendar_doc(day + dt.timedelta(days=7), day - dt.timedelta(days=10))
+    (base / "calendar.json").write_text(json.dumps(cal) + "\n")
 
 
 def first_session(root: Path, day: dt.date) -> None:
@@ -1068,8 +1072,10 @@ MORNING = "2026-12-23T14:00:00Z"  # 09:00 New York, to the second, as the api wr
             [audit_row("arm", "2026-12-23T14:00:00.100000Z"), audit_row("arm", "2026-12-23T14:00:00.900000Z")],
             1,
         ),
-        # a paper arm in the journal with no owner arm in the api's rows does not count: not_armed
-        ([paper_arm(MORNING, "2026-12-23T21:30:00Z")], [], 8),
+        # a paper arm in the journal with no owner arm in the api's rows (staged, empty): an arm not from the owner
+        ([paper_arm(MORNING, "2026-12-23T21:30:00Z")], [], 1),
+        # one issued before the previous session's close is the previous session's: not counted, not_armed
+        ([paper_arm("2026-12-22T20:59:00Z", "2026-12-22T21:00:00Z")], [], 8),
         # the owner armed the evening before (19:30 New York, staged from the previous close): taken, a pass
         (
             [paper_arm("2026-12-23T00:30:00Z", "2026-12-23T21:30:00Z")],
