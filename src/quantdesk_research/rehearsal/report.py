@@ -56,9 +56,21 @@ def rehearsal_doc(r: SessionResult, st: Streak, now: dt.datetime) -> dict[str, A
 
 
 def write_rehearsal(path: Path, doc: dict[str, Any]) -> None:
-    """Written once (AGENTS.md rule 10): an existing result is never replaced."""
+    """Written once (AGENTS.md rule 10), whole: to a temporary file, fsynced, then linked into place, which fails if a
+    result is already there (FileExistsError), so an existing result is never replaced and a crash leaves none half
+    written. The folder is fsynced after."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as fh:
-        fh.write(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

@@ -293,7 +293,7 @@ def session_facts(rows: Iterable[Any], day: dt.date) -> SessionFacts:
 @dataclass
 class SessionResult:
     day: dt.date
-    verdict: str  # pass | fail | insufficient
+    verdict: str  # pass | fail | insufficient | closed (the closing report of a superseded experiment)
     insufficient: str | None = None
     paper_entries: int = 0
     matched: int = 0
@@ -397,7 +397,7 @@ class Streak:
     matched: int
     failed_sessions: int
     full_sessions: int
-    state: str  # running | passed | failed
+    state: str  # running | passed | failed | closed
 
 
 def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]], fig: Figures) -> Streak:

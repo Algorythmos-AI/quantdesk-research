@@ -1,17 +1,28 @@
 """The exchange calendar the owner's evening command staged (market-data's `/calendar` body, unmodified): which days
-are full sessions, half days or closed. Only a calendar that covers the range, says it is sound and reaches past the
-scored day is read; anything else is an error, never a guess."""
+are full sessions, half days or closed. market-data holds only ten days back, so each evening stages its own window
+(ten days before to a week after the scored day) and research keeps every window in an append-only archive; the span
+from the first session to the scored day is read from the union of the archive. Only a window that covers its range,
+says it is sound and reaches past its day is read; a day no window covers is a gap, and two windows that disagree on
+a day are an error: never a guess."""
 
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 
 class CalendarError(ValueError):
-    """The staged calendar cannot be trusted for the range asked."""
+    """The staged calendar cannot be trusted for the range asked, or two archived windows disagree on a day."""
+
+
+class CalendarGap(CalendarError):
+    """No archived window covers `day`."""
+
+    def __init__(self, day: dt.date) -> None:
+        super().__init__(f"no staged calendar covers {day.isoformat()}")
+        self.day = day
 
 
 def _iso(v: Any) -> dt.date | None:
@@ -42,15 +53,16 @@ class Calendar:
         return sorted(d for d in self.full if start <= d <= end)
 
 
-def read_calendar(doc: Any, first: dt.date, day: dt.date) -> Calendar:
-    """`doc` must ask for [first, a later end], cover it, report quality ok, and hold a session row after `day`."""
+def read_calendar(doc: Any, day: dt.date) -> Calendar:
+    """`doc` must ask for a range that holds `day` and ends after it, cover that range, report quality ok, and hold a
+    session row after `day` (a calendar cut short is not read)."""
     if not isinstance(doc, Mapping):
         raise CalendarError("not an object")
     start, end = _iso(doc.get("start")), _iso(doc.get("end"))
     covers = doc.get("covers")
     c0 = _iso(covers.get("start")) if isinstance(covers, Mapping) else None
     c1 = _iso(covers.get("end")) if isinstance(covers, Mapping) else None
-    if start != first or end is None or end <= day or c0 is None or c1 is None or c0 > start or c1 < end:
+    if start is None or end is None or not start <= day < end or c0 is None or c1 is None or c0 > start or c1 < end:
         raise CalendarError("range")
     quality = doc.get("quality")
     if not (isinstance(quality, Mapping) and quality.get("ok") is True):
@@ -67,4 +79,25 @@ def read_calendar(doc: Any, first: dt.date, day: dt.date) -> Calendar:
         (half if r["half_day"] else full).add(d)
     if not any(d > day for d in full | half):
         raise CalendarError("no session after the scored day: a calendar cut short is not read")
+    return Calendar(start, end, frozenset(full), frozenset(half))
+
+
+def union(calendars: Sequence[Calendar], start: dt.date, end: dt.date) -> Calendar:
+    """One calendar for [start, end] from the archived windows: every day must be covered by at least one window
+    (CalendarGap names the first that is not), and every window that covers a day must say the same of it."""
+    full: set[dt.date] = set()
+    half: set[dt.date] = set()
+    d = start
+    while d <= end:
+        kinds = {c.kind(d) for c in calendars if c.start <= d <= c.end}
+        if not kinds:
+            raise CalendarGap(d)
+        if len(kinds) > 1:
+            raise CalendarError(f"the staged calendars disagree on {d.isoformat()}")
+        kind = kinds.pop()
+        if kind == "full":
+            full.add(d)
+        elif kind == "half":
+            half.add(d)
+        d += dt.timedelta(days=1)
     return Calendar(start, end, frozenset(full), frozenset(half))

@@ -17,6 +17,7 @@ import pytest
 from quantdesk_research.jobs.cli import main as job_main
 from quantdesk_research.rehearsal import (
     CalendarError,
+    CalendarGap,
     Figures,
     Insufficient,
     RecordError,
@@ -32,7 +33,9 @@ from quantdesk_research.rehearsal import (
     score_session,
     session_facts,
     streak,
+    union,
     would_be,
+    write_rehearsal,
 )
 
 NOW = dt.datetime(2026, 12, 21, 23, 30, tzinfo=dt.UTC)
@@ -191,7 +194,8 @@ def put(
     if jrows is not None:
         write_jsonl(base / "clone-journal.jsonl", jrows)
     write_jsonl(base / "execution-control.jsonl", control or [])
-    cal = calendar if calendar is not None else calendar_doc(day + dt.timedelta(days=7))
+    # each evening stages only the window market-data holds: ten days back to a week ahead
+    cal = calendar if calendar is not None else calendar_doc(day + dt.timedelta(days=7), day - dt.timedelta(days=10))
     (base / "calendar.json").write_text(json.dumps(cal) + "\n")
     counts = {p.name: nonblank(p) for p in sorted(base.iterdir()) if p.name != "manifest.json"}
     doc: dict[str, Any] = {"day": day.isoformat(), "counts": counts}
@@ -298,7 +302,9 @@ def test_an_entered_clone_line_makes_the_session_insufficient() -> None:
 
 
 def test_a_clone_line_outside_the_shape_is_insufficient() -> None:
-    for bad in ([{"bar": "10:04"}], [line("10:04", [qd_signal()]) | {"bar": None}], [7]):
+    # an empty bar: the clone's decide_bar writes "" only with no bars, and its runner never decides a name with no
+    # bars (runner.py, the loop of `decide`), so such a line is not written; were one there, it is refused, not skipped
+    for bad in ([{"bar": "10:04"}], [line("10:04", [qd_signal()]) | {"bar": None}], [7], [line("", [])]):
         with pytest.raises(Insufficient) as e:
             clone_keys(bad)
         assert e.value.code == "clone_shape"
@@ -434,7 +440,7 @@ def test_session_facts_see_a_closed_day_a_half_day_and_an_armed_gateway() -> Non
 
 # ---------------------------------------------------------------- the staged calendar
 def test_the_calendar_decides_full_sessions_half_days_and_closed_days() -> None:
-    cal = read_calendar(calendar_doc(dt.date(2027, 1, 12)), FIRST, dt.date(2027, 1, 5))
+    cal = read_calendar(calendar_doc(dt.date(2027, 1, 12)), dt.date(2027, 1, 5))
     assert cal.full_sessions(FIRST, dt.date(2026, 12, 31)) == [
         dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29, 30, 31)
     ]
@@ -453,7 +459,7 @@ def test_the_calendar_decides_full_sessions_half_days_and_closed_days() -> None:
         calendar_doc(dt.date(2027, 1, 12), quality={"ok": False, "codes": ["CALENDAR_STALE"]}),
         calendar_doc(dt.date(2027, 1, 12), covers={"start": "2026-12-22", "end": "2027-12-31"}),
         calendar_doc(dt.date(2027, 1, 12), covers={"start": "2026-01-02", "end": "2027-01-04"}),
-        calendar_doc(dt.date(2027, 1, 12)) | {"start": "2026-12-22"},
+        calendar_doc(dt.date(2027, 1, 12)) | {"start": "2027-01-06"},  # starts after the scored day
         calendar_doc(dt.date(2027, 1, 12), sessions=[{"date": "2026-12-21", "half_day": "no"}]),
         calendar_doc(dt.date(2027, 1, 12), sessions=[{"date": "21-12-2026", "half_day": False}]),
         calendar_doc(dt.date(2027, 1, 12), sessions="x"),
@@ -462,7 +468,39 @@ def test_the_calendar_decides_full_sessions_half_days_and_closed_days() -> None:
 )
 def test_a_calendar_that_cannot_be_trusted_is_refused(bad: Any) -> None:
     with pytest.raises(CalendarError):
-        read_calendar(bad, FIRST, dt.date(2027, 1, 5))
+        read_calendar(bad, dt.date(2027, 1, 5))
+
+
+def window(day: dt.date) -> Any:
+    return read_calendar(calendar_doc(day + dt.timedelta(days=7), day - dt.timedelta(days=10)), day)
+
+
+def test_the_union_of_the_evenings_windows_decides_the_span() -> None:
+    cals = [window(dt.date(2026, 12, 21)), window(dt.date(2026, 12, 31)), window(dt.date(2027, 1, 8))]
+    u = union(cals, FIRST, dt.date(2027, 1, 8))
+    assert u.full_sessions(FIRST, dt.date(2027, 1, 8))[:7] == [
+        dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29, 30, 31)
+    ]
+    assert u.kind(dt.date(2027, 1, 1)) == "closed" and u.kind(dt.date(2026, 12, 24)) == "half"
+    with pytest.raises(CalendarGap) as e:  # nothing covers 29 December to 1 January
+        union([window(dt.date(2026, 12, 21)), window(dt.date(2027, 1, 12))], FIRST, dt.date(2027, 1, 12))
+    assert e.value.day == dt.date(2026, 12, 29)
+    other = calendar_doc(dt.date(2027, 1, 7), dt.date(2026, 12, 21))
+    other["sessions"] = [r for r in other["sessions"] if r["date"] != "2026-12-30"]  # calls 30 December closed
+    with pytest.raises(CalendarError) as c:
+        union(
+            [window(dt.date(2026, 12, 31)), read_calendar(other, dt.date(2026, 12, 31))], FIRST, dt.date(2026, 12, 31)
+        )
+    assert not isinstance(c.value, CalendarGap)
+
+
+def test_a_result_is_written_whole_once_and_never_replaced(tmp_path: Path) -> None:
+    p = tmp_path / "r" / "2026-12-21.json"
+    write_rehearsal(p, {"a": 1})
+    with pytest.raises(FileExistsError):
+        write_rehearsal(p, {"a": 2})
+    assert json.loads(p.read_text()) == {"a": 1}
+    assert sorted(x.name for x in p.parent.iterdir()) == ["2026-12-21.json"]  # no temporary file left
 
 
 # ---------------------------------------------------------------- the record's figures
@@ -656,7 +694,7 @@ def test_the_streak_passes_at_5_sessions_and_5_matched_entries_and_resets_on_any
 
 
 def test_the_experiment_fails_at_the_third_failed_session_or_the_twentieth_without_a_pass() -> None:
-    days = read_calendar(calendar_doc(dt.date(2027, 2, 9)), FIRST, dt.date(2027, 2, 1)).full_sessions(
+    days = read_calendar(calendar_doc(dt.date(2027, 2, 9)), dt.date(2027, 2, 1)).full_sessions(
         FIRST, dt.date(2027, 2, 1)
     )
     fails = {days[0]: ("fail", 0), days[3]: ("fail", 0), days[9]: ("fail", 0)}
@@ -872,15 +910,67 @@ def test_a_superseded_experiment_scores_nothing_from_the_superseding_session(tmp
     assert job_main(argv(data, out, root, dt.date(2026, 12, 21)), now=NOW) == 0
     assert job_main(argv(data, out, root, dt.date(2026, 12, 22)), now=NOW) == 0
     assert result(out, dt.date(2026, 12, 22))["experiment_state"] == "running"
-    assert job_main(argv(data, out, root, dt.date(2026, 12, 23)), now=NOW) == 2
-    assert not (out / "rehearsal" / "options_clone" / "2026-12-23.json").exists()
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 23)), now=NOW) == 7  # the closing report, no verdict
+    doc = result(out, dt.date(2026, 12, 23))
+    assert (doc["verdict"], doc["experiment_state"], doc["full_sessions"]) == ("closed", "closed", 2)
+    assert doc["streak"] == {"sessions": 2, "matched_entries": 2}
+    d = dt.date(2026, 12, 28)
+    put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
+    assert job_main(argv(data, out, root, d), now=NOW) == 2
+    assert not (out / "rehearsal" / "options_clone" / f"{d}.json").exists()
 
 
 def test_the_command_refuses_a_day_before_the_first_session(tmp_path: Path, repo_root: Path) -> None:
     root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     early = dt.date(2026, 12, 18)
-    put(data, early, [tail()], [], journal(early), calendar=calendar_doc(dt.date(2026, 12, 28), start=early))
+    put(data, early, [tail()], [], journal(early))
     assert job_main(argv(data, out, root, early), now=NOW) == 2
+
+
+def test_twenty_evenings_each_with_its_own_window_reach_a_decision(tmp_path: Path, repo_root: Path) -> None:
+    """The audit's case: market-data holds ten days back, so each evening stages only its own window; the archive
+    of those windows decides the full sessions from 21 December, and the 20th full session without a pass ends it."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    days = read_calendar(calendar_doc(dt.date(2027, 2, 9)), dt.date(2027, 2, 1)).full_sessions(
+        FIRST, dt.date(2027, 1, 20)
+    )
+    assert len(days) == 20 and days[-1] == dt.date(2027, 1, 20)
+    codes = []
+    for d in days:
+        put(data, d, [line("10:04", []), tail()], [line("10:04", [qd_signal()])], journal(d))  # no paper entry
+        codes.append(job_main(argv(data, out, root, d), now=NOW))
+    assert codes == [0] * 20
+    assert [result(out, d)["experiment_state"] for d in days[-2:]] == ["running", "failed"]
+    assert result(out, days[-1])["full_sessions"] == 20
+    archive = out / "rehearsal" / "options_clone" / "calendars"
+    assert sorted(p.name for p in archive.iterdir()) == [f"{d}.json" for d in days]
+
+
+def test_the_calendar_archive_is_append_only_and_a_disagreement_is_an_error(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    kept = (out / "rehearsal" / "options_clone" / "calendars" / f"{DAY}.json").read_bytes()
+    d2 = dt.date(2026, 12, 22)
+    bad = calendar_doc(d2 + dt.timedelta(days=7), d2 - dt.timedelta(days=10))
+    bad["sessions"] = [r for r in bad["sessions"] if r["date"] != "2026-12-21"]  # calls 21 December closed
+    put(data, d2, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d2), calendar=bad)
+    assert job_main(argv(data, out, root, d2), now=NOW) == 4
+    assert not (out / "rehearsal" / "options_clone" / f"{d2}.json").exists()
+    assert (out / "rehearsal" / "options_clone" / "calendars" / f"{DAY}.json").read_bytes() == kept
+
+
+def test_a_day_no_archived_calendar_covers_is_refused_and_named(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    late = dt.date(2027, 1, 12)  # its window starts 2 January: 29 December to 1 January was never staged
+    put(data, late, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(late))
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, late), now=NOW) == 2
+    assert "2026-12-29" in capsys.readouterr().err
 
 
 def test_an_unreadable_lab_line_is_insufficient_not_a_crash(tmp_path: Path, repo_root: Path) -> None:

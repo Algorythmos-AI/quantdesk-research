@@ -21,7 +21,7 @@
       "required": ["name", "version"],
       "properties": {"name": {"const": "quantdesk-research"}, "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"}}
     },
-    "verdict": {"enum": ["pass", "fail", "insufficient"]},
+    "verdict": {"enum": ["pass", "fail", "insufficient", "closed"]},
     "insufficient": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9_]{1,40}$"},
     "paper_entries": {"type": "integer", "minimum": 0},
     "matched": {"type": "integer", "minimum": 0},
@@ -42,6 +42,6 @@
     },
     "failed_sessions": {"type": "integer", "minimum": 0},
     "full_sessions": {"type": "integer", "minimum": 1},
-    "experiment_state": {"enum": ["running", "passed", "failed"]}
+    "experiment_state": {"enum": ["running", "passed", "failed", "closed"]}
   }
 }

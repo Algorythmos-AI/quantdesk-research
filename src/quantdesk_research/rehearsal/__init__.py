@@ -1,6 +1,6 @@
 """QD-EXP-0003: the disarmed rehearsal of the Options Clone against the paper desk's entries, session by session."""
 
-from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
+from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, CalendarGap, read_calendar, union
 from quantdesk_research.rehearsal.record import Figures, RecordError, figures
 from quantdesk_research.rehearsal.report import RehearsalError, rehearsal_doc, write_rehearsal
 from quantdesk_research.rehearsal.session import (
@@ -29,6 +29,7 @@ __all__ = [
     "EXPERIMENT",
     "Calendar",
     "CalendarError",
+    "CalendarGap",
     "Figures",
     "Insufficient",
     "RecordError",
@@ -50,6 +51,7 @@ __all__ = [
     "score_session",
     "session_facts",
     "streak",
+    "union",
     "would_be",
     "write_rehearsal",
 ]

@@ -22,12 +22,16 @@ Input layout (all under --data, read only):
 `rehearsal` runs only while QD-EXP-0003 is ACCEPTED, with the figures of its front matter. It writes drift's two
 inputs for options_clone (decisions/live, decisions/paper) under --data, then the drift report and the session result
 (rehearsal/options_clone/<YYYY-MM-DD>.json, written once, in order) under --out. Its exit codes are its own:
-0 pass, 1 fail, 3 insufficient (a result is written for each of the three); 6 not a full session by the staged
-calendar (nothing written); 2 refused (the record is not ACCEPTED or its figures cannot be read, a day before the
-first or from the superseding record's first session, a result already written for this day or a later one, the
-experiment already ended); 4 an error (an input missing or unreadable, a manifest that does not match the inputs, a
-calendar that cannot be trusted, an earlier full session with no readable result: the message names it); 5 a report
-did not match its schema. Nothing is written on 2, 4, 5 or 6.
+0 pass, 1 fail, 3 insufficient (a result is written for each of the three); 7 closed: the first full session from
+the superseding record's `superseded_from` writes the closing report, with no verdict; 6 not a full session by the
+calendar (nothing scored); 2 refused (the record is not ACCEPTED or its figures cannot be read, a day before the
+first, a result already written for this day or a later one, the experiment already ended or closed, a day in the
+span that no archived calendar covers: the message names it); 4 an error (an input missing or unreadable, a manifest
+that does not match the inputs, a staged calendar that cannot be trusted or archived calendars that disagree, an
+earlier full session with no readable result: the message names it); 5 the result did not match its schema and was
+not written. No result is written on 2, 4, 5 or 6. The staged calendar window (ten days before to a week after the
+day) is archived once under --out/rehearsal/options_clone/calendars/<day>.json as soon as it is read as sound; the
+span from the first session to the day is read from the union of that archive.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -41,11 +45,14 @@ holiday the scheduler's calendar gate (infra) is what skips the job.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -60,14 +67,19 @@ from quantdesk_research.rehearsal import (
 )
 from quantdesk_research.rehearsal import (
     EXPERIMENT,
+    Calendar,
     CalendarError,
+    CalendarGap,
     RecordError,
     RehearsalError,
+    SessionResult,
+    Streak,
     figures,
     read_calendar,
     rehearsal_doc,
     score_session,
     streak,
+    union,
     write_rehearsal,
 )
 from quantdesk_research.replay import EngineError, ReplayInputError, RunRefused, TraceError, check_run, replay_engine
@@ -285,7 +297,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 # QD-EXP-0003's own exit codes (module docstring)
-R_PASS, R_FAIL, R_REFUSED, R_INSUFFICIENT, R_ERROR, R_REPORT, R_NOT_A_SESSION = 0, 1, 2, 3, 4, 5, 6
+R_PASS, R_FAIL, R_REFUSED, R_INSUFFICIENT, R_ERROR, R_REPORT, R_NOT_A_SESSION, R_CLOSED = 0, 1, 2, 3, 4, 5, 6, 7
 REQUIRED_INPUTS = ("clone-journal.jsonl", "execution-control.jsonl", "calendar.json", "manifest.json")
 
 
@@ -327,6 +339,44 @@ def _check_manifest(base: Path, day: dt.date) -> bool:
     if not (isinstance(lab, dict) and lab.get("name") == f"{day.isoformat()}.jsonl" and has_lab):
         raise _Refused(R_ERROR, "manifest_lab", f"the paper desk's file is not the one of {day.isoformat()}.")
     return True
+
+
+def _archive(folder: Path, day: dt.date, raw: bytes) -> None:
+    """The staged calendar window of `day`, kept once: an archived window is never replaced (a second staging of the
+    same day leaves the first; the union check then compares them)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{day.isoformat()}.json"
+    if path.exists():
+        return
+    tmp = folder / f".{path.name}.{os.getpid()}.tmp"
+    try:
+        with tmp.open("xb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        with contextlib.suppress(FileExistsError):
+            os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _archived(folder: Path) -> list[Calendar]:
+    out = []
+    for p in sorted(folder.glob("*.json")):
+        try:
+            out.append(read_calendar(json.loads(p.read_text(encoding="utf-8")), dt.date.fromisoformat(p.stem)))
+        except (OSError, ValueError) as e:
+            raise _Refused(
+                R_ERROR, "calendar_archive", f"the archived calendar {p.name} cannot be read ({e})."
+            ) from None
+    return out
+
+
+def _closed_report(out_target: Path, day: dt.date, before: Streak, now: dt.datetime) -> int:
+    write_rehearsal(out_target, rehearsal_doc(SessionResult(day, "closed"), replace(before, state="closed"), now))
+    log("rehearsal_closed", day=day.isoformat(), streak_sessions=before.sessions, full_sessions=before.full_sessions)
+    _say(f"{day.isoformat()}: {EXPERIMENT} is closed (superseded); the closing report is written, with no verdict.")
+    return R_CLOSED
 
 
 def _earlier(out: Path, day: dt.date) -> tuple[str, int]:
@@ -374,8 +424,6 @@ def _rehearse(
         raise _Refused(R_REFUSED, f"record_{e.code}", f"{EXPERIMENT} {why}.") from None
     if day < fig.first_session:
         raise _Refused(R_REFUSED, "before_first_session", f"{day.isoformat()} is before the first session.")
-    if fig.superseded_from is not None and day >= fig.superseded_from:
-        raise _Refused(R_REFUSED, "superseded", f"{EXPERIMENT} is closed from {fig.superseded_from.isoformat()}.")
     rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
     base = args.data / rel
     missing = [n for n in REQUIRED_INPUTS if not (base / n).is_file()]
@@ -383,26 +431,56 @@ def _rehearse(
         raise _Refused(R_ERROR, "input_missing", "input missing: " + ", ".join(str(rel / n) for n in missing) + ".")
     try:
         has_lab = _check_manifest(base, day)
-        cal = read_calendar(json.loads((base / "calendar.json").read_text(encoding="utf-8")), fig.first_session, day)
+        raw = (base / "calendar.json").read_bytes()
+        read_calendar(json.loads(raw.decode("utf-8")), day)
     except (OSError, ValueError) as e:
         if isinstance(e, CalendarError):
             raise _Refused(R_ERROR, "calendar_untrusted", f"the staged calendar cannot be trusted ({e}).") from None
         raise _Refused(R_ERROR, "input_unreadable", f"the staged inputs cannot be read ({type(e).__name__}).") from None
+    folder = args.out / "rehearsal" / REHEARSAL_ENGINE
+    archive = folder / "calendars"
+    try:
+        _archive(archive, day, raw)
+    except OSError as e:
+        raise _Refused(
+            R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
+        ) from None
+    try:
+        cal = union(_archived(archive), fig.first_session, day)
+    except CalendarGap as e:
+        raise _Refused(
+            R_REFUSED, "calendar_gap", f"no staged calendar covers {e.day.isoformat()}; the span cannot be read."
+        ) from None
+    except CalendarError as e:
+        raise _Refused(R_ERROR, "calendar_disagrees", f"the archived calendars disagree ({e}).") from None
     kind = cal.kind(day)
     if kind != "full":
         raise _Refused(R_NOT_A_SESSION, "not_a_full_session", f"{day.isoformat()} is not a full session ({kind}).")
-    folder = args.out / "rehearsal" / REHEARSAL_ENGINE
     target = folder / f"{day.isoformat()}.json"
     if target.exists():
         raise _Refused(R_REFUSED, "report_exists", f"the result of {day.isoformat()} is already written, once.")
     later = sorted(p.name for p in folder.glob("*.json") if p.name > target.name) if folder.is_dir() else []
     if later:
         raise _Refused(R_REFUSED, "later_result", f"a later session ({later[-1][:10]}) is already scored.")
+    for p in sorted(folder.glob("*.json")):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if json.loads(p.read_text(encoding="utf-8")).get("experiment_state") == "closed":
+                raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} is closed ({p.stem}).")
     days = cal.full_sessions(fig.first_session, day)
+    closing = fig.superseded_from is not None and day >= fig.superseded_from
+    if closing:
+        assert fig.superseded_from is not None
+        days = [d for d in days if d < fig.superseded_from] + [day]
     results = {d: _earlier(args.out, d) for d in days[:-1]}
     before = streak(days[:-1], results, fig)
     if before.state != "running":
         raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} already {before.state}.")
+    if closing:
+        try:
+            return _closed_report(target, day, before, now)
+        except RehearsalError:
+            log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            return R_REPORT
     explain = changes if fig.explain_with_decision_changes else {}
     try:
         journal = _lines(base / "clone-journal.jsonl")
