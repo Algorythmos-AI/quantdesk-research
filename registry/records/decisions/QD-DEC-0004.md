@@ -1,5 +1,5 @@
 ---
-id: QD-DEC-0005
+id: QD-DEC-0004
 title: A lost critical page turns the options clone's entries off for the day
 status: PROPOSED
 date: '2026-12-19'
