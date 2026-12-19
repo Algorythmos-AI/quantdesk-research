@@ -335,8 +335,22 @@ def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: 
         "LATCH_UNPROTECTED",
         "SEND_FAILED",
         "KILL_UNREADABLE",
+        # a code with any emission site that is a fault is unexplained (2026-12-19 audit): market-data's errors and
+        # data faults reach these
+        "MARKET_WIDE_HALT",
+        "KILL_1",
+        "HALTED",
+        "QUOTE_MISSING",
+        "QUOTE_STALE",
+        "QUOTE_NOT_USABLE",
+        "QUOTE_BEFORE_OPEN",
+        "QUOTE_FUTURE_DATED",
     }
     assert not listed & defects
+    # every explained code names its emission sites in the record's table
+    for code in listed:
+        row = next(line for line in dec.body.splitlines() if line.startswith(f"| `{code}` |"))
+        assert ".py:" in row, code
 
 
 SHA = "a" * 64
