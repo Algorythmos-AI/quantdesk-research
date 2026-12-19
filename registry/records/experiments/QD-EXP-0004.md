@@ -80,7 +80,10 @@ live account's rules); none of it is claimed here.
    through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
    api's audit rows of the day, staged each evening with action, time, actor kind and reason only. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
-   (a restore refused after a restart, or the rows not staged) it is unexplained.
+   (a restore refused after a restart, or the rows not staged) it is unexplained. `DISARMED_OWNER` is never
+   explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know. When the api's audit rows
+   hold the owner's arm issued for the window but execution's journal holds no arming that counts (execution
+   refused or never took it), the session is `fail`, not `not_armed`.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
    while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
    every full session gets a result under this record (`not_armed` included), and a session is refused while the
@@ -211,8 +214,8 @@ The report lists each run's first difference and the count attributed to it.
 closing report of selection rule 4 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
-  records, and did not disarm itself for a fault. Recorded, never scored, never a pass; no check is run.
-- `fail`: execution disarmed itself for a fault (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
+  records, did not disarm itself for a fault, and refused no owner's arm the api recorded for the window. Recorded, never scored, never a pass; no check is run.
+- `fail`: execution disarmed itself for a fault or did not take the owner's arm (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
   entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
 - `insufficient`: no `FAIL` and no unexplained difference, but a check is `UNKNOWN` (for example R1, R3, R4 or R5
