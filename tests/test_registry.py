@@ -402,3 +402,32 @@ def test_qd_exp_0004_without_paper_figures_sha256_is_refused(tmp_path: Path) -> 
     for n in range(1, 5):  # ids in sequence up to QD-EXP-0004
         put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
     assert "bad-paper-figures-sha256" in codes(root)
+
+
+@pytest.mark.parametrize(
+    ("line", "bad"),
+    [
+        ("live_from: null\n", False),  # open-ended until the owner's swap
+        ('live_from: "2027-01-11"\n', False),
+        ("", True),  # the key is required
+        ('live_from: "2026-12-22"\n', True),  # before the first paper session
+        ('live_from: "soon"\n', True),
+        ("live_from: 12\n", True),
+    ],
+)
+def test_qd_exp_0004_live_from_closes_the_paper_window_only_with_a_date_after_its_first_session(
+    tmp_path: Path, line: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\n{line}'
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=extra))
+    assert ("bad-live-from" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_live_from_null_until_the_swap(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "live_from" in rec.meta and rec.meta["live_from"] is None

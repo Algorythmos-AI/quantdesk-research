@@ -225,6 +225,19 @@ def score(
         else:
             where = {"chain": "no plan" if k is None else f"chain {roots_seen.index(k[0]) + 1}", "bar": _ny_hhmm(o)}
         refusals.append({**where, "codes": got, "status": st})
+    # Every entry leg execution sent for the clone that day must be a clone plan's entry: one whose intent no plan
+    # line names (an order the clone never planned) is an unexplained difference, whatever the paper desk did.
+    planned = {str(p.get("entry_id")) for p in cplans if p.get("entry_id")}
+    unplanned = {
+        str(o.get("intent_id"))
+        for o in orders
+        if o.get("event") != "rejected"
+        and _leg(o) == "e"
+        and o.get("engine") in (None, "options_clone")
+        and str(o.get("intent_id")) not in planned
+    }
+    if unplanned:
+        refused_runs = ["unexplained"]
     # An arming counts only when it is the owner's: every owner arm row of the api's audit log before `last_entry`
     # must be taken by execution under `env: paper` (an arm with the identical issued_at), and only those taken arms
     # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
@@ -245,12 +258,14 @@ def score(
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
+    if unplanned:
+        doc["unplanned_entries"] = len(unplanned)
     if fault == "fault":
         doc["disarm"] = "fault"
     elif unmatched:
         fault = "fault"
         doc["disarm"] = "arm_not_taken"
-    if armed == "none" and fault != "fault":
+    if armed == "none" and fault != "fault" and not unplanned:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base))
     try:
@@ -277,7 +292,8 @@ def score(
         lab_keys = lab_entries(lab)
         seen = clone_keys(clone)
     except Insufficient as e:
-        v = verdict(armed, checks, refused_runs, inputs_missing=True, fault_disarm=fault == "fault")
+        # an entry the clone never planned fails like a fault disarm (it is never `not_armed`)
+        v = verdict(armed, checks, refused_runs, inputs_missing=True, fault_disarm=fault == "fault" or bool(unplanned))
         return {
             **doc,
             "verdict": v,
@@ -322,7 +338,7 @@ def score(
             st = refusal_of[k]
             if lab_filled is None:
                 st = "unexplained" if st == "unexplained" else "unknown"
-            if lab_filled is not False or st == "unexplained":
+            if lab_filled is not False or st != "explained":  # an unknown refusal is never dropped
                 add(k, "entry", st, coded=True, seq=rejected[-1].get("seq"))
             continue
         if lab_filled is None:
@@ -337,7 +353,7 @@ def score(
                 add(k, "exit", st, at=at)
     runs = cascade(diffs, decisions)
     statuses = [r.status for r in runs] + refused_runs  # any unexplained refusal fails, whatever the paper desk did
-    v = verdict(armed, checks, statuses, inputs_missing=missing_input, fault_disarm=fault == "fault")
+    v = verdict(armed, checks, statuses, inputs_missing=missing_input, fault_disarm=fault == "fault" or bool(unplanned))
     return {
         **doc,
         "verdict": v,

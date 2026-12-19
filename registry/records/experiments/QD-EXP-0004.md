@@ -10,6 +10,7 @@ first_session: "2026-12-23"
 superseded_by: null
 superseded_from: null
 paper_figures_sha256: null
+live_from: null
 ---
 
 ## Figures for the owner
@@ -101,7 +102,11 @@ live account's rules); none of it is claimed here.
    while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
    every full session gets a result under this record (`not_armed` included), and a session is refused while the
    full session before it, by the staged calendar, has none.
-4. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
+4. **The paper window.** Every day from the earlier of QD-EXP-0003's `superseded_from` and this record's
+   `first_session`, up to the day before `live_from`, is the paper period: research reads no execution or decision row
+   of those days as live evidence (TCA, drift, attribution and every other reader), whatever the rows' labels say.
+   `live_from` stays `null` (the window open-ended) until the owner writes the first live session's date at the swap.
+5. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
    is `closed`: one closing report, no verdict, and nothing after it is scored under this id.
 
 ## Inputs per session (copies, staged by the owner's evening command; research never opens a live file)
@@ -136,6 +141,8 @@ an execution `entry` intent for it. Each of these is a difference:
 
 - a paper-desk entry with no QuantDesk entry at its key;
 - a QuantDesk entry with no paper-desk entry at its key (QuantDesk only);
+- an entry leg execution sent for the clone that day (a `-e` leg event other than `rejected`) whose intent is no clone
+  plan line's `entry_id`: an order the clone never planned is unexplained and fails the session, armed or not;
 - a QuantDesk entry the gateway refused or did not fill (an execution `refused` answer, or an entry with no `fill` or
   `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse.
 
@@ -162,7 +169,8 @@ rejection (by the broker or the gateway) of a protect, exit or flatten leg is un
 owner limit may block an exit, and fails the session,
 as does any unexplained refusal, whatever the paper desk did. A refusal of an entry (no `client_order_id`, or the
 `-e` leg) of a planned key is that key's refusal; a key refused more than once counts its worst (unexplained, then
-unknown, then explained). An explained refusal explains only a missing entry: when QuantDesk filled the key after
+unknown, then explained). An `unknown` refusal is counted as `unknown` even where the paper desk did not fill either: only an explained
+refusal agrees with a paper desk that did not fill. An explained refusal explains only a missing entry: when QuantDesk filled the key after
 it, the fill and the exit are compared as for any other key. Every refusal, explained or not, is listed in the
 session report by its codes (a row with no plan line as `no plan`, at its New York time), so the owner sees each one.
 Every other difference is **unexplained**. There is no switch that widens or narrows
@@ -237,7 +245,7 @@ difference, explained only by the table below.
 The report lists each run's first difference and the count attributed to it.
 
 **Verdict.** Every full session gets exactly one of these four, written once; there is no other verdict (the one
-closing report of selection rule 4 has none).
+closing report of selection rule 5 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
   records, did not disarm itself for a fault, and refused no owner's arm the api recorded for the window. Recorded, never scored, never a pass; no check is run.

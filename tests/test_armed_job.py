@@ -312,6 +312,75 @@ def test_a_refused_entry_the_paper_desk_filled(
     assert len(doc["refusals"]) == 1  # every refusal is listed by its codes, explained or not
 
 
+def test_an_unknown_refusal_where_the_paper_desk_did_not_fill_counts_as_unknown(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither desk filled, but the refusal's codes are incomplete: it may be a defect, so it is never dropped."""
+    root = registry(tmp_path, repo_root)
+    lplan = {
+        **KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "cancelled",
+        "filled": False,
+        "filled_at": "",
+        "exit_reason": "",
+        "exit_at": "",
+        "broker_stop": "",
+    }
+    stage(tmp_path / "in", orders=refused(None), cplan=REFUSED_PLAN, lplan=lplan)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    doc = result(tmp_path)
+    assert doc["verdict"] == "insufficient" and [r["status"] for r in doc["runs"]] == ["unknown"]
+    stage_again = tmp_path / "again"
+    stage(stage_again / "in", orders=refused(["MAX_POSITIONS"]), cplan=REFUSED_PLAN, lplan=lplan)
+    assert go(stage_again, registry(stage_again, repo_root), all_pass, monkeypatch) == 0  # explained, neither filled
+
+
+I9 = "qd-options_clone-20261223-fedcba9876543210"
+
+
+@pytest.mark.parametrize("event", ["sent", "fill"])
+def test_an_entry_execution_sent_with_no_clone_plan_line_fails(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Every entry leg execution sent that day must be a clone plan's entry_id: an order with no plan is unexplained."""
+    root = registry(tmp_path, repo_root)
+    stray = [
+        {**ev("sent", 20, None, "2026-12-23T16:00:01Z"), "intent_id": I9, "client_order_id": f"{I9}-e1"},
+        {**ev(event, 21, None, "2026-12-23T16:00:02Z"), "intent_id": I9, "client_order_id": f"{I9}-e1"},
+    ]
+    stage(tmp_path / "in", orders=traded() + stray)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    doc = result(tmp_path)
+    assert doc["verdict"] == "fail" and doc["unplanned_entries"] == 1
+
+
+def test_an_unplanned_entry_on_a_day_not_armed_is_never_not_armed(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stray = [{**ev("sent", 20, None, "2026-12-23T16:00:01Z"), "intent_id": I9, "client_order_id": f"{I9}-e1"}]
+    stage(tmp_path / "in", control=[{**ARM, "env": "live"}], audit=[], orders=stray)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert result(tmp_path)["verdict"] == "fail"
+
+
+def test_another_engines_entry_is_not_the_clones(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    other = [
+        {
+            **ev("sent", 20, None, "2026-12-23T16:00:01Z"),
+            "intent_id": "qd-gap_hunter-20261223-0000000000000001",
+            "engine": "gap_hunter",
+            "client_order_id": "qd-gap_hunter-20261223-0000000000000001-e1",
+        }
+    ]
+    stage(tmp_path / "in", orders=traded() + other)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+
+
 def test_not_armed_under_env_live(tmp_path: Path, repo_root: Path) -> None:
     root = registry(tmp_path, repo_root)
     stage(tmp_path / "in", control=[{**ARM, "env": "live"}], audit=[])
