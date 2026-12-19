@@ -85,9 +85,11 @@ Each scored session gets one verdict: `pass`, `fail` or `insufficient`.
 
 **A. The robustness checks R1 to R6** of infra design section 19.2, each answering `PASS`, `FAIL`, `UNKNOWN` (or
 `REVIEW` for R2's listed stock exception, which an options engine never produces; any `REVIEW` here is read as
-`FAIL`). A missing or unreadable input is `UNKNOWN`, never `PASS`. R6 reads the arming figures from
-`paper-figures.json` only when its sha256 equals the one written above: a file that is missing or unreadable is
-`UNKNOWN`; one whose sha256 differs is `FAIL` (the figures changed). The report names the check, never a figure.
+`FAIL`). A missing or unreadable input is `UNKNOWN`, never `PASS`. For R6 the owner's evening command (root)
+alone reads `paper-figures.json`: it stages its sha256 and one boolean per field and arming (equal to the file or
+not), never a figure, and research never sees the file. A file that is missing or unreadable is `UNKNOWN`; a staged
+hash that differs from the one written above is `FAIL` (the figures changed); a field that differs is `FAIL`. The
+report names the field, never a figure.
 
 **B. Entries compared in both directions**, with the key, the bar rule and the multi-signal rule of QD-EXP-0003. A
 QuantDesk entry is a clone decision line with `action` `entered` whose entered signal is the line's chosen one, and
