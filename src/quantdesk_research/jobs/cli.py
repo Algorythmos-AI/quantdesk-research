@@ -11,12 +11,15 @@ Input layout (all under --data, read only):
   rehearsal/options_clone/<YYYY-MM-DD>/             QD-EXP-0003, put there by the owner's evening command:
       lab.jsonl                                     the paper desk's decision lines of the session
       clone-decisions.jsonl                         the clone's decision lines (absent when it wrote none)
-      clone-journal.jsonl                           the clone's journal                       (rehearsal)
+      clone-journal.jsonl                           the clone's journal
+      execution-control.jsonl                       execution's arm and disarm records: type, issued_at,
+                                                    expires_at, ts only                       (rehearsal)
 
 `rehearsal` writes drift's two inputs for options_clone (decisions/live, decisions/paper) under --data, then the
 drift report and the session result (rehearsal/options_clone/<YYYY-MM-DD>.json, written once) under --out. Its exit
 code is the verdict: 0 pass (or not a full session: nothing scored), 1 fail, 3 insufficient or an input missing
-(missing: nothing written, and the message names the file), 2 a result already written or a day before the first.
+(missing: nothing written, and the message names the file), 2 a result already written, a day before the first, or
+the experiment already ended (passed or failed).
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -275,7 +278,7 @@ def _earlier(out: Path, day: dt.date) -> tuple[str, int] | None:
     p = out / "rehearsal" / REHEARSAL_ENGINE / f"{day.isoformat()}.json"
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
-        return str(doc["verdict"]), int(doc["compared_entries"])
+        return str(doc["verdict"]), int(doc["matched"])
     except (OSError, ValueError, KeyError, TypeError):
         return None  # no readable result: the session counts as not passed
 
@@ -288,7 +291,7 @@ def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str,
         return EXIT_USAGE
     rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
     base = args.data / rel
-    missing = [n for n in ("lab.jsonl", "clone-journal.jsonl") if not (base / n).is_file()]
+    missing = [n for n in ("lab.jsonl", "clone-journal.jsonl", "execution-control.jsonl") if not (base / n).is_file()]
     if missing:
         log("input_missing", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), files=missing)
         for n in missing:
@@ -306,10 +309,22 @@ def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str,
             log("report_exists", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             _say(f"the result of {day.isoformat()} is already written; a result is written once.")
             return EXIT_USAGE
+        days = full_sessions(journal, FIRST_SESSION, day)
+        results: dict[dt.date, tuple[str, int]] = {}
+        for d in days[:-1]:
+            got = _earlier(args.out, d)
+            if got is not None:
+                results[d] = got
+        before = streak(days[:-1], results)
+        if before.state != "running":
+            log("experiment_ended", kind="rehearsal", day=day.isoformat(), state=before.state)
+            _say(f"QD-EXP-0003 already {before.state}; no further session is scored under it.")
+            return EXIT_USAGE
         lab = _lines(base / "lab.jsonl")
         clone_path = base / "clone-decisions.jsonl"
         clone = _lines(clone_path) if clone_path.is_file() else None
-        r = score_session(day, lab, clone, journal, changes)
+        execution = _lines(base / "execution-control.jsonl")
+        r = score_session(day, lab, clone, journal, execution, changes)
         if r.verdict != "insufficient":
             live_path = args.data / "decisions" / "live" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
             paper_path = args.data / "decisions" / "paper" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
@@ -325,15 +340,9 @@ def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str,
                 args.out / "drift" / REHEARSAL_ENGINE / f"{day.isoformat()}.json",
                 drift_report(REHEARSAL_ENGINE, [d for d in ddays if d.day == day], now),
             )
-        days = full_sessions(journal, FIRST_SESSION, day)
-        results: dict[dt.date, tuple[str, int]] = {}
-        for d in days[:-1]:
-            got = _earlier(args.out, d)
-            if got is not None:
-                results[d] = got
-        results[day] = (r.verdict, r.compared)
-        sessions, compared, passed = streak(days, results)
-        write_rehearsal(target, rehearsal_doc(r, sessions, compared, passed, now))
+        results[day] = (r.verdict, r.matched)
+        st = streak(days, results)
+        write_rehearsal(target, rehearsal_doc(r, st, now))
     except (OSError, DriftError, ValueError) as e:
         if isinstance(e, RehearsalError):
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
@@ -353,17 +362,20 @@ def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str,
         matched=r.matched,
         explained=r.explained,
         explained_by=r.explained_by,
+        whole_day_codes=r.whole_day_codes,
         unexplained=r.unexplained,
         quantdesk_only=r.quantdesk_only,
-        streak_sessions=sessions,
-        streak_compared_entries=compared,
-        experiment_passed=passed,
+        streak_sessions=st.sessions,
+        streak_matched_entries=st.matched,
+        failed_sessions=st.failed_sessions,
+        experiment_state=st.state,
     )
     why = f" ({r.insufficient})" if r.insufficient else ""
     _say(
         f"{day.isoformat()}: {r.verdict}{why}; paper-desk entries {r.paper_entries}, matched {r.matched}, explained "
-        f"{r.explained}, unexplained {r.unexplained}, QuantDesk only {r.quantdesk_only}; streak {sessions} sessions, "
-        f"{compared} compared entries; experiment passed: {'yes' if passed else 'no'}."
+        f"{r.explained}, unexplained {r.unexplained}, QuantDesk only {r.quantdesk_only}"
+        f"{'; whole-day codes ' + ','.join(r.whole_day_codes) if r.whole_day_codes else ''}; streak {st.sessions} "
+        f"sessions, {st.matched} matched entries; failed sessions {st.failed_sessions}; experiment {st.state}."
     )
     return {"pass": EXIT_OK, "fail": 1}.get(r.verdict, EXIT_MISSING)
 

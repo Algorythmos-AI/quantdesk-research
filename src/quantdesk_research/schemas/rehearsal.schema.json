@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema", "schema_version", "experiment", "engine", "day", "generated_at", "producer", "verdict",
     "insufficient", "paper_entries", "matched", "explained", "explained_by", "unexplained", "quantdesk_only",
-    "compared_entries", "streak", "experiment_passed"],
+    "whole_day_codes", "streak", "failed_sessions", "full_sessions", "experiment_state"],
   "properties": {
     "schema": {"const": "quantdesk/rehearsal-session"},
     "schema_version": {"const": 1},
@@ -33,13 +33,15 @@
     },
     "unexplained": {"type": "integer", "minimum": 0},
     "quantdesk_only": {"type": "integer", "minimum": 0},
-    "compared_entries": {"type": "integer", "minimum": 0},
+    "whole_day_codes": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,40}$"}, "uniqueItems": true},
     "streak": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sessions", "compared_entries"],
-      "properties": {"sessions": {"type": "integer", "minimum": 0}, "compared_entries": {"type": "integer", "minimum": 0}}
+      "required": ["sessions", "matched_entries"],
+      "properties": {"sessions": {"type": "integer", "minimum": 0}, "matched_entries": {"type": "integer", "minimum": 0}}
     },
-    "experiment_passed": {"type": "boolean"}
+    "failed_sessions": {"type": "integer", "minimum": 0},
+    "full_sessions": {"type": "integer", "minimum": 1},
+    "experiment_state": {"enum": ["running", "passed", "failed"]}
   }
 }

@@ -12,7 +12,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from quantdesk_research import __version__
-from quantdesk_research.rehearsal.session import ENGINE, EXPERIMENT, SessionResult
+from quantdesk_research.rehearsal.session import ENGINE, EXPERIMENT, SessionResult, Streak
 
 
 class RehearsalError(ValueError):
@@ -26,7 +26,7 @@ def _schema() -> dict[str, Any]:
     return doc
 
 
-def rehearsal_doc(r: SessionResult, sessions: int, compared: int, passed: bool, now: dt.datetime) -> dict[str, Any]:
+def rehearsal_doc(r: SessionResult, st: Streak, now: dt.datetime) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "schema": "quantdesk/rehearsal-session",
         "schema_version": 1,
@@ -43,9 +43,11 @@ def rehearsal_doc(r: SessionResult, sessions: int, compared: int, passed: bool, 
         "explained_by": dict(r.explained_by),
         "unexplained": r.unexplained,
         "quantdesk_only": r.quantdesk_only,
-        "compared_entries": r.compared,
-        "streak": {"sessions": sessions, "compared_entries": compared},
-        "experiment_passed": passed,
+        "whole_day_codes": list(r.whole_day_codes),
+        "streak": {"sessions": st.sessions, "matched_entries": st.matched},
+        "failed_sessions": st.failed_sessions,
+        "full_sessions": st.full_sessions,
+        "experiment_state": st.state,
     }
     errors = list(Draft202012Validator(_schema()).iter_errors(doc))
     if errors:

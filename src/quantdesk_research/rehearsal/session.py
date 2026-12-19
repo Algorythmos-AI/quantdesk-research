@@ -23,8 +23,13 @@ NY = ZoneInfo("America/New_York")
 ENGINE = "options_clone"
 EXPERIMENT = "QD-EXP-0003"
 FIRST_SESSION = dt.date(2026, 12, 21)
-CONSECUTIVE_SESSIONS = 5  # the owner's figure (QD-EXP-0003 front matter)
-MIN_COMPARED_ENTRIES = 5  # the owner's figure (QD-EXP-0003 front matter)
+# The owner's figures (QD-EXP-0003 front matter)
+CONSECUTIVE_SESSIONS = 5
+MIN_MATCHED_ENTRIES = 5
+FAIL_AFTER_FAILED_SESSIONS = 3
+FAIL_AFTER_FULL_SESSIONS = 20
+PAPER_QUOTE_MAX_AGE_S = 60.0  # the paper desk's quote-age limit that QD-DEC-0001's quote_max_age replaced
+OPEN, CLOSE = dt.time(9, 30), dt.time(16, 0)
 AFTERNOON = "14:00"  # a paper-desk file with no bar at or after this did not run its entry window
 LAB_ENTRY_ACTIONS = ("entered", "entry-refused")
 BAR = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -134,8 +139,44 @@ def is_quantdesk_entry(seen: Seen) -> bool:
 
 
 def disarmed_breach(facts: SessionFacts, keys: Mapping[Key, Sequence[Seen]]) -> bool:
-    """Execution was armed at some moment: the `armed` row says so, or the clone entered."""
-    return facts.gateway_armed or any(x.action == "entered" for xs in keys.values() for x in xs)
+    """The clone's side says execution was armed, or cannot say: its `armed` row is not `false`, or it entered."""
+    return facts.gateway_armed is not False or any(x.action == "entered" for xs in keys.values() for x in xs)
+
+
+def _utc(v: Any) -> dt.datetime | None:
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def execution_armed(records: Sequence[Any], day: dt.date) -> bool:
+    """Execution's own records say it was armed at some moment of the session: an `arm` record is armed from its
+    `issued_at` until the earlier of its `expires_at` and the first `disarm` after it, and that span overlaps the
+    session's 09:30 to 16:00 New York. A record that cannot be read refuses the session (Insufficient)."""
+    open_at = dt.datetime.combine(day, OPEN, NY)
+    close_at = dt.datetime.combine(day, CLOSE, NY)
+    arms: list[tuple[dt.datetime, dt.datetime]] = []
+    disarms: list[dt.datetime] = []
+    for r in records:
+        if not isinstance(r, Mapping) or r.get("type") not in ("arm", "disarm"):
+            raise Insufficient("execution_records_shape")
+        if r["type"] == "arm":
+            a, b = _utc(r.get("issued_at")), _utc(r.get("expires_at"))
+            if a is None or b is None:
+                raise Insufficient("execution_records_shape")
+            arms.append((a, b))
+        else:
+            t = _utc(r.get("ts"))
+            if t is None:
+                raise Insufficient("execution_records_shape")
+            disarms.append(t)
+    for a, b in arms:
+        end = min([b, *(t for t in disarms if t >= a)])
+        if a < close_at and end > open_at:
+            return True
+    return False
 
 
 def _gate_value(s: Mapping[str, Any], name: str) -> Any:
@@ -156,8 +197,11 @@ def _gate_code(s: Mapping[str, Any], gate: str) -> str | None:
         v = str(value)
         return "macro_row_fail_closed" if v.startswith("macro-malformed") or v == "earnings-malformed" else None
     if gate == "contract":
-        stale = value.get("stale-quote") if isinstance(value, Mapping) else None
-        return "quote_max_age" if isinstance(stale, int | float) and stale > 0 else None
+        miss = s.get("contract_miss")
+        age = miss.get("age_s") if isinstance(miss, Mapping) else None
+        stale = isinstance(miss, Mapping) and miss.get("reason") == "stale-quote"
+        ok = stale and isinstance(age, int | float) and not isinstance(age, bool) and age <= PAPER_QUOTE_MAX_AGE_S
+        return "quote_max_age" if ok else None
     return None
 
 
@@ -198,7 +242,7 @@ class SessionFacts:
     ended: bool
     no_session: bool
     half_day: bool
-    gateway_armed: bool
+    gateway_armed: bool | None  # the `armed` row's field: None when missing, null, or not a boolean
     names: tuple[str, ...]
     dropped_bars_quality: frozenset[str]
 
@@ -218,7 +262,9 @@ def _row_day(r: Mapping[str, Any]) -> dt.date | None:
 
 
 def session_facts(rows: Iterable[Any], day: dt.date) -> SessionFacts:
-    armed_row = ended = no_session = half = gw = False
+    armed_row = ended = no_session = half = False
+    gw: bool | None = False
+    seen_gw = False
     names: set[str] = set()
     dropped: set[str] = set()
     for r in rows:
@@ -228,7 +274,12 @@ def session_facts(rows: Iterable[Any], day: dt.date) -> SessionFacts:
         if ev == "armed":
             armed_row = True
             half = half or r.get("half_day") is True
-            gw = gw or r.get("armed") is True
+            v = r.get("armed")
+            if not isinstance(v, bool):
+                gw = None
+            elif gw is not None:
+                gw = gw or v
+            seen_gw = True
             names |= {str(n) for n in r.get("names") or [] if isinstance(n, str)}
         elif ev == "session_end":
             ended = True
@@ -238,6 +289,7 @@ def session_facts(rows: Iterable[Any], day: dt.date) -> SessionFacts:
             dropped |= {str(k) for k, v in r["dropped"].items() if v == BARS_QUALITY}
         elif ev == "premarket" and isinstance(r.get(BARS_QUALITY), Mapping):
             dropped |= {str(k) for k in r[BARS_QUALITY]}
+    gw = gw if seen_gw else None
     return SessionFacts(armed_row, ended, no_session, half, gw, tuple(sorted(names)), frozenset(dropped))
 
 
@@ -267,12 +319,23 @@ class SessionResult:
     unexplained: int = 0
     quantdesk_only: int = 0
     explained_by: dict[str, int] = field(default_factory=dict)
+    whole_day_codes: list[str] = field(default_factory=list)  # a code on every paper-desk entry, none matched
     paper_rows: list[dict[str, Any]] = field(default_factory=list)  # drift's input: key, decision
     live_rows: list[dict[str, Any]] = field(default_factory=list)
 
-    @property
-    def compared(self) -> int:
-        return self.matched + self.explained
+
+def key_explanation(sigs: Sequence[Mapping[str, Any]], changes: Mapping[str, str]) -> list[str] | None:
+    """The stricter rule for several signals at one key: explained only when every one of them is, with all their
+    codes; one unexplained signal (or none at all) leaves the key unexplained."""
+    if not sigs:
+        return None
+    codes: set[str] = set()
+    for one in sigs:
+        c = explanation(one, changes)
+        if c is None:
+            return None
+        codes |= set(c)
+    return sorted(codes)
 
 
 def score_session(
@@ -280,25 +343,30 @@ def score_session(
     lab: Sequence[Any],
     clone: Sequence[Any] | None,
     journal: Sequence[Any],
+    execution: Sequence[Any],
     changes: Mapping[str, str],
 ) -> SessionResult:
-    """One full session's verdict under QD-EXP-0003. `clone` is None when the clone wrote no decision file."""
+    """One full session's verdict under QD-EXP-0003. `clone` is None when the clone wrote no decision file;
+    `execution` is execution's arm and disarm records (type, issued_at, expires_at, ts)."""
     f = session_facts(journal, day)
     try:
         if not f.armed_row:
             raise Insufficient("clone_not_armed")
         if not f.ended:
             raise Insufficient("clone_not_ended")
+        if execution_armed(execution, day):
+            raise Insufficient("armed")
         entries = lab_entries(lab)
         if clone is None and f.names:
             raise Insufficient("clone_decisions_missing")
         keys = clone_keys(clone or [])
         if disarmed_breach(f, keys):
-            raise Insufficient("armed")
+            raise Insufficient("armed_unknown" if f.gateway_armed is None else "armed_disagrees")
     except Insufficient as e:
         return SessionResult(day, "insufficient", e.code)
     r = SessionResult(day, "pass", paper_entries=len(entries))
     by: Counter[str] = Counter()
+    per_entry: list[set[str]] = []
     iso = day.isoformat()
     wb = {k for k, seen in keys.items() if any(is_quantdesk_entry(x) for x in seen)}
     for k in sorted(wb):
@@ -309,7 +377,7 @@ def score_session(
             r.matched += 1
             continue
         sigs = [x.sig for x in keys.get(k, [])]
-        codes = next((c for c in (explanation(s, changes) for s in sigs) if c), None)
+        codes = key_explanation(sigs, changes)
         if codes is None and not sigs and k[0] in f.dropped_bars_quality and BARS_QUALITY in changes:
             codes = [BARS_QUALITY]
         if codes is None:
@@ -317,6 +385,7 @@ def score_session(
         else:
             r.explained += 1
             by.update(codes)
+            per_entry.append(set(codes))
         if sigs or codes:
             row: dict[str, Any] = {
                 "day": iso,
@@ -328,22 +397,41 @@ def score_session(
             r.live_rows.append(row)
     r.quantdesk_only = len(wb - entries)
     r.explained_by = dict(sorted(by.items()))
+    if entries and r.explained == len(entries):
+        r.whole_day_codes = sorted(set.intersection(*per_entry))
     r.verdict = "fail" if r.unexplained else "pass"
     return r
 
 
-def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]]) -> tuple[int, int, bool]:
-    """(sessions, compared entries, passed) of the run of `pass` sessions ending at the last of `days`, the full
-    sessions in order. A `fail`, an `insufficient` session or a session with no result sets it back to zero. `passed`
-    is true once, at any session so far, the run held both owner figures."""
-    sessions = compared = 0
-    passed = False
-    for d in days:
-        got = results.get(d)
-        if got is None or got[0] != "pass":
-            sessions = compared = 0
+@dataclass(frozen=True)
+class Streak:
+    sessions: int
+    matched: int
+    failed_sessions: int
+    full_sessions: int
+    state: str  # running | passed | failed
+
+
+def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]]) -> Streak:
+    """The streak and the experiment's state after the last of `days` (the full sessions from the first, in order);
+    `results` maps a scored session to (verdict, matched entries). A `fail`, an `insufficient` session or a session
+    with no result sets the streak back to zero. The experiment passes at the first session where the streak holds
+    the owner's two figures, and fails at the third failed session or the twentieth full session without a pass,
+    whichever comes first; once it has passed or failed its state stays."""
+    sessions = matched = failed = 0
+    state = "running"
+    for n, d in enumerate(days, start=1):
+        verdict, m = results.get(d, ("insufficient", 0))
+        if verdict == "pass":
+            sessions += 1
+            matched += m
+        else:
+            sessions = matched = 0
+            failed += verdict == "fail"
+        if state != "running":
             continue
-        sessions += 1
-        compared += got[1]
-        passed = passed or (sessions >= CONSECUTIVE_SESSIONS and compared >= MIN_COMPARED_ENTRIES)
-    return sessions, compared, passed
+        if sessions >= CONSECUTIVE_SESSIONS and matched >= MIN_MATCHED_ENTRIES:
+            state = "passed"
+        elif failed >= FAIL_AFTER_FAILED_SESSIONS or n >= FAIL_AFTER_FULL_SESSIONS:
+            state = "failed"
+    return Streak(sessions, matched, failed, len(days), state)
