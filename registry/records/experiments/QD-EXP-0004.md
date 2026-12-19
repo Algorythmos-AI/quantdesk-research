@@ -141,6 +141,8 @@ an execution `entry` intent for it. Each of these is a difference:
 
 - a paper-desk entry with no QuantDesk entry at its key;
 - a QuantDesk entry with no paper-desk entry at its key (QuantDesk only);
+- an entry leg execution sent for the clone that day (a `-e` leg event other than `rejected`) whose intent is no clone
+  plan line's `entry_id`: an order the clone never planned is unexplained and fails the session, armed or not;
 - a QuantDesk entry the gateway refused or did not fill (an execution `refused` answer, or an entry with no `fill` or
   `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse.
 
@@ -167,7 +169,8 @@ rejection (by the broker or the gateway) of a protect, exit or flatten leg is un
 owner limit may block an exit, and fails the session,
 as does any unexplained refusal, whatever the paper desk did. A refusal of an entry (no `client_order_id`, or the
 `-e` leg) of a planned key is that key's refusal; a key refused more than once counts its worst (unexplained, then
-unknown, then explained). An explained refusal explains only a missing entry: when QuantDesk filled the key after
+unknown, then explained). An `unknown` refusal is counted as `unknown` even where the paper desk did not fill either: only an explained
+refusal agrees with a paper desk that did not fill. An explained refusal explains only a missing entry: when QuantDesk filled the key after
 it, the fill and the exit are compared as for any other key. Every refusal, explained or not, is listed in the
 session report by its codes (a row with no plan line as `no plan`, at its New York time), so the owner sees each one.
 Every other difference is **unexplained**. There is no switch that widens or narrows
