@@ -86,7 +86,12 @@ live account's rules); none of it is claimed here.
    `DisarmReason`; a code it does not know is written as `OWNER`). One on the session's New York day at or before
    `last_entry` (it holds until the owner clears it) for anything but a loss `LATCH` makes the session `fail`, never
    `not_armed`. A `LATCH` disarm is a loss only on an execution build that tells an unreadable latch apart (execution
-   #48) and when no refusal of the day says `LATCH_UNREADABLE`; otherwise it is a fault. The owner's own disarm
+   #48, merged as `455a27b`) and when no refusal of the day says `LATCH_UNREADABLE`; otherwise it is a fault. A build
+   is named by the image digest (`sha256:...`) its running container was started from, as staged each evening, never
+   by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
+   research's `LATCH_BUILDS`, empty until **the owner, at acceptance, adds the digest of execution's main image of the
+   release that carries `455a27b`** (execution #49); until then no latch code (`DISARMED_LATCH`, `LATCH_*`) is explained
+   and every `LATCH` disarm is a fault. The owner's own disarm
    through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
    api's audit rows of the day, staged each evening as above. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
