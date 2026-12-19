@@ -1,0 +1,226 @@
+"""QD-EXP-0004, the armed paper sessions of the Options Clone: the rules of the record as pure functions over staged
+facts. The gate (the three records ACCEPTED, the figures' hash written), the arming that counts (env paper, covering
+the clone's entry window), R6 from the staged hash and booleans (never a figure), gateway refusals against
+QD-DEC-0005's table, the exit bar and the exit table, the cascade, and the one verdict list."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+from zoneinfo import ZoneInfo
+
+NY = ZoneInfo("America/New_York")
+EXPERIMENT = "QD-EXP-0004"
+REQUIRED = (EXPERIMENT, "QD-DEC-0004", "QD-DEC-0005")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+FIGURE_FIELDS = (
+    "budgets",
+    "per_trade_max_loss_usd",
+    "per_day_max_loss_usd",
+    "per_week_max_loss_usd",
+    "max_positions",
+    "max_gross_usd",
+)
+BAR = dt.timedelta(minutes=2)
+BROKER_STOP = "broker-stop"
+RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
+VERDICTS = ("pass", "fail", "insufficient", "not_armed")
+
+
+class ArmedError(ValueError):
+    """The scorer refuses: a record is not accepted, the figures are not named, or an input cannot be read."""
+
+
+def gate(records: Iterable[Any]) -> str:
+    """The scorer runs only when QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 are ACCEPTED and QD-EXP-0004 names the
+    owner's figures by their sha256. Returns that hash."""
+    by_id = {r.id: r for r in records}
+    for rid in REQUIRED:
+        r = by_id.get(rid)
+        if r is None or r.status != "ACCEPTED":
+            raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {EXPERIMENT}")
+    sha = by_id[EXPERIMENT].meta.get("paper_figures_sha256")
+    if not (isinstance(sha, str) and SHA256_RE.match(sha)):
+        raise ArmedError("paper_figures_sha256 is not written: the owner's figures are not named")
+    return sha
+
+
+def _utc(v: Any) -> dt.datetime | None:
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entry: dt.time) -> str:
+    """`armed` when armings under `env: paper` cover the entry window (issued at or before `first_entry`, lasting past
+    `last_entry`, no disarm between), `partial` when they cover part of it, `none` otherwise. An arm with no `env` (an
+    older core) or another `env` is not an arming here. A record that cannot be read refuses."""
+    a0 = dt.datetime.combine(day, first_entry, NY)
+    b0 = dt.datetime.combine(day, last_entry, NY)
+    arms: list[tuple[dt.datetime, dt.datetime, Any]] = []
+    disarms: list[dt.datetime] = []
+    for r in records:
+        if not isinstance(r, Mapping) or r.get("type") not in ("arm", "disarm"):
+            raise ArmedError("execution's control records cannot be read")
+        if r["type"] == "arm":
+            a, b = _utc(r.get("issued_at")), _utc(r.get("expires_at"))
+            if a is None or b is None:
+                raise ArmedError("execution's control records cannot be read")
+            arms.append((a, b, r.get("env")))
+        else:
+            t = _utc(r.get("ts"))
+            if t is None:
+                raise ArmedError("execution's control records cannot be read")
+            disarms.append(t)
+    spans = sorted((a, min([b, *(t for t in disarms if t >= a)])) for a, b, env in arms if env == "paper")
+    merged: list[list[dt.datetime]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        elif b > a:
+            merged.append([a, b])
+    if any(a <= a0 and b > b0 for a, b in merged):
+        return "armed"
+    if any(a <= b0 and b > a0 for a, b in merged):
+        return "partial"
+    return "none"
+
+
+def r6(figures: Any, sha256: str) -> tuple[str, list[str]]:
+    """R6 from the manifest's `figures`: the staged hash must be the record's, and every figure field of every arming
+    equal to the owner's file. Missing, unreadable or incomplete is UNKNOWN; a differing hash or field is FAIL, named
+    by field, never by figure."""
+    if not isinstance(figures, Mapping) or "sha256" not in figures:
+        return "UNKNOWN", []
+    if figures["sha256"] != sha256:
+        return "FAIL", ["sha256"]
+    armings = figures.get("armings")
+    if not isinstance(armings, list) or not armings:
+        return "UNKNOWN", []
+    bad: set[str] = set()
+    for a in armings:
+        equal = a.get("equal") if isinstance(a, Mapping) else None
+        if not isinstance(equal, Mapping) or any(not isinstance(equal.get(f), bool) for f in FIGURE_FIELDS):
+            return "UNKNOWN", []
+        bad |= {f for f in FIGURE_FIELDS if equal[f] is False}
+    return ("FAIL", sorted(bad)) if bad else ("PASS", [])
+
+
+def refusal_status(codes: Sequence[str], explained: frozenset[str], *, complete: bool) -> str:
+    """A gateway refusal is `explained` only when it has codes and every one is in QD-DEC-0005's list by its exact name;
+    one code outside it makes it `unexplained`. When only part of the codes was journaled (a `rejected` row with no
+    `reason_codes`), the rest may be defects: `unknown` unless a known code already fails it."""
+    if not codes or any(not isinstance(c, str) or c not in explained for c in codes):
+        return "unexplained"
+    return "explained" if complete else "unknown"
+
+
+def exit_bar(t: dt.datetime) -> dt.datetime:
+    """The clock-aligned 2-minute bar holding `t` (start inclusive, end exclusive), named by its end, in New York."""
+    t = t.astimezone(NY)
+    start = t.replace(minute=t.minute - t.minute % 2, second=0, microsecond=0)
+    return start + BAR
+
+
+def same_exit_bar(reason: str, qd_time: dt.datetime, lab_time: dt.datetime) -> bool:
+    """Two exits of the same reason are at the same bar when their bars are equal or adjacent (the paper desk's time is
+    a poll time); `broker-stop` pairs are not compared by bar."""
+    if reason == BROKER_STOP:
+        return True
+    return abs(exit_bar(qd_time) - exit_bar(lab_time)) <= BAR
+
+
+Exit = tuple[str | None, dt.datetime | None]
+
+
+def exit_status(
+    qd: Exit,
+    lab: Exit,
+    codes: frozenset[str],
+    *,
+    collared_unfilled: bool = False,
+    expires_today: bool = False,
+) -> tuple[str, str | None]:
+    """Compare one key's exits: `same`, or a difference `explained` by the code of the record's table (only while an
+    ACCEPTED record registers it, i.e. it is in `codes`), or `unexplained`. A side with no reason has no exit filled by
+    the session's end."""
+    (qr, qt), (lr, lt) = qd, lab
+    if qr is None and lr is None:
+        return "same", None
+    if qr is not None and qr == lr and qt is not None and lt is not None and same_exit_bar(qr, qt, lt):
+        return "same", None
+
+    def by(code: str) -> tuple[str, str | None]:
+        return ("explained", code) if code in codes else ("unexplained", None)
+
+    if qr == BROKER_STOP and lr in RESTING_STOP_PAIRS:
+        return by("option_resting_stop")
+    if qr == "flatten" and qt is not None and (lr is None or (lt is not None and exit_bar(qt) < exit_bar(lt))):
+        return by("expiry_cutoff" if expires_today else "flat_deadline")
+    if qr is None and lr is not None and collared_unfilled:
+        return by("collared_exit")
+    return "unexplained", None
+
+
+@dataclass(frozen=True)
+class Diff:
+    """One difference: its root, its time (the signal bar's end for an entry or fill, the exit bar's end for an exit),
+    its kind, its own status, and the time of its key's signal bar."""
+
+    root: str
+    time: dt.datetime
+    kind: str
+    status: str
+    key_time: dt.datetime
+
+
+@dataclass
+class Run:
+    first: Diff
+    attributed: list[Diff] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        return self.first.status
+
+
+def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.datetime]]) -> list[Run]:
+    """Group differences per root, in time order. A difference is attributed to the run of the one just before it in
+    its root when it is later (or, for the exit of that one's own key, at the same time) and no entry decision of the
+    root lies strictly between the two; otherwise it starts a run of its own. Nothing crosses roots."""
+    roots: dict[str, list[Diff]] = {}
+    for d in diffs:
+        roots.setdefault(d.root, []).append(d)
+    runs: list[Run] = []
+    for root, ds in roots.items():
+        decided = entry_decisions.get(root, ())
+        prev: Diff | None = None
+        for d in sorted(ds, key=lambda x: x.time):
+            later = prev is not None and (
+                d.time > prev.time or (d.time == prev.time and d.kind == "exit" and d.key_time == prev.key_time)
+            )
+            if prev is not None and later and not any(prev.time < e < d.time for e in decided):
+                runs[-1].attributed.append(d)
+            else:
+                runs.append(Run(d))
+            prev = d
+    return runs
+
+
+def verdict(armed: str, checks: Mapping[str, str], runs: Iterable[str], *, inputs_missing: bool) -> str:
+    """The one verdict of a full session: `not_armed` with no arming that counts; `fail` on a FAIL or REVIEW check or
+    an unexplained run; `insufficient` on an UNKNOWN check, a run whose status is unknown, a missing input, or an
+    arming over part of the entry window; `pass` otherwise."""
+    if armed == "none":
+        return "not_armed"
+    statuses = list(runs)
+    if any(v in ("FAIL", "REVIEW") for v in checks.values()) or "unexplained" in statuses:
+        return "fail"
+    if any(v == "UNKNOWN" for v in checks.values()) or "unknown" in statuses or inputs_missing or armed != "armed":
+        return "insufficient"
+    return "pass"

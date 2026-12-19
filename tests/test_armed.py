@@ -1,0 +1,275 @@
+"""QD-EXP-0004, the armed paper sessions: the gates, the arming that counts, R6, gateway refusals, exits, the cascade
+and the verdict. Pure functions over staged facts; times are placeholders, and no figure, symbol or price appears."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from quantdesk_research.registry import load_records
+from quantdesk_research.rehearsal.armed import (
+    ArmedError,
+    Diff,
+    arming,
+    cascade,
+    exit_bar,
+    exit_status,
+    gate,
+    r6,
+    refusal_status,
+    same_exit_bar,
+    verdict,
+)
+
+DAY = dt.date(2026, 12, 23)
+SHA = "b" * 64
+FIRST, LAST = dt.time(10, 0), dt.time(14, 30)
+
+
+def ny(hhmm: str, day: dt.date = DAY) -> dt.datetime:
+    h, m = hhmm.split(":")
+    return dt.datetime(day.year, day.month, day.day, int(h), int(m), tzinfo=dt.timezone(dt.timedelta(hours=-5)))
+
+
+def utc(hhmm: str) -> str:
+    return ny(hhmm).astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---- gates -------------------------------------------------------------------------------------------------------
+
+
+def _records(repo_root: Path, status: dict[str, str], sha: Any = SHA) -> list[Any]:
+    recs, _ = load_records(repo_root)
+    out = []
+    for r in recs:
+        if r.id in status:
+            r = r.__class__(**{**r.__dict__, "status": status[r.id]})
+        if r.id == "QD-EXP-0004":
+            r.meta["paper_figures_sha256"] = sha
+        out.append(r)
+    return out
+
+
+ALL = {"QD-EXP-0004": "ACCEPTED", "QD-DEC-0004": "ACCEPTED", "QD-DEC-0005": "ACCEPTED"}
+
+
+def test_the_gate_opens_only_with_all_three_records_accepted_and_the_hash_written(repo_root: Path) -> None:
+    assert gate(_records(repo_root, ALL)) == SHA
+    for rid in ALL:
+        with pytest.raises(ArmedError, match=rid):
+            gate(_records(repo_root, {**ALL, rid: "PROPOSED"}))
+    for bad in (None, "abc", SHA.upper()):
+        with pytest.raises(ArmedError, match="paper_figures_sha256"):
+            gate(_records(repo_root, ALL, bad))
+
+
+def test_the_real_registry_does_not_open_the_gate(repo_root: Path) -> None:
+    recs, _ = load_records(repo_root)
+    with pytest.raises(ArmedError):
+        gate(recs)
+
+
+# ---- the arming that counts ----------------------------------------------------------------------------------------
+
+
+def arm(issued: str, expires: str, env: str | None = "paper") -> dict[str, Any]:
+    d: dict[str, Any] = {"type": "arm", "issued_at": utc(issued), "expires_at": utc(expires)}
+    if env is not None:
+        d["env"] = env
+    return d
+
+
+def disarm(at: str) -> dict[str, Any]:
+    return {"type": "disarm", "ts": utc(at)}
+
+
+@pytest.mark.parametrize(
+    ("rows", "want"),
+    [
+        ([arm("09:00", "16:30")], "armed"),
+        ([arm("10:00", "14:31")], "armed"),
+        ([arm("10:01", "16:30")], "partial"),  # issued after first_entry
+        ([arm("09:00", "14:30")], "partial"),  # expires at last_entry, not after
+        ([arm("09:00", "16:30"), disarm("12:00")], "partial"),
+        ([arm("09:00", "16:30", env="live")], "none"),
+        ([arm("09:00", "16:30", env=None)], "none"),  # an older core's arm, no env
+        ([arm("15:00", "16:30")], "none"),
+        ([], "none"),
+        ([arm("09:00", "11:00"), arm("10:59", "16:30")], "armed"),  # two armings that join cover the window
+    ],
+)
+def test_an_arming_counts_only_under_env_paper_and_must_cover_the_entry_window(
+    rows: list[dict[str, Any]], want: str
+) -> None:
+    assert arming(rows, DAY, FIRST, LAST) == want
+
+
+def test_an_unreadable_control_record_is_refused() -> None:
+    with pytest.raises(ArmedError):
+        arming([{"type": "arm", "env": "paper"}], DAY, FIRST, LAST)
+
+
+# ---- R6 ------------------------------------------------------------------------------------------------------------
+
+
+def eq(**over: bool) -> dict[str, bool]:
+    fields = (
+        "budgets",
+        "per_trade_max_loss_usd",
+        "per_day_max_loss_usd",
+        "per_week_max_loss_usd",
+        "max_positions",
+        "max_gross_usd",
+    )
+    return {f: over.get(f, True) for f in fields}
+
+
+@pytest.mark.parametrize(
+    ("figures", "want"),
+    [
+        ({"sha256": SHA, "armings": [{"issued_at": "x", "equal": eq()}]}, ("PASS", [])),
+        (
+            {"sha256": SHA, "armings": [{"issued_at": "x", "equal": eq(max_positions=False)}]},
+            ("FAIL", ["max_positions"]),
+        ),
+        ({"sha256": "c" * 64, "armings": [{"issued_at": "x", "equal": eq()}]}, ("FAIL", ["sha256"])),
+        ({"missing": True}, ("UNKNOWN", [])),
+        ({"unreadable": True}, ("UNKNOWN", [])),
+        (None, ("UNKNOWN", [])),
+        ({"sha256": SHA, "armings": []}, ("UNKNOWN", [])),  # nothing to compare
+        (
+            {"sha256": SHA, "armings": [{"issued_at": "x", "equal": {"budgets": True}}]},
+            ("UNKNOWN", []),
+        ),  # a field short
+    ],
+)
+def test_r6_compares_the_staged_hash_and_booleans_never_a_figure(figures: Any, want: tuple[str, list[str]]) -> None:
+    assert r6(figures, SHA) == want
+
+
+# ---- gateway refusals -----------------------------------------------------------------------------------------------
+
+EXPLAINED = frozenset({"NOT_ARMED", "MAX_POSITIONS", "LATCH_DAY"})
+
+
+@pytest.mark.parametrize(
+    ("codes", "complete", "want"),
+    [
+        (["MAX_POSITIONS"], True, "explained"),
+        (["MAX_POSITIONS", "LATCH_DAY"], True, "explained"),
+        (["MAX_POSITIONS", "BROKER_VIEW_STALE"], True, "unexplained"),
+        (["LATCH_UNPROTECTED"], True, "unexplained"),
+        (["max_positions"], True, "unexplained"),  # exact upper-case name only
+        ([], True, "unexplained"),  # no code: a fill that never came is unexplained
+        (["MAX_POSITIONS"], False, "unknown"),  # only the first code is journaled: the rest may be defects
+        (["BROKER_VIEW_STALE"], False, "unexplained"),  # one defect code is enough
+    ],
+)
+def test_a_refusal_is_explained_only_when_every_code_is_in_the_table(
+    codes: list[str], complete: bool, want: str
+) -> None:
+    assert refusal_status(codes, EXPLAINED, complete=complete) == want
+
+
+# ---- exits ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_exit_bar_holds_its_start_and_is_named_by_its_end() -> None:
+    assert exit_bar(ny("10:04")) == ny("10:06")
+    assert exit_bar(ny("10:05") + dt.timedelta(seconds=59)) == ny("10:06")
+    assert exit_bar(ny("10:06")) == ny("10:08")
+
+
+@pytest.mark.parametrize(
+    ("reason", "qd", "lab", "same"),
+    [
+        ("time", "10:06", "10:06", True),
+        ("time", "10:06", "10:08", True),  # the paper desk's poll time: one bar either way
+        ("time", "10:06", "10:04", True),
+        ("time", "10:06", "10:10", False),
+        ("target", "10:06", "10:02", False),
+    ],
+)
+def test_same_reason_exits_match_on_equal_or_adjacent_bars(reason: str, qd: str, lab: str, same: bool) -> None:
+    assert same_exit_bar(reason, ny(qd), ny(lab)) is same
+
+
+def test_broker_stop_pairs_are_never_compared_by_bar() -> None:
+    assert same_exit_bar("broker-stop", ny("10:06"), ny("12:00")) is True
+
+
+@pytest.mark.parametrize(
+    ("qd", "lab", "codes", "want"),
+    [
+        (("time", "10:06"), ("time", "10:08"), set(), ("same", None)),
+        (("time", "10:06"), ("target", "10:06"), set(), ("unexplained", None)),
+        (("broker-stop", "10:06"), ("premium", "11:00"), {"option_resting_stop"}, ("explained", "option_resting_stop")),
+        (("broker-stop", "10:06"), ("premium", "11:00"), set(), ("unexplained", None)),  # the code not accepted
+        (("broker-stop", "10:06"), ("target", "10:06"), {"option_resting_stop"}, ("unexplained", None)),
+        (("flatten", "10:06"), ("time", "10:20"), {"flat_deadline"}, ("explained", "flat_deadline")),
+        (("flatten", "10:06"), (None, None), {"flat_deadline"}, ("explained", "flat_deadline")),
+        (
+            ("flatten", "10:20"),
+            ("time", "10:06"),
+            {"flat_deadline"},
+            ("unexplained", None),
+        ),  # not before the paper exit
+        ((None, None), ("time", "10:06"), {"collared_exit"}, ("unexplained", None)),  # no journal proof
+    ],
+)
+def test_the_exit_table(qd: tuple[Any, Any], lab: tuple[Any, Any], codes: set[str], want: tuple[str, Any]) -> None:
+    q = (qd[0], ny(qd[1]) if qd[1] else None)
+    p = (lab[0], ny(lab[1]) if lab[1] else None)
+    assert exit_status(q, p, frozenset(codes)) == want
+
+
+def test_an_unfilled_collared_exit_is_explained_only_with_journal_proof() -> None:
+    got = exit_status((None, None), ("time", ny("10:06")), frozenset({"collared_exit"}), collared_unfilled=True)
+    assert got == ("explained", "collared_exit")
+
+
+def test_flatten_on_expiry_day_is_explained_by_expiry_cutoff() -> None:
+    got = exit_status(("flatten", ny("10:06")), (None, None), frozenset({"expiry_cutoff"}), expires_today=True)
+    assert got == ("explained", "expiry_cutoff")
+
+
+# ---- cascade -------------------------------------------------------------------------------------------------------
+
+
+def test_the_cascade_attributes_within_a_root_until_an_entry_decision_intervenes() -> None:
+    d1 = Diff("A", ny("10:04"), "entry", "unexplained", key_time=ny("10:04"))
+    d2 = Diff("A", ny("10:20"), "exit", "unexplained", key_time=ny("10:04"))  # D1's own exit: attributed
+    d3 = Diff("A", ny("10:40"), "entry", "explained", key_time=ny("10:40"))  # no entry between: attributed
+    d4 = Diff("A", ny("11:30"), "exit", "explained", key_time=ny("11:00"))  # an entry decision at 11:00 between
+    d5 = Diff("B", ny("10:30"), "entry", "explained", key_time=ny("10:30"))  # another root: its own
+    runs = cascade([d1, d2, d3, d4, d5], entry_decisions={"A": [ny("10:04"), ny("10:40"), ny("11:00")], "B": []})
+    assert [(r.first, len(r.attributed), r.status) for r in runs] == [
+        (d1, 2, "unexplained"),
+        (d4, 0, "explained"),
+        (d5, 0, "explained"),
+    ]
+
+
+# ---- verdict -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("armed", "checks", "runs", "missing", "want"),
+    [
+        ("none", {}, [], False, "not_armed"),
+        ("armed", {"R6": "PASS"}, ["explained"], False, "pass"),
+        ("armed", {"R6": "FAIL"}, [], False, "fail"),
+        ("armed", {"R2": "REVIEW"}, [], False, "fail"),
+        ("armed", {"R6": "PASS"}, ["unexplained"], False, "fail"),
+        ("armed", {"R1": "UNKNOWN", "R6": "PASS"}, ["explained"], False, "insufficient"),
+        ("armed", {"R6": "PASS"}, ["unknown"], False, "insufficient"),
+        ("armed", {"R6": "PASS"}, [], True, "insufficient"),
+        ("partial", {"R6": "PASS"}, [], False, "insufficient"),
+        ("partial", {"R6": "FAIL"}, [], False, "fail"),
+    ],
+)
+def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], missing: bool, want: str) -> None:
+    assert verdict(armed, checks, runs, inputs_missing=missing) == want
