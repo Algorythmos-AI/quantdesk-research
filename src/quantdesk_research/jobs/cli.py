@@ -50,6 +50,9 @@ anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
+tca reads only the live account's rows (quantdesk_research.accounts, D-032): a day of paper rows writes no report and
+logs `not_live_evidence` (exit 3, no live input); a day mixing accounts cannot be read (4).
+
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
 QD-DEC-0001) cannot be read;
 5 a report did not match the schema; 2 a command line error, or a replay refused before it ran (its sessions do
@@ -73,6 +76,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantdesk_research.accounts import NotLiveEvidence
 from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
@@ -219,6 +223,11 @@ def _job(
             log("report_written", kind=kind, engine=engine, day=name, **counts)
         except MissingInput:
             log("input_missing", kind=kind, engine=engine, day=name)
+            worst = max(worst, EXIT_MISSING)
+        except NotLiveEvidence:
+            # D-032: a day of paper rows has no live input. No report is written, so it never reads as a quiet live
+            # day, and the ref is never logged.
+            log("not_live_evidence", kind=kind, engine=engine, day=name)
             worst = max(worst, EXIT_MISSING)
         except (EventError, DriftError, AttributionError, ValueError, KeyError, TypeError, OSError) as e:
             log("input_unreadable", kind=kind, engine=engine, day=name, error=e.__class__.__name__)
