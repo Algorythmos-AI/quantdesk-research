@@ -60,13 +60,17 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
 
 1. **Unit:** one full New York regular session (09:30 to 16:00 America/New_York), from Monday 2026-12-21 on.
 2. **The calendar** is the exchange calendar market-data serves at `/calendar` (the one the host's
-   `qd-session-today` reads), fetched by the owner's evening command for the range from 2026-12-21 to seven days
-   after the scored session and staged with the other inputs unmodified. It decides which days are full sessions,
-   half days and closed days: a weekday with no row is closed, a row with `half_day` true is a half day. The staged
-   calendar must cover that range, report `quality.ok` true, and hold a row after the scored session (a calendar cut
-   short before it is not read); otherwise nothing is scored. The clone's own journal is a cross-check only: when
-   its `armed` row's `half_day`, or a `no_session` row, disagrees with the calendar for a full session, that session
-   is `insufficient`, never skipped.
+   `qd-session-today` reads). market-data holds only about ten days back, so each evening's command fetches the
+   window from ten days before to seven days after the scored session and stages it unmodified with the other
+   inputs. A window is read only when it holds the scored session, ends after it, is covered by market-data's
+   calendar, reports `quality.ok` true and has a row after the scored session (a calendar cut short is not read);
+   otherwise nothing is scored. Research keeps every window it read in an append-only archive, one per scored
+   evening, never replaced. Which days from 2026-12-21 to the scored session are full sessions, half days and closed
+   days is read from the union of the archive: a weekday with no row is closed, a row with `half_day` true is a half
+   day. A day in that span that no archived window covers refuses the scoring and is named (the owner runs the
+   missed evenings in time); two archived windows that disagree on a day stop the scoring as an error. The clone's
+   own journal is a cross-check only: when its `armed` row's `half_day`, or a `no_session` row, disagrees with the
+   calendar for a full session, that session is `insufficient`, never skipped.
 3. **Half days and closed days neither count nor break the streak.** A half day (for example Thursday 2026-12-24,
    close 13:00) and a closed day (for example Friday 2026-12-25 and Friday 2027-01-01) are skipped: they are not
    sessions of this experiment, and the sessions either side of them are consecutive.
@@ -77,7 +81,8 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
    scoring as an error. A full session whose paper-desk file does not exist is recorded by an explicit owner action
    of the evening command (`--no-paper-file`, logged with the host user and the UTC time in the staging manifest)
    as `insufficient` (`lab_missing`); it is refused for a day that is not a full session by the staged calendar, or
-   when a paper-desk file for that day is staged.
+   when a paper-desk file for that day is staged. The command refuses a session before it is over: on the session's
+   own day before 16:30 New York, or while the clone's journal has no `session_end` row for it.
 
 ## Inputs per session
 
@@ -101,6 +106,9 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
   line's `bar` field is the end of its bar as `HH:MM` in New York time (the bar 09:30 to 09:32 is `"09:32"`). Two
   lines are at the same bar only when their `bar` strings are equal: there is no neighbouring-bar tolerance; a signal
   one bar later is at a different key.
+- **A line with an empty `bar`.** The clone's decision function writes `"bar": ""` only for a name with no bars,
+  and its runner never decides a name with no bars, so such a line is not written to the session file. Were one
+  there, the clone's file is outside its shape and the session is `insufficient`; no line is ever skipped.
 - **Line fields and signal fields.** `root`, `bar` and `action` are fields of a decision line. `setup`, `side`,
   `failed`, `reason`, `why`, `gates`, `contract_miss` and `already` are fields of one item of the line's `signals`
   list; every rule below that names them reads them per signal.
@@ -210,8 +218,10 @@ After it passes or fails, no further session is scored under this id; a new run 
 **Superseded (`closed`).** When the owner accepts a later record that arms the gateway on the owner's paper account
 (the armed paper-account record that supersedes this one), the owner writes its id and its first session into this
 record's `superseded_by` and `superseded_from`, before that session. From that session on, this experiment is
-`closed`: no verdict, neither pass nor fail. Sessions from `superseded_from` on are not scored under this id at all
-(not `insufficient`), and the 20-session limit counts only sessions before it. A pass or a fail reached before
+`closed`: no verdict, neither pass nor fail. The first full session from `superseded_from` on writes one closing
+report (verdict and state `closed`, with the streak and the counts of the sessions before it) and no other result;
+sessions after it are not scored under this id at all (not `insufficient`), and the 20-session limit counts only
+sessions before `superseded_from`. A pass or a fail reached before
 `superseded_from` stands. While both fields are `null` nothing changes. There is one gateway and one account at a
 time; no second gateway is run for this experiment.
 
