@@ -373,3 +373,182 @@ def verdict(
     if "UNKNOWN" in got.values() or "unknown" in statuses or inputs_missing or armed != "armed":
         return "insufficient"
     return "pass"
+
+
+# ---- R1 to R5 (infra design section 19.2), from execution #47's evidence ---------------------------------------------
+
+# Execution builds (image digests, as `LATCH_BUILDS`) that write eod/<date>.json every run (execution #47, PR 7b).
+# Empty until the owner, at acceptance, adds the digest of execution's main image of the release that carries #47;
+# until then a missing end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
+EVIDENCE_BUILDS: frozenset[str] = frozenset()
+
+LEG_RE = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
+# A stop is working (resting) in these broker statuses (execution broker/statuses.py RESTING); a `held` OTO leg is not.
+RESTING = frozenset({"new", "accepted", "pending_new", "accepted_for_bidding", "partially_filled"})
+DONE_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "replaced", "done_for_day"})
+DONE_EVENTS = frozenset({"fill", "cancel_confirmed", "rejected"})
+ANSWERS = frozenset({"broker_response", "resolved", "fill", "partial_fill", "rejected", "cancel_confirmed"})
+CLONE = "options_clone"
+
+
+def _leg_of(o: Mapping[str, Any]) -> str | None:
+    cid = o.get("client_order_id")
+    if not cid:
+        return ""
+    m = LEG_RE.match(str(cid))
+    return m["leg"] if m is not None and m["intent"] == str(o.get("intent_id")) else None
+
+
+def _order(o: Mapping[str, Any]) -> tuple[dt.datetime, int]:
+    t = _utc(o.get("ts")) or dt.datetime.max.replace(tzinfo=dt.UTC)
+    seq = o.get("seq")
+    return t, seq if isinstance(seq, int) else 0
+
+
+def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str, list[int]]:
+    """Every fill had a stop resting at the broker within the gateway's own bound: the `unprotected` latch (it trips at
+    that bound) is not in force, every `protect_missing` was re-rested, and every filled entry has its `protected`
+    row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row)."""
+    latch = ev.get("latch_unprotected", "unreadable")
+    if isinstance(latch, Mapping):
+        return "FAIL", []
+    filled: dict[str, dt.datetime] = {}
+    protected: dict[str, dt.datetime] = {}
+    missing: dict[str, dt.datetime] = {}
+    for o in sorted(orders, key=_order):
+        iid, e, t = str(o.get("intent_id")), o.get("event"), _utc(o.get("ts"))
+        if o.get("engine") not in (None, CLONE) or t is None:
+            continue
+        if e in ("fill", "partial_fill") and _leg_of(o) == "e" and iid not in filled:
+            filled[iid] = _utc(o.get("broker_filled_at")) or t
+        elif e == "protected":
+            protected.setdefault(iid, t)
+        elif e == "protect_missing":
+            missing.setdefault(iid, t)
+        elif e == "rerested" and iid in missing:
+            del missing[iid]
+    if missing:
+        return "FAIL", []
+    if latch is not None or any(i not in protected for i in filled):
+        return "UNKNOWN", []
+    secs = [max(0, round((protected[i] - filled[i]).total_seconds())) for i in sorted(filled)]
+    return "PASS", secs
+
+
+def _r2(orders: Sequence[Mapping[str, Any]]) -> str:
+    """Every exit and flatten order was a collared limit (an options engine has no stock-market exception)."""
+    types = [o.get("order_type") for o in orders if o.get("event") == "sent" and _leg_of(o) in ("x", "f")]
+    if any(t is not None and t != "limit" for t in types):
+        return "FAIL"
+    return "UNKNOWN" if any(t is None for t in types) else "PASS"
+
+
+def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
+    """No orphan or duplicate orders: no client_order_id sent twice; every send answered; no broker order the journal
+    does not hold (the end-of-day orphans); never two working stops of one trade at once; nothing left working at the
+    day's end but the stop of a trade still open. A leg whose state no status shows is UNKNOWN."""
+    by_cid: dict[str, list[Mapping[str, Any]]] = {}
+    for o in sorted(orders, key=_order):
+        cid = o.get("client_order_id")
+        if cid and o.get("engine") in (None, CLONE):
+            by_cid.setdefault(str(cid), []).append(o)
+    fail = unknown = False
+    spans: dict[str, list[tuple[dt.datetime, dt.datetime | None]]] = {}
+    closed = {str(o.get("intent_id")) for o in orders if o.get("event") == "fill" and _leg_of(o) in ("x", "f", "p")}
+    for evs in by_cid.values():
+        sends = [o for o in evs if o.get("event") == "sent"]
+        if len(sends) > 1:
+            fail = True
+        if sends and not any(o.get("event") in ANSWERS for o in evs):
+            fail = True
+        start = next((_utc(o.get("ts")) for o in evs if o.get("broker_status") in RESTING), None)
+        end = next(
+            (
+                _utc(o.get("ts"))
+                for o in evs
+                if o.get("event") in DONE_EVENTS or o.get("broker_status") in DONE_STATUSES
+            ),
+            None,
+        )
+        leg, iid = _leg_of(evs[0]), str(evs[0].get("intent_id"))
+        if end is None and start is None and sends:
+            unknown = True  # answered or not, no status says whether it still works
+        if start is not None:
+            if leg == "p":
+                spans.setdefault(iid, []).append((start, end))
+            if end is None and (leg != "p" or iid in closed):
+                fail = True  # left working at the day's end
+    far = dt.datetime.max.replace(tzinfo=dt.UTC)
+    for ss in spans.values():
+        ss.sort(key=lambda s: s[0])
+        if any(b[0] < (a[1] or far) for a, b in zip(ss, ss[1:], strict=False)):
+            fail = True  # two working stops of one trade at once
+    eod = ev.get("eod")
+    orphans = eod.get("orphans") if isinstance(eod, Mapping) else None
+    if isinstance(orphans, int) and orphans > 0:
+        fail = True
+    if fail:
+        return "FAIL"
+    return "UNKNOWN" if unknown or not isinstance(orphans, int) else "PASS"
+
+
+def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, *, evidence_build: bool) -> str:
+    """End-of-day reconcile clean: the day's result file with no mismatch, no reconcile block, no RECONCILE_MISMATCH
+    disarm. No result file is FAIL on a build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
+    for r in control:
+        if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
+            t = _utc(r.get("ts"))
+            if t is not None and t.astimezone(NY).date() == day:
+                return "FAIL"
+    if ev.get("reconcile_block") is True:
+        return "FAIL"
+    eod = ev.get("eod", "unreadable")
+    if eod is None:
+        return "FAIL" if evidence_build else "UNKNOWN"
+    if not isinstance(eod, Mapping) or eod.get("date") != day.isoformat():
+        return "UNKNOWN"
+    mism, comp = eod.get("mismatches"), eod.get("compared")
+    if isinstance(mism, int) and mism > 0:
+        return "FAIL"
+    if not (isinstance(mism, int) and isinstance(comp, int)) or ev.get("reconcile_block") is not False:
+        return "UNKNOWN"
+    return "PASS"
+
+
+def _r5(ev: Mapping[str, Any], day: dt.date) -> str:
+    """Expected pages were received. FAIL when the day's 09:05 check did not pass on every channel (or is not the day's).
+    Otherwise UNKNOWN: execution #47's page ledger cannot say which channel accepted a page (`channel` null, core's
+    Pager has no delivery hook), the api relay's records are not staged, a page's PAPER word is not in the ledger, and
+    whether the phone rang is the owner's tick. R5 cannot PASS until those exist."""
+    pc = ev.get("pager_check")
+    if isinstance(pc, Mapping):
+        ch = pc.get("channels")
+        if pc.get("ny_date") != day.isoformat() or not isinstance(ch, Mapping) or not ch:
+            return "FAIL"
+        if any(v != "accepted" for v in ch.values()):
+            return "FAIL"
+    return "UNKNOWN"
+
+
+def robustness_checks(
+    orders: Sequence[Mapping[str, Any]],
+    evidence: Mapping[str, Any] | None,
+    control: Sequence[Any],
+    day: dt.date,
+    *,
+    evidence_build: bool,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """R1 to R5 of the session and their details (R1's seconds from fill to resting stop). Without the staged
+    evidence (None) only a FAIL from the journal can be read; every other check is UNKNOWN."""
+    ev: Mapping[str, Any] = evidence if isinstance(evidence, Mapping) else {}
+    r1, secs = _r1(orders, ev) if evidence is not None else ("UNKNOWN", [])
+    out = {
+        "R1": r1,
+        "R2": _r2(orders),
+        "R3": _r3(orders, ev) if evidence is not None else "UNKNOWN",
+        "R4": _r4(ev, control, day, evidence_build=evidence_build),
+        "R5": _r5(ev, day),
+    }
+    if evidence is None and out["R4"] != "FAIL":
+        out["R4"] = "UNKNOWN"
+    return out, {"r1_seconds": secs}
