@@ -6,6 +6,7 @@ from quantdesk_research.rehearsal.report import RehearsalError, rehearsal_doc, w
 from quantdesk_research.rehearsal.session import (
     ENGINE,
     EXPERIMENT,
+    SAFETY_RECORD,
     Insufficient,
     Seen,
     SessionFacts,
@@ -27,6 +28,7 @@ from quantdesk_research.rehearsal.session import (
 __all__ = [
     "ENGINE",
     "EXPERIMENT",
+    "SAFETY_RECORD",
     "Calendar",
     "CalendarError",
     "CalendarGap",

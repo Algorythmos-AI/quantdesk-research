@@ -771,6 +771,63 @@ def test_a_struck_departure_explains_nothing(tmp_path: Path, repo_root: Path) ->
     assert drift["days"][0]["unexplained"] == 1
 
 
+PAGE_LOST_RECORD = """---
+id: QD-DEC-0005
+title: A lost critical page turns the options clone's entries off for the day
+status: {status}
+date: '2026-12-19'
+decision_changes:
+- code: page_lost_fail_closed
+  heading: A lost critical page stops entries
+  definition: Entries off for the day after a priority-5 page is lost; exits go on.
+  reference: QD-DEC-0001 registers no page code.
+---
+
+## A lost critical page stops entries
+
+Text.
+"""
+
+
+def with_page_lost(root: Path, status: str) -> Path:
+    """The registry copy with QD-DEC-0005 at `status` (and a QD-DEC-0004 when the copy has none, so the sequence holds)."""
+    dec = root / "registry" / "records" / "decisions"
+    if not (dec / "QD-DEC-0004.md").exists():
+        (dec / "QD-DEC-0004.md").write_text(
+            "---\nid: QD-DEC-0004\ntitle: Reserved\nstatus: PROPOSED\ndate: '2026-12-19'\n---\n\nText.\n"
+        )
+    p = dec / "QD-DEC-0005.md"
+    text = p.read_text() if p.exists() else PAGE_LOST_RECORD
+    p.write_text(re.sub(r"^status: \S+$", f"status: {status}", text, count=1, flags=re.M))
+    return root
+
+
+def page_lost_signal() -> dict[str, Any]:
+    return refused(["off"], why={"codes": ["not-armed", "pages-lost"]})
+
+
+def test_a_lost_page_is_explained_only_by_its_registered_code() -> None:
+    assert explanation(page_lost_signal(), {"page_lost_fail_closed": "h"}) == ["page_lost_fail_closed"]
+    assert explanation(page_lost_signal(), {"journal_fail_closed": "h"}) is None
+    both = refused(["off"], why={"codes": ["journal", "pages-lost"]})
+    assert explanation(both, {"page_lost_fail_closed": "h"}) is None  # every code must be registered
+
+
+@pytest.mark.parametrize(
+    ("status", "switch", "code", "explained"),
+    [("PROPOSED", "true", 1, 0), ("ACCEPTED", "true", 0, 1), ("ACCEPTED", "false", 0, 1)],
+)
+def test_a_skipped_entry_on_a_lost_page_counts_only_once_qd_dec_0005_is_accepted(
+    tmp_path: Path, repo_root: Path, status: str, switch: str, code: int, explained: int
+) -> None:
+    root = with_page_lost(accepted(tmp_path, repo_root, explain_with_decision_changes=switch), status)
+    data, out = tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [page_lost_signal()])], journal())
+    assert job_main(argv(data, out, root), now=NOW) == code
+    doc = result(out, DAY)
+    assert (doc["explained"], doc["unexplained"]) == (explained, 1 - explained)
+
+
 def test_the_command_fails_loudly_on_missing_inputs_and_writes_nothing(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

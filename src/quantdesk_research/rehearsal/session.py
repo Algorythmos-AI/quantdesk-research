@@ -38,7 +38,11 @@ OFF_CODES = {
     "calendar": "calendar_mismatch_off",
     "events": "macro_row_fail_closed",
     "journal": "journal_fail_closed",
+    # QD-DEC-0005's safety difference: a priority-5 page lost turns entries off for the day; it explains a signal only
+    # while that record is ACCEPTED (the command passes its code in only then)
+    "pages-lost": "page_lost_fail_closed",
 }
+SAFETY_RECORD = "QD-DEC-0005"
 
 Key = tuple[str, str, str, str]
 

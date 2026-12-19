@@ -67,6 +67,7 @@ from quantdesk_research.rehearsal import (
 )
 from quantdesk_research.rehearsal import (
     EXPERIMENT,
+    SAFETY_RECORD,
     Calendar,
     CalendarError,
     CalendarGap,
@@ -481,7 +482,13 @@ def _rehearse(
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             return R_REPORT
-    explain = changes if fig.explain_with_decision_changes else {}
+    # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2; QD-DEC-0005's safety difference is its
+    # own registration, recognised while that record is ACCEPTED and not before
+    safety = next(
+        (decision_changes(records, SAFETY_RECORD) for r in records if r.id == SAFETY_RECORD and r.status == "ACCEPTED"),
+        {},
+    )
+    explain = {**(changes if fig.explain_with_decision_changes else {}), **safety}
     try:
         journal = _lines(base / "clone-journal.jsonl")
         lab = _lines(base / "lab.jsonl") if has_lab else None
