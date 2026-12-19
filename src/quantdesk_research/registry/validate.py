@@ -183,6 +183,24 @@ def _refusals(rec: Record) -> list[Issue]:
     return issues
 
 
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _figures_hash(rec: Record) -> list[Issue]:
+    """`paper_figures_sha256` names the owner's private figures file: null until he writes it, 64 lower-case hex
+    digits after, and never null on an ACCEPTED record."""
+    if "paper_figures_sha256" not in rec.meta:
+        return []
+    v = rec.meta["paper_figures_sha256"]
+    if v is None:
+        if rec.status == Status.ACCEPTED.value:
+            return [Issue("bad-paper-figures-sha256", rec.id, "accepted with no hash")]
+        return []
+    if not (isinstance(v, str) and SHA256_RE.match(v)):
+        return [Issue("bad-paper-figures-sha256", rec.id, "not 64 lower-case hex digits")]
+    return []
+
+
 def explained_refusals(records: Iterable[Record], decision_id: str = REFUSALS_RECORD) -> frozenset[str]:
     """The execution reason codes that make a gateway refusal an explained difference: only from the decision record
     when it is ACCEPTED (none otherwise), matched by exact upper-case name."""
@@ -247,6 +265,7 @@ def validate_repo(root: Path) -> list[Issue]:
                     issues.append(Issue("unknown-hypothesis", r.id))
         issues += _differences(r)
         issues += _refusals(r)
+        issues += _figures_hash(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]

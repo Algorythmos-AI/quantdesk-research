@@ -9,6 +9,7 @@ engine: options_clone
 first_session: "2026-12-23"
 superseded_by: null
 superseded_from: null
+paper_figures_sha256: null
 ---
 
 ## Figures for the owner
@@ -16,9 +17,11 @@ superseded_from: null
 Every figure here is the owner's, fixed when he accepts this record and never changed once the first armed session
 has lines (AGENTS.md rule 10). No dollar figure and no account number is written in this repository: the arming
 figures and the paper balance are in the owner's private file **`paper-figures.json`** (on the host at
-`/srv/quantdesk/policy/paper-figures.json`, root-owned, written by the owner alone, never in a repository), and this
-record names it by its sha256, which the owner writes below when he accepts. The record cannot be accepted while the
-hash is not written.
+`/srv/quantdesk/policy/paper-figures.json`, root-owned, 0600, written by the owner alone, never in a repository), and
+this record names it by its sha256 in the front matter's `paper_figures_sha256`, which the owner writes when he
+accepts. The file also holds `nonce`, 32 random bytes as 64 hex digits (`openssl rand -hex 32`), so the public hash
+cannot be found by trying round dollar figures. The scorer refuses to run while `paper_figures_sha256` is `null`, and
+the registry refuses this record ACCEPTED with it `null`.
 
 | Figure | Value | Source |
 |---|---|---|
@@ -27,7 +30,7 @@ hash is not written.
 | Engine armed | `options_clone` (the only engine with a paper-desk comparison) | the owner confirms |
 | Arming figures (every field of the arm form that holds a figure: `budgets[].usd` per engine, `per_trade_max_loss_usd`, `per_day_max_loss_usd`, `per_week_max_loss_usd`, `max_positions`, `max_gross_usd`) | the figures he would use live, in `paper-figures.json` under `arm` | D-032 item 9 |
 | Paper account balance | the planned live funding, in `paper-figures.json` under `paper_balance_usd` | D-032 item 9, Q2 |
-| sha256 of `paper-figures.json` | written by the owner at acceptance (64 hex digits) | the owner |
+| sha256 of `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` in the front matter, written by the owner at acceptance (64 hex digits) | the owner |
 | Options level | exactly 2, on paper and live | QD-DEC-0005 item 6; the owner, 2026-12-19 |
 
 ## Records it rests on
@@ -61,8 +64,14 @@ live account's rules); none of it is claimed here.
    the union over the span; a day no archived window covers is refused and named). Half days and closed days are
    not scored. No session is chosen by its outcome.
 2. A session counts only when execution was armed by the owner for it, under `env: paper`, by execution's own
-   `control@1` arm and disarm records (the authority). A full session with no arming is `not_armed`: recorded, not
-   scored, and not a pass.
+   `control@1` arm and disarm records (the authority). Preconditions, checked from those records: execution runs
+   core v0.4.0 or later, whose `control@1` arm carries `env`, and the arm record says `"env": "paper"`. An arm record
+   with no `env` (an older core) or with `"env": "live"` is not an arming under this record. The session's **entry
+   window** is the clone's own, from `config/options_clone.yaml` `day.first_entry` to `day.last_entry` at the clone
+   commit research pins (10:00 to 14:30 New York at `4f2ccbf`; a later pin's values are read from that pin, never
+   typed here). Armed means an arming that counts covers that window: issued at or before `first_entry`, expiring
+   after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
+   is `not_armed`: recorded, not scored, and not a pass.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
    while an earlier full session has no result, as in QD-EXP-0003 rule 4.
 4. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
@@ -81,7 +90,7 @@ live account's rules); none of it is claimed here.
 
 ## Measure and pass criterion (fixed before any result is viewed)
 
-Each scored session gets one verdict: `pass`, `fail` or `insufficient`.
+Each full session gets exactly one verdict from the list under **Verdict** below.
 
 **A. The robustness checks R1 to R6** of infra design section 19.2, each answering `PASS`, `FAIL`, `UNKNOWN` (or
 `REVIEW` for R2's listed stock exception, which an options engine never produces; any `REVIEW` here is read as
@@ -100,14 +109,21 @@ an execution `entry` intent for it. Each of these is a difference:
 - a QuantDesk entry the gateway refused or did not fill (an execution `refused` answer, or an entry with no `fill` or
   `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse.
 
+A paper-desk entry **filled** when its plan file has `fill` not `null` and `filled_at` not empty (`src/wt/oms/options.py`
+lines 54 to 57 and 203 to 208); a plan whose `state` is `cancelled` or `rejected`, or whose `fill` is `null`, did not
+fill. A QuantDesk entry filled when execution's journal holds a `fill` or `partial_fill` for its intent.
+
 Each is **explained** only by codes of a `QD-DEC` record that is ACCEPTED when the session is scored (QD-DEC-0001's
 execution differences and decision changes, QD-DEC-0004's `page_lost_fail_closed`, and any later accepted record),
-through a fixed table of clone fields to codes, as in QD-EXP-0003. A gateway refusal is explained only by QD-DEC-0005's
-`explained_refusals` (the owner's arming, kill, dollar limits and sizing caps, loss latches, entries-off pauses and
-the rules QD-DEC-0001 registers), read from that record only while it is ACCEPTED, and only when every reason code of
-the refusal is in it by its exact upper-case name. Any other code (a defect: an invalid intent, an account,
-environment, journal or reconcile mismatch, a broker refusal, an unknown code) leaves the refusal unexplained, and
-the session fails. An entry that did not fill with no refusal code is unexplained too. Every other difference is **unexplained**. There is no switch that widens or narrows
+through a fixed table of clone fields to codes, as in QD-EXP-0003.
+
+A **gateway refusal** is explained only by QD-DEC-0005's table "Gateway refusals counted as explained", read from
+its front matter `explained_refusals`, only while QD-DEC-0005 is ACCEPTED, and only when every reason code of the
+refusal is in that list by its exact upper-case name (one code outside it leaves the whole refusal unexplained).
+Every code not in the list is a defect, the codes QD-DEC-0005 names as defects included (`BROKER_VIEW_STALE`,
+`LATCH_UNPROTECTED`), and fails the session. An entry that did not fill with no refusal code is unexplained too.
+Every refusal, explained or not, is listed in the session report by its codes, so the owner sees each one. Every
+other difference is **unexplained**. There is no switch that widens or narrows
 this: the departure QD-EXP-0003 makes from QD-DEC-0001 rule 2 is this record's rule too, because an armed desk is
 compared on what it did.
 
@@ -119,8 +135,10 @@ difference, explained only by the table below.
 - **QuantDesk's exit** is the clone's plan for the key (its `signal_bar`, `root`, `setup` and `side` give the key):
   `exit_reason` and `exit_at`. `exit_reason` is the first rule of the clone's `decide.exit_reason` that applied, in
   its registered order (`flatten`, `day-loss`, `blind`, `stock-feed-stalled`, `chart`, `breakeven`, `premium`,
-  `time`, `next-level`, `target`), or `broker-stop` when the stop resting at the broker filled; `exit_at` is then the
-  broker's fill time of the protect leg, as execution's journal records it.
+  `time`, `next-level`, `target`), or `broker-stop` when the stop resting at the broker filled. Its **exit time** is
+  the broker's fill time of the order that closed the position (the exit leg, or the protect leg for `broker-stop`),
+  as execution's journal records it from the broker's fill; the clone's `exit_at` is used only where the journal
+  holds no broker fill time for it, and the report says so.
 - **The paper desk's exit**, by field name only, from `trading-lab-research@96b66c09`: its plan file
   `var/options/plans/plan_<trade_id>.json` (`src/wt/oms/options.py` lines 86 to 100, the `OptionPlan` fields at
   lines 35 to 69) gives `signal_bar`, `root`, `setup`, `side` (the key), `state`, `exit_reason` and `exit_at`; its
@@ -128,12 +146,16 @@ difference, explained only by the table below.
   and `broker_stop`, and holds no exit time. Its `exit_reason` is the first rule of `exit_reason` in
   `src/wt/live/runner_o.py` lines 823 to 852 (the same ten names in the same order), or, when a sell resting at the
   broker filled, `target` (a resting target) or `broker-stop` (a resting stop) (`src/wt/oms/options.py` lines 293
-  and 317); a later reason never replaces the first (line 300). `exit_at` is the time its poll saw the exit filled
-  (line 299), not the broker's fill time.
+  and 317); a later reason never replaces the first (line 300). The paper desk carries **no broker fill time**: its
+  `Order` (`src/wt/core/types.py` lines 22 to 33) has no fill timestamp, `trade_closed` has no time, and both
+  `filled_at` (line 206) and `exit_at` (line 299) are the time its poll saw the fill. Its exit time is therefore
+  `exit_at`, a poll time, by this stated fallback.
 - **The exit bar** is the clock-aligned 2-minute bar of QD-EXP-0003 that contains the exit time (a bar holds the
   times from its start, inclusive, to its end, exclusive, and is named by its end). A broker stop filled mid-bar is
-  in the bar that contains its fill timestamp. No neighbouring-bar tolerance is added, the paper desk's poll delay
-  included: a difference it causes is a difference, explained only by a code a later accepted record registers.
+  in the bar that contains its fill time. Because the paper desk's time is a poll time, two exits with the same
+  reason are at the same bar when their bars are equal or adjacent (the paper desk's bar one before or one after
+  QuantDesk's), for every reason except `broker-stop`; a pair two or more bars apart is a difference. `broker-stop`
+  pairs are not compared by bar: the table's first row applies at any bar.
 - **The table** (fixed now; a pair not in it is unexplained, and a code explains only while an ACCEPTED record
   registers it):
 
@@ -143,22 +165,25 @@ difference, explained only by the table below.
 | `flatten`, at a bar before the paper desk's exit | any reason, or still open at the session's end | `flat_deadline`, or `expiry_cutoff` when the contract expires that day |
 | any reason, exit not filled by the session's end | flat | `collared_exit` only when execution's journal shows the collared limit sent and unfilled; otherwise unexplained |
 
-**Cascade.** A session's positions are grouped in chains: the trades of one root in the session, in time order.
-After the first difference in a chain (in an entry, a fill or an exit), every later divergence in the same chain
-that follows from it (the exit of an entry that differed; a later entry one desk could not take, or could, because
-it held a position the other did not) is attributed to that first difference and takes its status, explained or
-unexplained; it is not counted again. A divergence in another chain is counted on its own. The report gives each
-chain's first difference and the count of attributed ones.
+**Cascade.** A session's differences are grouped in chains, one per root. Each difference has a time: an entry or
+fill difference the end of its key's signal bar, an exit difference its exit bar's end (QuantDesk's when both desks
+have one). An **entry decision** is a key of that root at which either desk has an entry. A difference D2 is
+**attributed** to the difference D1 just before it in the same chain when D2's time is later than D1's, or equal
+for the exit of D1's own key, and no entry decision lies strictly between D1's time and D2's time. An attributed
+difference takes the status, explained or unexplained, of the first difference of its run (the one not attributed)
+and is not counted again; a difference not attributed starts a new run and is counted on its own. Nothing is
+attributed across roots. The report lists each run's first difference and the count attributed to it.
 
-**Verdict.** One of `pass`, `fail`, `insufficient` or `not_armed`, written once per full session.
+**Verdict.** Every full session gets exactly one of these four, written once; there is no other verdict (the one
+closing report of selection rule 4 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
   records. Recorded, never scored, never a pass; no check is run.
 - `fail`: any check of R1 to R6 is `FAIL` (or `REVIEW`), or any entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
 - `insufficient`: no `FAIL` and no unexplained difference, but a check is `UNKNOWN` (for example R1, R3, R4 or R5
-  before execution PR 7b, which the owner allows on Wed 23), an input is missing, or the session was armed for part
-  of its entry window only.
+  before execution PR 7b, which the owner allows on Wed 23), an input is missing, or an arming that counts covered
+  part of the entry window only.
 - `pass`: every check `PASS` and every difference explained.
 
 **Stop rule.** A `FAIL` on R1 or R3 means the owner disarms before the next session until the cause is known (design
