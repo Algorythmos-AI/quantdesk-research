@@ -520,19 +520,96 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, *, evidence
     return "PASS"
 
 
-def _r5(ev: Mapping[str, Any], day: dt.date) -> str:
-    """Expected pages were received. FAIL when the day's 09:05 check did not pass on every channel or is not the day's.
-    Otherwise UNKNOWN: execution #47's page ledger cannot say which channel accepted a page (`channel` null, core's
-    Pager has no delivery hook), the api relay's records are not staged, a page's PAPER word is not in the ledger, and
-    whether the phone rang is the owner's tick. R5 cannot PASS until those exist."""
+def _delivered(ev: Mapping[str, Any]) -> set[str] | None:
+    """Page codes of the day some channel sent, from core's per-channel delivery latches in execution's two pager
+    folders (staged as `deliveries`). None when the gateway's folder could not be read; a jobs folder that is absent
+    is empty (a job that never paged has none)."""
+    d = ev.get("deliveries")
+    if not isinstance(d, Mapping):
+        return None
+    out: set[str] = set()
+    for proc in ("serve", "job"):
+        rows = d.get(proc)
+        if rows is None and proc == "job":
+            continue
+        if rows is None:
+            return None  # the gateway's folder is not there: what it sent cannot be read
+        if not isinstance(rows, list):
+            return None
+        out |= {str(r.get("code")) for r in rows if isinstance(r, Mapping) and r.get("accepted") is True}
+    return out
+
+
+def _r5(
+    ev: Mapping[str, Any],
+    day: dt.date,
+    orders: Sequence[Mapping[str, Any]],
+    control: Sequence[Any],
+    *,
+    evidence_build: bool,
+) -> str:
+    """Expected pages were received (QD-EXP-0004, A). FAIL on: the day's 09:05 check not passed on every channel (or
+    not the day's); a disarm of the day without its DISARMED_<code> page sent by a channel; the `unprotected` latch of
+    the day without LATCH_UNPROTECTED; fewer PROTECT_MISSING_T<n> pages sent than trades with `protect_missing`; a
+    `lost` line in the day's page ledger; an arm taken that day not `env: paper` (execution prefixes every non-live
+    page with its policy's env, the only env it arms in). PASS only when every input was read and none holds, on a
+    build in EVIDENCE_BUILDS; otherwise UNKNOWN. Whether the phone rang is the owner's note, never scored."""
+    fail = unknown = False
     pc = ev.get("pager_check")
     if isinstance(pc, Mapping):
         ch = pc.get("channels")
-        if pc.get("ny_date") != day.isoformat() or not isinstance(ch, Mapping) or not ch:
-            return "FAIL"
-        if any(v != "accepted" for v in ch.values()):
-            return "FAIL"
-    return "UNKNOWN"
+        if (
+            pc.get("ny_date") != day.isoformat()
+            or not isinstance(ch, Mapping)
+            or not ch
+            or any(v != "accepted" for v in ch.values())
+        ):
+            fail = True
+    else:
+        unknown = True
+    sent = _delivered(ev)
+    required: set[str] = set()
+    for r in control:
+        if isinstance(r, Mapping) and r.get("type") == "disarm":
+            t = _utc(r.get("ts"))
+            if t is None:
+                unknown = True
+            elif t.astimezone(NY).date() == day:
+                required.add(f"DISARMED_{r.get('reason_code')}")
+    latch = ev.get("latch_unprotected")
+    if isinstance(latch, Mapping):
+        at = _utc(latch.get("at"))
+        if at is None:
+            unknown = True
+        elif at.astimezone(NY).date() == day:
+            required.add("LATCH_UNPROTECTED")
+    elif latch is not None:
+        unknown = True
+    missing = {str(o.get("intent_id")) for o in orders if o.get("event") == "protect_missing"}
+    d = ev.get("deliveries")
+    if sent is None:
+        # an unreadable record is UNKNOWN; an absent folder is UNKNOWN only when some page was due
+        unreadable = not isinstance(d, Mapping) or any(isinstance(d.get(p), str) for p in ("serve", "job"))
+        unknown = unknown or unreadable or bool(required or missing)
+    else:
+        if required - sent:
+            fail = True
+        if len(missing) > sum(1 for c in sent if re.fullmatch(r"PROTECT_MISSING_T\d+", c)):
+            fail = True
+    pages = ev.get("pages")
+    if isinstance(pages, list):
+        if any(isinstance(p, Mapping) and p.get("event") == "lost" for p in pages):
+            fail = True
+    else:
+        unknown = True
+    arms = [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"]
+    if any(r.get("env") != "paper" for r in arms):
+        fail = True
+    elif not arms:
+        unknown = True
+    if fail:
+        return "FAIL"
+    return "UNKNOWN" if unknown or not evidence_build else "PASS"
 
 
 def robustness_checks(
@@ -552,7 +629,7 @@ def robustness_checks(
         "R2": _r2(orders),
         "R3": _r3(orders, ev) if evidence is not None else "UNKNOWN",
         "R4": _r4(ev, control, day, evidence_build=evidence_build),
-        "R5": _r5(ev, day),
+        "R5": _r5(ev, day, orders, control, evidence_build=evidence_build) if evidence is not None else "UNKNOWN",
     }
     if evidence is None and out["R4"] != "FAIL":
         out["R4"] = "UNKNOWN"
