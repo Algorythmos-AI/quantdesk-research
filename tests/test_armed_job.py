@@ -283,6 +283,7 @@ EVIDENCE_CLEAN: dict[str, Any] = {
     "pager_check": {"ny_date": "2026-12-23", "channels": {"telegram": "accepted", "pushover": "accepted"}},
     "pages": [],
     "deliveries": {"serve": [], "job": None},
+    "journal_chain_ok": True,
 }
 
 
@@ -742,12 +743,15 @@ def jdisarm(at_utc: str, reason: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("reason", "builds", "code", "verdict"),
+    ("reason", "builds", "named", "code", "verdict"),
     [
-        ("JOURNAL_FAILURE", frozenset({D48}), 1, "fail"),
-        ("RECONCILE_MISMATCH", frozenset({D48}), 1, "fail"),
-        ("LATCH", frozenset(), 1, "fail"),  # a build that cannot tell an unreadable latch apart
-        ("LATCH", frozenset({D48}), 8, "not_armed"),  # a loss latch: the owner's limit held the day
+        ("JOURNAL_FAILURE", frozenset({D48}), "LATCH_DAY", 1, "fail"),
+        ("RECONCILE_MISMATCH", frozenset({D48}), "LATCH_DAY", 1, "fail"),
+        ("LATCH", frozenset(), "LATCH_DAY", 1, "fail"),  # a build that cannot tell an unreadable latch apart
+        ("LATCH", frozenset({D48}), "LATCH_DAY", 8, "not_armed"),  # a loss latch execution named: the owner's limit
+        ("LATCH", frozenset({D48}), "LATCH_UNPROTECTED", 1, "fail"),  # a standing latch: a fault, never a loss
+        ("LATCH", frozenset({D48}), "LATCH_STOP_SLIPPAGE", 1, "fail"),
+        ("LATCH", frozenset({D48}), None, 1, "fail"),  # no latch named that day: never assumed a loss
     ],
 )
 def test_a_fault_disarm_in_the_window_fails_never_not_armed(
@@ -756,14 +760,55 @@ def test_a_fault_disarm_in_the_window_fails_never_not_armed(
     monkeypatch: pytest.MonkeyPatch,
     reason: str,
     builds: frozenset[str],
+    named: str | None,
     code: int,
     verdict: str,
 ) -> None:
     root = registry(tmp_path, repo_root)
     monkeypatch.setattr(armed_job, "LATCH_BUILDS", builds)
-    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T14:30:00Z", reason)])  # 09:30 New York, before 10:00
+    orders = [{**refused([named])[1], "intent_id": "qd-options_clone-20261223-00000000000000ff"}] if named else []
+    stage(
+        tmp_path / "in",
+        control=[ARM, jdisarm("2026-12-23T14:30:00Z", reason)],  # 09:30 New York, before 10:00
+        orders=orders,
+        evidence=EVIDENCE_CLEAN,
+    )
     assert go(tmp_path, root, all_pass, monkeypatch) == code
     assert result(tmp_path)["verdict"] == verdict
+
+
+def test_a_fault_disarm_after_the_entry_window_still_fails(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=[ARM, jdisarm("2026-12-23T21:50:00Z", "RECONCILE_MISMATCH")])  # 16:50 New York
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert result(tmp_path)["disarm"] == "fault"
+
+
+def test_the_owner_s_disarm_through_the_api_cuts_the_arming_so_the_day_is_partial(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    rows = [
+        audit_row("arm", "2026-12-23T14:00:00.734512Z"),
+        audit_row("disarm", "2026-12-23T17:00:00.100000Z", reason="owner"),  # 12:00 New York, inside the window
+    ]
+    stage(tmp_path / "in", audit=rows)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    assert result(tmp_path)["armed"] == "partial"
+
+
+def test_an_unknown_refusal_of_no_planned_key_makes_the_session_insufficient(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal whose codes were not all journaled (reason_code only) is unknown, wherever it sits: never dropped."""
+    root = registry(tmp_path, repo_root)
+    orders = traded()
+    orders.append({**refused(None)[1], "intent_id": "qd-options_clone-20261223-00000000000000ff"})
+    stage(tmp_path / "in", orders=orders)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    assert result(tmp_path)["verdict"] == "insufficient"
 
 
 def test_a_latch_disarm_with_an_unreadable_latch_refusal_is_a_fault(
@@ -804,7 +849,8 @@ def audit_row(
 @pytest.mark.parametrize(
     ("audit", "code"),
     [
-        ([audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("disarm", "2026-12-23T15:00:00Z", reason="OWNER")], 0),
+        # the owner's disarm at 10:00 New York ends the arming at the window's start: not armed, the refusal explained
+        ([audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("disarm", "2026-12-23T15:00:00Z", reason="OWNER")], 8),
         ([audit_row("arm", "2026-12-23T14:00:00Z")], 1),  # no owner disarm: a refused restore
         (None, 1),  # the audit rows not staged
         (
@@ -822,6 +868,8 @@ def test_not_armed_is_explained_only_after_the_owners_own_disarm(
     root = registry(tmp_path, repo_root)
     stage(tmp_path / "in", orders=refused(["NOT_ARMED"]), cplan=REFUSED_PLAN, audit=audit)  # refused 10:04
     assert go(tmp_path, root, all_pass, monkeypatch) == code
+    if code == 8:
+        assert result(tmp_path)["armed"] == "none"
 
 
 def test_an_early_insufficient_still_lists_and_fails_on_its_refusals(

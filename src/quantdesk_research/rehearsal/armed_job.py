@@ -43,6 +43,7 @@ from quantdesk_research.rehearsal.armed import (
     exit_status,
     explained_at,
     gate,
+    latch_loss,
     owner_disarmed_before,
     r6,
     refusal_status,
@@ -109,12 +110,7 @@ def robustness_staged(base: Path) -> dict[str, str]:
         control = _lines(base / "execution-control.jsonl")
     except (OSError, ValueError):
         control = []
-    try:
-        ev = json.loads((base / "execution-evidence.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        ev = None
-    if not isinstance(ev, dict):
-        ev = None
+    ev = _evidence(base)
     version = manifest.get("execution_version") if isinstance(manifest, dict) else None
     checks, _ = robustness_checks(
         [o for o in orders if isinstance(o, dict)],
@@ -124,6 +120,15 @@ def robustness_staged(base: Path) -> dict[str, str]:
         evidence_build=version is not None and version in EVIDENCE_BUILDS,
     )
     return checks
+
+
+def _evidence(base: Path) -> dict[str, Any] | None:
+    """execution-evidence.json as staged (infra #141), or None when it is missing or not a JSON object."""
+    try:
+        ev = json.loads((base / "execution-evidence.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return ev if isinstance(ev, dict) else None
 
 
 def _lines(path: Path) -> list[Any]:
@@ -246,8 +251,7 @@ def score(
         st = refusal_status(got, here, complete=complete)
         if _leg(o) not in ("", "e"):
             st = "unexplained"  # a protect, exit or flatten leg refused: no owner limit may block an exit
-        if st == "unexplained":
-            refused_runs = ["unexplained"]  # any unexplained refusal fails, whatever the paper desk did
+        refused_runs.append(st)  # every refusal counts: unexplained fails, unknown is at best insufficient
         if k is not None and _leg(o) in ("", "e"):
             refusal_of[k] = max(refusal_of.get(k, st), st, key=WORST.index)  # the worst refusal of the key counts
             where = {"chain": f"chain {roots_seen.index(k[0]) + 1}", "bar": k[1]}
@@ -266,23 +270,35 @@ def score(
         and str(o.get("intent_id")) not in planned
     }
     if unplanned:
-        refused_runs = ["unexplained"]
+        refused_runs.append("unexplained")
     # An arming counts only when it is the owner's: every owner arm row of the api's audit log before `last_entry`
     # must be taken by execution under `env: paper` (an arm with the identical issued_at), and only those taken arms
     # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
     # insufficient.
     matched, unmatched = _arms_taken(audit, control, day)
+    # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
+    # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
+    owner_disarms = [
+        {"type": "disarm", "ts": r.get("ts"), "reason_code": "OWNER_API"}
+        for r in audit or []
+        if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "owner"
+    ]
+    refusal_codes = {c for o in orders if o.get("event") == "rejected" for c in _codes(o)[0]}
     try:
         armed = arming(
-            [r for r in control if not (isinstance(r, Mapping) and r.get("type") == "arm")] + matched,
+            [r for r in control if not (isinstance(r, Mapping) and r.get("type") == "arm")] + matched + owner_disarms,
             day,
             FIRST_ENTRY,
             LAST_ENTRY,
         )
         fault = disarms(
             control,
-            dt.datetime.combine(day, LAST_ENTRY, NY),
-            latch_loss=version is not None and version in LATCH_BUILDS and not unreadable_latch,
+            day,
+            latch_loss=latch_loss(
+                refusal_codes,
+                _evidence(base),
+                build_ok=version is not None and version in LATCH_BUILDS and not unreadable_latch,
+            ),
         )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
@@ -343,10 +359,17 @@ def score(
         decisions.setdefault(k[0], []).append(_bar_time(day, k[1]))
 
     def add(
-        k: tuple[str, ...], kind: str, status: str, coded: bool = False, seq: int | None = None, at: Any = None
+        k: tuple[str, ...],
+        kind: str,
+        status: str,
+        coded: bool = False,
+        seq: int | None = None,
+        at: Any = None,
+        one_sided: bool = False,
     ) -> None:
         t = at or _bar_time(day, k[1])
-        diffs.append(Diff(k[0], t, kind, status, _bar_time(day, k[1]), coded=coded, seq=seq, key=(k[2], k[3])))
+        key_t = _bar_time(day, k[1])
+        diffs.append(Diff(k[0], t, kind, status, key_t, coded=coded, seq=seq, key=(k[2], k[3]), one_sided=one_sided))
 
     for k in sorted(lab_keys | qd_sent):
         ev = entry_rows.get(k, [])
@@ -358,10 +381,11 @@ def score(
         )
         if k in lab_keys and k not in qd_sent:
             sigs = [x.sig for x in seen.get(k, [])]
-            add(k, "entry", "explained" if key_explanation(sigs, codes) is not None else "unexplained")
+            st = "explained" if key_explanation(sigs, codes) is not None else "unexplained"
+            add(k, "entry", st, one_sided=True)  # the paper desk's entry alone
             continue
         if k in qd_sent and k not in lab_keys:
-            add(k, "entry", "unexplained")  # QuantDesk only
+            add(k, "entry", "unexplained", one_sided=True)  # QuantDesk only
             continue
         if rejected and not qd_filled:  # an explained refusal explains only a missing entry
             st = refusal_of[k]
