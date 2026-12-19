@@ -484,6 +484,8 @@ def _settle_pending(folder: Path, archive: Path) -> None:
                 qdir.mkdir(parents=True, exist_ok=True)
                 os.replace(archive / m, qdir / f"{m}.{stamp}")  # moved aside, never deleted
         _archive(archive, day, raw)
+        if moves:
+            log("calendar_quarantined", day=day.isoformat(), windows=moves)
         path.unlink()
     except OSError as e:
         raise _Refused(
@@ -732,13 +734,7 @@ def _rehearse(
             (json.dumps({"day": day.isoformat(), **owner}, sort_keys=True) + "\n").encode(),
         )
     elif mode == "conflict":
-        log(
-            "calendar_quarantined",
-            day=day.isoformat(),
-            windows=[p.name for p in quarantine],
-            undecided=disputed,
-            **owner,
-        )
+        log("calendar_conflict_recorded", day=day.isoformat(), undecided=disputed, **owner)
         if kind != "full":  # no result to wait for: the archive changes now
             _pend(archive, day, raw, [p.name for p in quarantine], stamp, None)
             _settle_pending(folder, archive)

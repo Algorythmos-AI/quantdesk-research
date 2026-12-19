@@ -1454,3 +1454,55 @@ def test_inputs_are_never_edited(tmp_path: Path, repo_root: Path) -> None:
     before = {p.name: p.read_bytes() for p in base.iterdir()}
     job_main(argv(data, out, root), now=NOW)
     assert {p.name: p.read_bytes() for p in base.iterdir()} == before
+
+
+def test_the_staging_qd_rehearsal_now_writes_is_read(tmp_path: Path, repo_root: Path) -> None:
+    """infra #136's staging: the manifest's `figures` field (QD-EXP-0004 R6), `env` on execution's arm records, and,
+    run ten days late, a window market-data still holds that starts at the day itself. QD-EXP-0003 reads it unchanged."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    d = DAY
+    arm = {"type": "arm", "env": "paper", "issued_at": "2026-12-18T14:00:00Z", "expires_at": "2026-12-18T21:00:00Z"}
+    figures = {"sha256": "a" * 64, "armings": [{"issued_at": arm["issued_at"], "equal": {"max_positions": True}}]}
+    put(
+        data,
+        d,
+        [lab_entry("10:04"), tail()],
+        [line("10:04", [qd_signal()])],
+        journal(d),
+        [arm, {"type": "disarm", "ts": "2026-12-18T15:00:00Z"}],
+        calendar=calendar_doc(d + dt.timedelta(days=17), d),
+        manifest={"figures": figures},
+    )
+    assert job_main(argv(data, out, root, d), now=NOW) == 0
+    assert result(out, d)["verdict"] == "pass"
+
+
+def test_an_apply_cut_after_its_moves_is_finished_by_the_next_run(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply is idempotent: cut after the windows are moved and the fresh one archived, before the pending record
+    is removed, the next evening applies it again without error and scores."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    (arch / "2026-12-21.json").write_text("{not json")
+    d2 = dt.date(2026, 12, 22)
+    put_owner(data, d2, "conflict", md_window(d2, d2))
+    real_unlink = Path.unlink
+
+    def no_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "pending-change":
+            raise SystemExit(9)
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", no_unlink)
+    with pytest.raises(SystemExit):
+        job_main(argv(data, out, root, d2), now=NOW)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    assert (arch / "pending-change").exists() and (arch / f"{d2}.json").exists()
+    d3 = dt.date(2026, 12, 23)
+    matched_day(data, d3, md_window(d3, d3))
+    assert job_main(argv(data, out, root, d3), now=NOW) == 0
+    assert not (arch / "pending-change").exists()
+    assert len(list((arch / "quarantine").iterdir())) == 1
