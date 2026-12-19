@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from quantdesk_research.rehearsal.armed import robustness_checks
 
 D = dt.date(2026, 12, 23)
+NY = ZoneInfo("America/New_York")
+# the previous session's close to the end of the session's New York day
+SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=NY), dt.datetime(2026, 12, 24, 0, 0, tzinfo=NY))
+CEIL = 30  # a test value only: the real ceiling is the owner's, null in the record until he accepts it
 I1 = "qd-options_clone-20261223-0123456789abcdef"
 
 
@@ -85,7 +90,9 @@ def checks(orders: Any = None, ev: Any = "default", control: Any = (ARM,), build
         evidence() if ev == "default" else ev,
         list(control),
         D,
+        span=SPAN,
         evidence_build=build,
+        r1_ceiling_s=CEIL,
     )[0]
 
 
@@ -94,7 +101,35 @@ def test_a_clean_day_passes_every_check() -> None:
 
 
 def test_r1_reports_the_seconds_from_fill_to_resting_stop() -> None:
-    assert robustness_checks(day_orders(), evidence(), [], D, evidence_build=True)[1]["r1_seconds"] == [6]
+    got = robustness_checks(day_orders(), evidence(), [], D, span=SPAN, evidence_build=True, r1_ceiling_s=CEIL)
+    assert got[1]["r1_seconds"] == [6]
+
+
+def r1(orders: Any, ceiling: Any) -> str:
+    return robustness_checks(orders, evidence(), [ARM], D, span=SPAN, evidence_build=True, r1_ceiling_s=ceiling)[0][
+        "R1"
+    ]
+
+
+def late_stop(at: str) -> list[dict[str, Any]]:
+    return [{**o, "ts": at} if o["event"] == "protected" else o for o in day_orders()]
+
+
+@pytest.mark.parametrize(
+    ("orders", "ceiling", "want"),
+    [
+        (day_orders(), None, "UNKNOWN"),  # the owner has not set the ceiling: never passed
+        (day_orders(), 6, "PASS"),  # at the ceiling
+        (day_orders(), 5, "FAIL"),  # one second over
+        (late_stop("2026-12-23T15:44:30Z"), 30, "FAIL"),  # a stop rested 40 minutes after the fill
+        (late_stop("2026-12-23T15:44:30Z"), None, "UNKNOWN"),
+        (day_orders(), True, "UNKNOWN"),  # not a number of seconds
+        (day_orders(), 0, "UNKNOWN"),
+        (day_orders(), "30", "UNKNOWN"),
+    ],
+)
+def test_r1_compares_every_fill_s_protected_time_with_the_owner_s_ceiling(orders: Any, ceiling: Any, want: str) -> None:
+    assert r1(orders, ceiling) == want
 
 
 @pytest.mark.parametrize(
@@ -186,11 +221,12 @@ def test_r4(ev: Any, control: Any, build: bool, want: str) -> None:
     assert checks(ev=ev, control=control, build=build)["R4"] == want
 
 
-def sent(code: str, ch: str = "pushover", ok: bool = True) -> dict[str, Any]:
-    return {"code": code, "channel": ch, "accepted": ok, "ts": "2026-12-23T15:10:02+00:00"}
+def sent(code: str, ch: str = "pushover", ok: bool = True, date: str = "2026-12-23") -> dict[str, Any]:
+    return {"code": code, "channel": ch, "accepted": ok, "ts": "2026-12-23T15:10:02+00:00", "date": date}
 
 
 DISARM = {"type": "disarm", "ts": "2026-12-23T15:10:00Z", "reason_code": "LATCH"}
+EVE_DISARM = {"type": "disarm", "ts": "2026-12-23T01:30:00Z", "reason_code": "JOURNAL_FAILURE"}
 LATCHED = {"code": "UNPROTECTED", "at": "2026-12-23T15:10:00+00:00"}
 PM = row("protect_missing", 20, "p1", "2026-12-23T15:20:00Z")
 
@@ -227,6 +263,31 @@ PM = row("protect_missing", 20, "p1", "2026-12-23T15:20:00Z")
             "PASS",
         ),
         (None, evidence(deliveries={"serve": None, "job": None}), (ARM, DISARM), True, "UNKNOWN"),
+        # the evening before (20:30 New York on 22 Dec) is the session's: its page has that date's key
+        (None, evidence(), (ARM, EVE_DISARM), True, "FAIL"),
+        (
+            None,
+            evidence(deliveries={"serve": [sent("DISARMED_JOURNAL_FAILURE", date="2026-12-23")], "job": None}),
+            (ARM, EVE_DISARM),
+            True,
+            "FAIL",
+        ),  # a page of another date is not this disarm's
+        (
+            None,
+            evidence(deliveries={"serve": [sent("DISARMED_JOURNAL_FAILURE", date="2026-12-22")], "job": None}),
+            (ARM, EVE_DISARM),
+            True,
+            "PASS",
+        ),
+        (
+            None,
+            evidence(deliveries={"serve": [{**sent("DISARMED_LATCH"), "date": None}], "job": None}),
+            (ARM, DISARM),
+            True,
+            "FAIL",
+        ),  # a delivery with no date is not counted
+        # before the previous session's close: the previous session's, not this one's
+        (None, evidence(), (ARM, {**DISARM, "ts": "2026-12-22T20:59:59Z"}), True, "PASS"),
         (None, evidence(deliveries={"serve": "unreadable", "job": None}), (ARM,), True, "UNKNOWN"),
         (
             None,

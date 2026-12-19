@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from quantdesk_research.registry import load_records
+from quantdesk_research.rehearsal import armed as armed_mod
 from quantdesk_research.rehearsal.armed import (
     CHECKS,
     WINDOW_BARS,
@@ -32,6 +33,11 @@ from quantdesk_research.rehearsal.armed import (
 )
 
 DAY = dt.date(2026, 12, 23)
+# the session's disarm span: the previous session's close (16:00 New York on 22 Dec) to the end of its New York day
+SPAN = (
+    dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed_mod.NY),
+    dt.datetime(2026, 12, 24, 0, 0, tzinfo=armed_mod.NY),
+)
 SHA = "b" * 64
 FIRST, LAST = dt.time(10, 0), dt.time(14, 30)
 
@@ -501,13 +507,21 @@ def jdisarm(at: str, reason: str) -> dict[str, Any]:
         ([jdisarm("09:20", "RECONCILE_MISMATCH")], True, "fault"),  # before the window: it holds until cleared
         ([jdisarm("14:45", "CLOCK_SKEW")], True, "fault"),  # after the window: a fault that session day still fails
         ([jdisarm("16:50", "RECONCILE_MISMATCH")], True, "fault"),  # the end-of-day reconcile's disarm
-        ([{"type": "disarm", "ts": "2026-12-22T15:00:00Z", "reason_code": "CLOCK_SKEW"}], True, "none"),  # a day before
+        # before the previous session's close: the previous session's
+        ([{"type": "disarm", "ts": "2026-12-22T15:00:00Z", "reason_code": "CLOCK_SKEW"}], True, "none"),
+        ([{"type": "disarm", "ts": "2026-12-22T21:00:00Z", "reason_code": "CLOCK_SKEW"}], True, "none"),  # at 16:00
+        # the evening before (20:30 New York on 22 Dec), inside an arming taken that evening: this session's
+        ([{"type": "disarm", "ts": "2026-12-23T01:30:00Z", "reason_code": "JOURNAL_FAILURE"}], True, "fault"),
+        ([{"type": "disarm", "ts": "2026-12-22T21:00:01Z", "reason_code": "CLOCK_SKEW"}], True, "fault"),
+        # 20:30 New York on the session day itself
+        ([{"type": "disarm", "ts": "2026-12-24T01:30:00Z", "reason_code": "CLOCK_SKEW"}], True, "fault"),
+        ([{"type": "disarm", "ts": "2026-12-24T05:00:01Z", "reason_code": "CLOCK_SKEW"}], True, "none"),  # next day
         ([jdisarm("11:00", "CONTRACT_MISMATCH"), jdisarm("11:01", "LATCH")], True, "fault"),
     ],
 )
-def test_a_fault_disarm_at_any_time_of_the_session_day_fails(rows: list[Any], latch_loss: bool, want: str) -> None:
+def test_a_fault_disarm_at_any_time_of_the_session_s_span_fails(rows: list[Any], latch_loss: bool, want: str) -> None:
     recs = [arm("09:00", "16:30"), *rows]
-    assert disarms(recs, DAY, latch_loss=latch_loss) == want
+    assert disarms(recs, SPAN, latch_loss=latch_loss) == want
 
 
 CLEAN_EV: dict[str, Any] = {"latch_unprotected": None, "pages": [], "deliveries": {"serve": [], "job": None}}
