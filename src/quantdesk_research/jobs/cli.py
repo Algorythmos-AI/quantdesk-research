@@ -41,10 +41,12 @@ Two owner records arrive through the staging manifest's `calendar` field (qd-reh
 when): `{"unavailable": true}` (nothing else staged) records a weekday no archived window covers, refused if one
 does, as `insufficient` (`calendar_unavailable`) under calendars/unavailable/<day>.json; `{"conflict": true}` (the
 fresh calendar staged alone) moves to calendars/quarantine/ (never deleted) every archived window that cannot be
-read or disagrees with the fresh one on a day with no result and, when the archived windows disagree on the day itself
-and the fresh one does not cover it, every window that covers the day (no side can be chosen). It archives the fresh
-one and records the day `insufficient` (`calendar_conflict`), or exits 6 when the fresh calendar says it is not a full
-session. Both are refused when the day fails any other check, before anything is moved or written.
+read or disagrees with the fresh one on a day with no result. When the fresh one does not cover the day and the
+readable windows disagree on it (or none is left to cover it), no side can be chosen: nothing more is moved, and the
+result settles the day. It archives the fresh window and records the day `insufficient` (`calendar_conflict`), or
+exits 6 when the fresh calendar says it is not a full session. An ordinary evening archives its window only after its
+result (or closing report) is written. Both owner records are refused when the day fails any other check, before
+anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -430,6 +432,15 @@ def _archive(folder: Path, day: dt.date, raw: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _keep(archive: Path, day: dt.date, raw: bytes) -> None:
+    try:
+        _archive(archive, day, raw)
+    except OSError as e:
+        raise _Refused(
+            R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
+        ) from None
+
+
 def _days(a: dt.date, b: dt.date) -> list[dt.date]:
     return [a + dt.timedelta(days=i) for i in range((b - a).days + 1)] if a <= b else []
 
@@ -560,29 +571,32 @@ def _rehearse(
             except (OSError, ValueError):
                 if mode == "unavailable":
                     raise _Refused(
-                        R_ERROR, "calendar_archive", f"the archived calendar {p.name} cannot be read."
+                        R_ERROR,
+                        "calendar_archive",
+                        f"the archived calendar {p.name} cannot be read: record --calendar-conflict first.",
                     ) from None
                 quarantine.append(p)  # unreadable: set aside by the owner's conflict record
                 continue
             kept.append((p, c))
         if mode == "conflict":
             assert staged is not None
-            # A window that disagrees with today's fresh window on a day with no result is set aside. A dispute inside
-            # the archive on `day` that the fresh window does not cover cannot be decided: every window party to it is
-            # set aside, and `day` is recorded insufficient.
-            cover = [(p, c) for p, c in kept if c.start <= day <= c.end]
-            disputed = (
-                day not in settled
-                and not staged.start <= day <= staged.end
-                and len({c.kind(day) for _, c in cover}) > 1
-            )
+            # A window that cannot be read, or that disagrees with today's fresh window on a day with no result, is set
+            # aside. When the fresh window does not cover `day` and the readable windows left disagree on it (or, one
+            # having been unreadable, none is left to cover it), `day` cannot be decided: nothing more is moved (the
+            # windows still hold the other days of their span) and `day` is recorded insufficient, which settles it.
             for p, c in kept:
-                if (disputed and (p, c) in cover) or any(
+                if any(
                     c.kind(d) != staged.kind(d)
                     for d in _days(max(c.start, staged.start), min(c.end, staged.end))
                     if d not in settled
                 ):
                     quarantine.append(p)
+            day_kinds = {c.kind(day) for p, c in kept if p not in quarantine and c.start <= day <= c.end}
+            disputed = (
+                day not in settled
+                and not staged.start <= day <= staged.end
+                and (len(day_kinds) > 1 or (not day_kinds and bool(quarantine)))
+            )
         if mode == "unavailable":
             if day.weekday() >= 5:
                 raise _Refused(R_REFUSED, "calendar_unavailable_weekend", f"{day.isoformat()} is a weekend day.")
@@ -597,7 +611,7 @@ def _rehearse(
             marks = marks | {day}
             windows = [c for _, c in kept]
         else:
-            if not quarantine:
+            if not quarantine and not disputed:
                 raise _Refused(
                     R_REFUSED,
                     "calendar_no_conflict",
@@ -622,12 +636,7 @@ def _rehearse(
         raise _Refused(R_NOT_A_SESSION, "not_a_full_session", f"{day.isoformat()} is not a full session ({kind}).")
     if kind != "full" and mode == "normal":
         # The calendar read cleanly and agrees with the archive: it is kept, so the next evenings have it.
-        try:
-            _archive(archive, day, raw)
-        except OSError as e:
-            raise _Refused(
-                R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
-            ) from None
+        _keep(archive, day, raw)
         log("not_a_full_session", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), exit=R_NOT_A_SESSION)
         _say(f"{day.isoformat()} is not a full session ({kind}); its calendar is archived. Nothing was scored.")
         return R_NOT_A_SESSION
@@ -652,16 +661,10 @@ def _rehearse(
     before = streak(days[:-1], results, fig)
     if before.state != "running":
         raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} already {before.state}.")
-    # Every check has passed: only now is the archive changed (an evening that fails archives nothing).
+    # Every check has passed: only now does an owner's record change the archive. An ordinary evening archives its
+    # window only once its result is written (an evening that fails archives nothing).
     stamp = now.astimezone(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
-    if mode == "normal":
-        try:
-            _archive(archive, day, raw)
-        except OSError as e:
-            raise _Refused(
-                R_ERROR, "calendar_archive", f"the calendar could not be archived ({type(e).__name__})."
-            ) from None
-    elif mode == "unavailable":
+    if mode == "unavailable":
         _write_once(
             archive / "unavailable" / f"{day.isoformat()}.json",
             (json.dumps({"day": day.isoformat(), **owner}, sort_keys=True) + "\n").encode(),
@@ -684,10 +687,13 @@ def _rehearse(
             return R_NOT_A_SESSION
     if closing:
         try:
-            return _closed_report(target, day, before, now)
+            closed_code = _closed_report(target, day, before, now)
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             return R_REPORT
+        if mode == "normal":
+            _keep(archive, day, raw)
+        return closed_code
     if mode != "normal":
         code = f"calendar_{mode}"
         r0 = SessionResult(day, "insufficient", insufficient=code)
@@ -735,6 +741,7 @@ def _rehearse(
         results[day] = (r.verdict, r.matched)
         st = streak(days, results, fig)
         write_rehearsal(target, rehearsal_doc(r, st, now))
+        _keep(archive, day, raw)
     except RehearsalError:
         log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
         return R_REPORT
