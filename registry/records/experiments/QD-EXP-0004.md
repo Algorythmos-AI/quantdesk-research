@@ -11,6 +11,7 @@ superseded_by: null
 superseded_from: null
 paper_figures_sha256: null
 live_from: null
+r1_protect_ceiling_s: null
 ---
 
 ## Figures for the owner
@@ -33,6 +34,7 @@ the registry refuses this record ACCEPTED with it `null`.
 | Paper account balance | the planned live funding, in `paper-figures.json` under `paper_balance_usd` | D-032 item 9, Q2 |
 | sha256 of `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` in the front matter, written by the owner at acceptance (64 hex digits) | the owner |
 | Options level | exactly 2, on paper and live | QD-DEC-0005 item 6; the owner, 2026-12-19 |
+| R1 ceiling: the most seconds from a fill to its stop resting at the broker | `r1_protect_ceiling_s` in the front matter, written by the owner at acceptance (`null` until then; R1 is `UNKNOWN` while it is) | the owner |
 
 ## Records it rests on
 
@@ -63,7 +65,11 @@ live account's rules); none of it is claimed here.
 1. Every regular full session from 2026-12-23 to the last session above, in calendar order, by the exchange calendar
    staged each evening exactly as QD-EXP-0003 rule 2 reads it (each evening's own window, an append-only archive,
    the union over the span; a day no archived window covers is refused and named). Half days and closed days are
-   not scored. No session is chosen by its outcome.
+   not scored. No session is chosen by its outcome. A half day, armed or not, gets no result and no verdict: the
+   scorer logs it as `not_scored: half_day` and it never holds a later session back (rule 3). If the owner arms on a
+   half day, that arming is not scored under this record (this rule: only full sessions are); whatever happens after
+   the half day's close (13:00 New York), a disarm, an arm or a page, falls in the next full session's span (rule 2)
+   and is scored there.
 2. A session counts only when execution was armed by the owner for it, under `env: paper`, by execution's own
    `control@1` arm and disarm records (the authority). Preconditions, checked from those records: execution runs
    core v0.4.0 or later, whose `control@1` arm carries `env`, and the arm record says `"env": "paper"`. An arm record
@@ -82,11 +88,18 @@ live account's rules); none of it is claimed here.
    `env` is not paper is never matched. Each journal arm matches at most one row. Only matched arms, with execution's disarms, can make the session
    armed: a paper arm in the journal that no owner row matches does not count. An owner arm row of that span
    at or before `last_entry` with no match (execution refused it, or took it under another `env`) makes the session
-   `fail`, never `not_armed`. When the audit rows were not staged, every paper arm in the journal is read, nothing is
-   matched, and the session is at best `insufficient` (an input is missing).
+   `fail`, never `not_armed`. When the audit rows were staged (an empty file included), a paper arm in execution's
+   journal issued in that span that no owner row matches is an arm not from the owner: the session is `fail`
+   (`arm_not_from_owner`), never `not_armed`. A row is the owner's only when the api signed it with the owner's
+   console key; the evening command stages the actor of any other row (neither execution's gateway key nor the
+   owner's console key) as `unknown`, and such a row never matches. When the audit rows were not staged, or cannot be
+   read, the session is at best `insufficient` (an input is missing), never `not_armed`.
    **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
-   `DisarmReason`; a code it does not know is written as `OWNER`). One at any time of the session's New York day
-   for anything but a loss `LATCH` makes the session `fail`, never `not_armed`. A `LATCH` disarm is a loss only when
+   `DisarmReason`; a code it does not know is written as `OWNER`). Disarms are read over the same span as arms:
+   from the previous session's close to this session's close, in New York time, by the staged calendar (so the
+   evening, weekend, holiday or half-day afternoon before the session is the session's), and on to the end of the
+   session's own New York day (so the end-of-day reconcile's disarm at 16:50 still fails its own day). One in that
+   span for anything but a loss `LATCH` makes the session `fail`, never `not_armed`. A `LATCH` disarm is a loss only when
    all of these hold:
    - the execution build tells an unreadable latch apart (execution #48, merged as `455a27b`);
    - a refusal of the day names a loss latch (`LATCH_DAY`, `LATCH_WEEK`, `LATCH_ENGINE` or `LATCH_CORRELATED`);
@@ -107,18 +120,20 @@ live account's rules); none of it is claimed here.
    adds the digest of execution's main image of the release that carries #47**. Until then a missing end-of-day
    result is `UNKNOWN`, not `FAIL`, and R5 is never `PASS`. The owner's own disarm
    through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
-   api's audit rows of the day, staged each evening as above. A `NOT_ARMED`
+   api's audit rows of the span, staged each evening as above. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
    (a restore refused after a restart, or the rows not staged) it is unexplained. `DISARMED_OWNER` is never
    explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
-   while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
+   while an earlier full session has no result, as in QD-EXP-0003 rule 4. A half day or a closed day is not a full
+   session: it is never waited for. From QD-EXP-0003's `superseded_from` on,
    every full session gets a result under this record (`not_armed` included), and a session is refused while the
    full session before it, by the staged calendar, has none.
 4. **The paper window.** Every day from the earlier of QD-EXP-0003's `superseded_from` and this record's
    `first_session`, up to the day before `live_from`, is the paper period: research reads no execution or decision row
    of those days as live evidence (TCA, drift, attribution and every other reader), whatever the rows' labels say.
    `live_from` stays `null` (the window open-ended) until the owner writes the first live session's date at the swap.
+   The scorer refuses to score any day on or after `live_from` (only the closing report of rule 5 is written there).
 5. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
    is `closed`: one closing report, no verdict, and nothing after it is scored under this id.
 
@@ -152,8 +167,13 @@ R1 to R5 are read only when execution's journal hash chain is verified on the st
 The evening command stages that as `journal_chain_ok`. If the chain is broken or not verified, every one of
 R1 to R5 is `UNKNOWN`.
 
-R1's gateway bound is counted in polls (`unprotected_polls_latch`), not in seconds, so the fill-to-stop times are
-reported but never compared. R1 `PASS` needs all of these:
+R1 compares every fill with the owner's ceiling `r1_protect_ceiling_s` (front matter; the gateway's own bound,
+`unprotected_polls_latch`, is counted in polls, not seconds). For each filled entry, execution #47 measures two
+times: the **fill time**, the broker's `broker_filled_at` on the entry leg's `fill` or `partial_fill` event (the
+event's own time where the broker gave none), and the **protected time**, the time of the trade's `protected` order
+event, written when a poll first sees its stop resting at the broker. A fill whose protected time minus its fill
+time is over the ceiling makes R1 `FAIL`. While the ceiling is `null`, R1 is `UNKNOWN` (never `PASS`). R1 `PASS`
+needs every fill at or under the ceiling and all of these:
 - the `unprotected` latch is not in force;
 - that latch was not paged that day, in the ledger or the delivery latches, so a latch file removed before the
   evening cannot hide a trip;
@@ -169,19 +189,19 @@ latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening
 New York day, only each latch's page code, channel, whether that channel sent it, and when; never a page's text.
 R5 is `FAIL` when any of these holds:
 - the day's 09:05 pager check did not pass on every channel;
-- a disarm in execution's journal that day (a kill or a latch disarms too) has no `DISARMED_<code>` page sent by a
-  channel;
-- the `unprotected` latch tripped that day and has no `LATCH_UNPROTECTED` page sent;
+- a disarm in execution's journal in the session's disarm span (rule 2; a kill or a latch disarms too) has no
+  `DISARMED_<code>` page sent by a channel under its own New York date (core's page key is `<code>:<date>`);
+- the `unprotected` latch tripped in that span and has no `LATCH_UNPROTECTED` page sent;
 - the day's trades with a `protect_missing` event outnumber its `PROTECT_MISSING_T<n>` pages sent;
-- the page ledger has a `lost` line that day;
-- an arm execution took that day is not `env: paper`. Execution takes an arm only in its policy's env and starts
+- the page ledger has a `lost` line in that span;
+- an arm execution took in that span is not `env: paper`. Execution takes an arm only in its policy's env and starts
   every page of a non-live env with that env's word, so this is how the `PAPER` word is read; no record holds the
   text.
 
 R5 is `PASS` only when every one of its inputs was read and none of these holds, on an execution build in
 research's `EVIDENCE_BUILDS`. Its inputs are the pager check, the gateway's delivery latches, the page ledger and
-the day's arms. Any input that is absent or unreadable makes R5 `UNKNOWN`, even with nothing to page. Only arms
-whose span meets the session's New York day are read. Whether the phone rang stays the owner's note in the report; it is
+the span's arms. Any input that is absent or unreadable makes R5 `UNKNOWN`, even with nothing to page. Only arms
+whose own span meets the session's span are read. Whether the phone rang stays the owner's note in the report; it is
 not scored.
 
 **B. Entries compared in both directions**, with the key, the bar rule and the multi-signal rule of QD-EXP-0003. A
@@ -193,7 +213,11 @@ an execution `entry` intent for it. Each of these is a difference:
 - an entry leg execution sent for the clone that day (a `-e` leg event other than `rejected`) whose intent is no clone
   plan line's `entry_id`: an order the clone never planned is unexplained and fails the session, armed or not;
 - a QuantDesk entry the gateway refused or did not fill (an execution `refused` answer, or an entry with no `fill` or
-  `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse.
+  `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse;
+- **several entries at one key.** A key may hold more than one plan or entry leg on either desk (QuantDesk's clone
+  plan lines and their entry intents; the paper desk's plan files). Each is compared, in order of its entry, with
+  the other desk's entry of the same rank at that key; when the two desks hold a different count at a key, that is an
+  unexplained difference and fails the session. Two entries are never read as one.
 
 A paper-desk entry **filled** when its plan file has `fill` not `null` and `filled_at` not empty (`src/wt/oms/options.py`
 lines 54 to 57 and 203 to 208); a plan whose `state` is `cancelled` or `rejected`, or whose `fill` is `null`, did not
@@ -300,7 +324,7 @@ closing report of selection rule 5 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
   records, did not disarm itself for a fault, and refused no owner's arm the api recorded for the window. Recorded, never scored, never a pass; no check is run.
-- `fail`: execution disarmed itself for a fault or did not take the owner's arm (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
+- `fail`: execution disarmed itself for a fault, did not take the owner's arm, or took an arm not from the owner (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
   entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
 - `insufficient`: no `FAIL` and no unexplained difference, but a check is `UNKNOWN` (for example R1, R3, R4 or R5

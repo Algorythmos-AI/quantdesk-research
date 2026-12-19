@@ -431,3 +431,36 @@ def test_qd_exp_0004_carries_live_from_null_until_the_swap(repo_root: Path) -> N
     records, _ = load_records(repo_root)
     rec = next(r for r in records if r.id == "QD-EXP-0004")
     assert "live_from" in rec.meta and rec.meta["live_from"] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "status", "bad"),
+    [
+        ("r1_protect_ceiling_s: null\n", "PROPOSED", False),  # the owner's, null until he accepts
+        ("r1_protect_ceiling_s: null\n", "ACCEPTED", True),
+        ("r1_protect_ceiling_s: 45\n", "PROPOSED", False),
+        ("r1_protect_ceiling_s: 7.5\n", "PROPOSED", False),
+        ("", "PROPOSED", True),  # the key is required
+        ("r1_protect_ceiling_s: 0\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: -3\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: true\n", "PROPOSED", True),
+        ('r1_protect_ceiling_s: "45"\n', "PROPOSED", True),
+    ],
+)
+def test_qd_exp_0004_r1_protect_ceiling_s_is_the_owner_s_positive_number_set_at_acceptance(
+    tmp_path: Path, line: str, status: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n{line}'
+    doc = EXP.format(id="QD-EXP-0004", extra=extra).replace("status: PROPOSED", f"status: {status}")
+    put(root, "experiments", "QD-EXP-0004", doc)
+    assert ("bad-r1-ceiling" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "r1_protect_ceiling_s" in rec.meta and rec.meta["r1_protect_ceiling_s"] is None
