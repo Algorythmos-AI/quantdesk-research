@@ -4,6 +4,7 @@ execution differences listed under their headings, and no forbidden phrase in an
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -152,6 +153,58 @@ def _differences(rec: Record) -> list[Issue]:
     return issues
 
 
+REFUSAL_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,31}$")  # execution's reason codes, exact and upper-case
+REFUSALS_RECORD = "QD-DEC-0005"
+
+
+def _refusals(rec: Record) -> list[Issue]:
+    """`explained_refusals`: a list of {code, why}, each code an upper-case execution reason code, once."""
+    raw = rec.meta.get("explained_refusals")
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw:
+        return [Issue("bad-explained-refusal", rec.id, "not a list")]
+    issues: list[Issue] = []
+    seen: set[str] = set()
+    for item in raw:
+        code = item.get("code") if isinstance(item, dict) else None
+        why = item.get("why") if isinstance(item, dict) else None
+        if (
+            not isinstance(code, str)
+            or not REFUSAL_CODE_RE.match(code)
+            or code in seen
+            or not (isinstance(why, str) and why.strip())
+        ):
+            issues.append(Issue("bad-explained-refusal", rec.id, "entry"))
+            continue
+        seen.add(code)
+        if f"| `{code}` |" not in rec.body:
+            issues.append(Issue("bad-explained-refusal", rec.id, f"no table row for {code}"))
+    return issues
+
+
+def explained_refusals(records: Iterable[Record], decision_id: str = REFUSALS_RECORD) -> frozenset[str]:
+    """The execution reason codes that make a gateway refusal an explained difference: only from the decision record
+    when it is ACCEPTED (none otherwise), matched by exact upper-case name."""
+    for r in records:
+        if r.id == decision_id:
+            if r.status != Status.ACCEPTED.value:
+                return frozenset()
+            raw = r.meta.get("explained_refusals") or []
+            return frozenset(
+                str(i["code"])
+                for i in raw
+                if isinstance(i, dict) and isinstance(i.get("code"), str) and REFUSAL_CODE_RE.match(i["code"])
+            )
+    return frozenset()
+
+
+def refusal_explained(codes: Iterable[str], explained: frozenset[str]) -> bool:
+    """A refusal is explained only when it carries at least one code and every one is in `explained`, exactly."""
+    got = list(codes)
+    return bool(got) and all(isinstance(c, str) and c in explained for c in got)
+
+
 def _listed(records: Iterable[Record], decision_id: str, field: str) -> dict[str, str]:
     for r in records:
         if r.id == decision_id:
@@ -193,6 +246,7 @@ def validate_repo(root: Path) -> list[Issue]:
                 if str(h) not in hypotheses:
                     issues.append(Issue("unknown-hypothesis", r.id))
         issues += _differences(r)
+        issues += _refusals(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]
