@@ -428,7 +428,8 @@ def _arms_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.dat
     the audit row's own time has microseconds: so each owner arm row is matched by a journal arm under `env: paper`
     whose `issued_at` is identical to the row's staged record `issued_at` (a row staged without it: its time cut to
     the second), and whose row env, when staged, is paper. Each journal arm matches at most one row (by index). A row
-    on `day` at or before `last_entry` with no match is untaken (execution refused it, or took it under another env);
+    at or before `last_entry` (infra stages them from the previous session's close) with no match is untaken
+    (execution refused it, or took it under another env);
     a journal arm no row matches is not counted. With no audit rows staged every paper arm is read, and the caller
     makes the session at best `insufficient` (an input is missing)."""
     if audit is None:
@@ -458,7 +459,7 @@ def _arms_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.dat
         i = next((n for n, (at, _) in enumerate(arms) if paper and n not in taken and at == issued), None)
         if i is not None:
             taken.add(i)
-        elif t.astimezone(NY).date() == day and t <= cutoff:
+        elif t <= cutoff:  # staged from the previous session's close: an arm the evening before counts too
             unmatched = True
     return [arms[n][1] for n in sorted(taken)], unmatched
 
