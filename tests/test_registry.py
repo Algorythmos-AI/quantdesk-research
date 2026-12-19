@@ -343,6 +343,8 @@ def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: 
         "QUOTE_NOT_USABLE",
         "QUOTE_BEFORE_OPEN",
         "QUOTE_FUTURE_DATED",
+        # not owner-set: execution's own orders-per-minute constant (risk/limits.py), reached by a send loop too
+        "ORDER_RATE",
     }
     assert not listed & defects
     # every explained code names its emission sites in the record's table
