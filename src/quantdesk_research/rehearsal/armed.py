@@ -214,12 +214,13 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
         return False
     paged = {str(p.get("code")) for p in pages if isinstance(p, Mapping)}
     d = evidence.get("deliveries")
-    if isinstance(d, Mapping):
-        for rows in d.values():
-            if isinstance(rows, str):
-                return False
-            if isinstance(rows, list):
-                paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
+    if not isinstance(d, Mapping) or not isinstance(d.get("serve"), list):
+        return False  # the gateway's delivery latches not read: no standing latch can be ruled out
+    for rows in d.values():
+        if isinstance(rows, str):
+            return False
+        if isinstance(rows, list):
+            paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
     return not paged & FAULT_LATCHES
 
 
