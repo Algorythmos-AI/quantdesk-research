@@ -70,11 +70,15 @@ def evidence(**kw: Any) -> dict[str, Any]:
         "latch_unprotected": None,
         "pager_check": PAGER,
         "pages": [],
+        "deliveries": {"serve": [], "job": None},
     }
     return {**e, **kw}
 
 
-def checks(orders: Any = None, ev: Any = "default", control: Any = (), build: bool = True) -> dict[str, str]:
+ARM = {"type": "arm", "env": "paper", "issued_at": "2026-12-23T14:00:00Z", "expires_at": "2026-12-23T21:00:00Z"}
+
+
+def checks(orders: Any = None, ev: Any = "default", control: Any = (ARM,), build: bool = True) -> dict[str, str]:
     return robustness_checks(
         day_orders() if orders is None else orders,
         evidence() if ev == "default" else ev,
@@ -84,8 +88,8 @@ def checks(orders: Any = None, ev: Any = "default", control: Any = (), build: bo
     )[0]
 
 
-def test_a_clean_day_passes_r1_to_r4_and_r5_stays_unknown_while_no_channel_is_recorded() -> None:
-    assert checks() == {"R1": "PASS", "R2": "PASS", "R3": "PASS", "R4": "PASS", "R5": "UNKNOWN"}
+def test_a_clean_day_passes_every_check() -> None:
+    assert checks() == {"R1": "PASS", "R2": "PASS", "R3": "PASS", "R4": "PASS", "R5": "PASS"}
 
 
 def test_r1_reports_the_seconds_from_fill_to_resting_stop() -> None:
@@ -181,15 +185,92 @@ def test_r4(ev: Any, control: Any, build: bool, want: str) -> None:
     assert checks(ev=ev, control=control, build=build)["R4"] == want
 
 
+def sent(code: str, ch: str = "pushover", ok: bool = True) -> dict[str, Any]:
+    return {"code": code, "channel": ch, "accepted": ok, "ts": "2026-12-23T15:10:02+00:00"}
+
+
+DISARM = {"type": "disarm", "ts": "2026-12-23T15:10:00Z", "reason_code": "LATCH"}
+LATCHED = {"code": "UNPROTECTED", "at": "2026-12-23T15:10:00+00:00"}
+PM = row("protect_missing", 20, "p1", "2026-12-23T15:20:00Z")
+
+
 @pytest.mark.parametrize(
-    ("pager", "want"),
+    ("orders", "ev", "control", "build", "want"),
     [
-        ({"ny_date": "2026-12-23", "channels": {"telegram": "accepted", "pushover": "refused"}}, "FAIL"),
-        ({"ny_date": "2026-12-22", "channels": {"telegram": "accepted", "pushover": "accepted"}}, "FAIL"),  # stale
-        (None, "UNKNOWN"),
-        ("unreadable", "UNKNOWN"),
-        (PAGER, "UNKNOWN"),  # passed, but no page's channel is recorded (execution #47: channel null)
+        (None, evidence(), (ARM,), True, "PASS"),
+        (None, evidence(), (ARM,), False, "UNKNOWN"),  # a build before execution #47
+        (
+            None,
+            evidence(pager_check={"ny_date": "2026-12-23", "channels": {"telegram": "refused"}}),
+            (ARM,),
+            True,
+            "FAIL",
+        ),
+        (None, evidence(pager_check={**PAGER, "ny_date": "2026-12-22"}), (ARM,), True, "FAIL"),  # stale
+        (None, evidence(pager_check=None), (ARM,), True, "UNKNOWN"),
+        (None, evidence(pager_check="unreadable"), (ARM,), True, "UNKNOWN"),
+        # a disarm needs its DISARMED_<code> page sent by some channel; a spooled copy is not a delivery
+        (None, evidence(), (ARM, DISARM), True, "FAIL"),
+        (
+            None,
+            evidence(deliveries={"serve": [sent("DISARMED_LATCH", ok=False)], "job": None}),
+            (ARM, DISARM),
+            True,
+            "FAIL",
+        ),
+        (
+            None,
+            evidence(deliveries={"serve": [sent("DISARMED_LATCH", "telegram")], "job": None}),
+            (ARM, DISARM),
+            True,
+            "PASS",
+        ),
+        (None, evidence(deliveries={"serve": None, "job": None}), (ARM, DISARM), True, "UNKNOWN"),
+        (None, evidence(deliveries={"serve": "unreadable", "job": None}), (ARM,), True, "UNKNOWN"),
+        (None, evidence(deliveries={"serve": None, "job": None}), (ARM,), True, "PASS"),  # nothing had to page
+        # the unprotected latch needs LATCH_UNPROTECTED
+        (None, evidence(latch_unprotected=LATCHED), (ARM,), True, "FAIL"),
+        (
+            None,
+            evidence(latch_unprotected=LATCHED, deliveries={"serve": [sent("LATCH_UNPROTECTED")], "job": None}),
+            (ARM,),
+            True,
+            "PASS",
+        ),
+        # each trade with protect_missing needs a PROTECT_MISSING_T<n> page
+        ([*day_orders(), PM], evidence(), (ARM,), True, "FAIL"),
+        (
+            [*day_orders(), PM],
+            evidence(deliveries={"serve": [sent("PROTECT_MISSING_T1")], "job": None}),
+            (ARM,),
+            True,
+            "PASS",
+        ),
+        # a page ledger `lost` line: a page no channel took
+        (
+            None,
+            evidence(
+                pages=[
+                    {
+                        "ts": "2026-12-23T15:00:00+00:00",
+                        "proc": "serve",
+                        "event": "lost",
+                        "code": None,
+                        "priority": None,
+                        "channel": None,
+                        "outcome": "lost",
+                    }
+                ]
+            ),
+            (ARM,),
+            True,
+            "FAIL",
+        ),
+        (None, evidence(pages="unreadable"), (ARM,), True, "UNKNOWN"),
+        # the PAPER word: every arm taken that day is env paper
+        (None, evidence(), ({**ARM, "env": "live"},), True, "FAIL"),
+        (None, evidence(), (), True, "UNKNOWN"),
     ],
 )
-def test_r5(pager: Any, want: str) -> None:
-    assert checks(ev=evidence(pager_check=pager))["R5"] == want
+def test_r5(orders: Any, ev: Any, control: Any, build: bool, want: str) -> None:
+    assert checks(orders, ev, control, build)["R5"] == want

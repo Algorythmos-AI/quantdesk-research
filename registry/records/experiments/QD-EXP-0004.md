@@ -93,7 +93,10 @@ live account's rules); none of it is claimed here.
    by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
    research's `LATCH_BUILDS`, empty until **the owner, at acceptance, adds the digest of execution's main image of the
    release that carries `455a27b`** (execution #49); until then no latch code (`DISARMED_LATCH`, `LATCH_*`) is explained
-   and every `LATCH` disarm is a fault. The owner's own disarm
+   and every `LATCH` disarm is a fault. Beside it, research's `EVIDENCE_BUILDS` names the builds that write the
+   end-of-day result every run and the page ledger (execution #47). It stays empty until **the owner, at acceptance,
+   adds the digest of execution's main image of the release that carries #47**. Until then a missing end-of-day
+   result is `UNKNOWN`, not `FAIL`, and R5 is never `PASS`. The owner's own disarm
    through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
    api's audit rows of the day, staged each evening as above. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
@@ -135,6 +138,25 @@ report names the field, never a figure. R6 also reads the session's snapshots: t
 api's `snapshots` table, only a count of the New York day's snapshots per `env` value. R6 passes only when at least
 one snapshot is staged and every staged `env` is `paper`; an `env` of `live` is `FAIL`; no snapshot staged, none
 readable, or one with no `env` (an `@1` snapshot) is `UNKNOWN`, so the session is at best `insufficient`.
+
+R5 ("expected pages were received") is read from evidence that exists. Execution sends its pages itself through
+core's pager, not through the api's relay, so the record of which channel took a page is core's per-channel delivery
+latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening command stages, for the session's
+New York day, only each latch's page code, channel, whether that channel sent it, and when; never a page's text.
+R5 is `FAIL` when any of these holds:
+- the day's 09:05 pager check did not pass on every channel;
+- a disarm in execution's journal that day (a kill or a latch disarms too) has no `DISARMED_<code>` page sent by a
+  channel;
+- the `unprotected` latch tripped that day and has no `LATCH_UNPROTECTED` page sent;
+- the day's trades with a `protect_missing` event outnumber its `PROTECT_MISSING_T<n>` pages sent;
+- the page ledger has a `lost` line that day;
+- an arm execution took that day is not `env: paper`. Execution takes an arm only in its policy's env and starts
+  every page of a non-live env with that env's word, so this is how the `PAPER` word is read; no record holds the
+  text.
+
+R5 is `PASS` only when every one of these was read and none holds, on an execution build in research's
+`EVIDENCE_BUILDS`. Otherwise it is `UNKNOWN`. Whether the phone rang stays the owner's note in the report; it is
+not scored.
 
 **B. Entries compared in both directions**, with the key, the bar rule and the multi-signal rule of QD-EXP-0003. A
 QuantDesk entry is a clone decision line with `action` `entered` whose entered signal is the line's chosen one, and
