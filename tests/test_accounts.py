@@ -100,3 +100,54 @@ def test_the_vendored_v040_schemas_take_a_paper_arm_and_a_snapshot_at_2_only_wit
     assert v2["properties"]["schema"] == {"const": "quantdesk/snapshot@2"}
     assert "env" in v2["required"] and v2["properties"]["env"] == {"enum": ["live", "paper"]}
     assert v1["properties"]["schema"] == {"const": "quantdesk/snapshot@1"} and "env" not in v1["properties"]
+
+
+def put_drift(data: Path, day: str, env: str | None) -> None:
+    for eng in ("gap_hunter", "options_clone"):
+        row: dict[str, Any] = {"day": day, "key": "k1", "decision": "skip", "execution_code": "blocking_quote_check"}
+        if env is not None:
+            row["env"] = env
+        write_jsonl(data / f"decisions/live/{eng}/{day}.jsonl", [row])
+        write_jsonl(data / f"decisions/paper/{eng}/{day}.jsonl", [{"day": day, "key": "k1", "decision": "enter"}])
+
+
+def drift(data: Path, out: Path, root: Path, day: str) -> int:
+    return job_main(["--data", str(data), "--out", str(out), "--root", str(root), "drift", "--date", day], now=NOW)
+
+
+@pytest.mark.parametrize("env", [None, "paper"])
+def test_drift_refuses_decisions_live_of_the_paper_period_unless_each_row_says_env_live(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str], env: str | None
+) -> None:
+    """From QD-EXP-0004's first session (2026-12-23; QD-EXP-0003's superseded_from when earlier) the clone trades on
+    the paper account: its decisions are rehearsal evidence, so `decisions/live` rows without `env: live` are refused."""
+    data, out = tmp_path / "data", tmp_path / "out"
+    put_drift(data, "2026-12-23", env)
+    assert drift(data, out, repo_root, "2026-12-23") == 3
+    assert not (out / "drift").exists()
+    assert {json.loads(x)["event"] for x in capsys.readouterr().out.splitlines()} == {"not_live_evidence"}
+
+
+def test_drift_reads_decisions_live_of_the_paper_period_only_when_every_row_says_env_live(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    data, out = tmp_path / "data", tmp_path / "out"
+    put_drift(data, "2026-12-24", "live")
+    assert drift(data, out, repo_root, "2026-12-24") == 0
+    put_drift(data, "2026-12-22", None)  # before the paper period: the rows as QD-EXP-0003 wrote them
+    assert drift(data, out, repo_root, "2026-12-22") == 0
+    mixed = data / "decisions/live/gap_hunter/2026-12-24.jsonl"
+    mixed.write_text(mixed.read_text() + json.dumps({"day": "2026-12-24", "key": "k2", "decision": "skip"}) + "\n")
+    assert drift(data, out, repo_root, "2026-12-24") == 3
+
+
+def test_the_paper_period_starts_at_the_earliest_of_the_records_dates_and_with_none_every_day_is_refused() -> None:
+    from types import SimpleNamespace
+
+    from quantdesk_research.accounts import paper_from
+
+    r3 = SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": "2026-12-22"})
+    r4 = SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23"})
+    assert str(paper_from([r3, r4])) == "2026-12-22"
+    assert str(paper_from([SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": None}), r4])) == "2026-12-23"
+    assert paper_from([]) is None

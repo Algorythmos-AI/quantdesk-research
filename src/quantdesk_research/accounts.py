@@ -10,7 +10,8 @@ deliberate edit of this list.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import datetime as dt
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from quantdesk_research.tca.events import EventError
@@ -36,3 +37,34 @@ def require_live(rows: list[Mapping[str, Any]]) -> None:
         raise EventError("account_ref: rows of more than one account")
     if rows and not is_live(rows[0]):
         raise NotLiveEvidence("account_ref: not the live account")
+
+
+# Where the paper period starts in the registry: QD-EXP-0003 is superseded from the first armed paper session, and
+# QD-EXP-0004's first session is that session. The earliest date either names is the start.
+PAPER_PERIOD_STARTS = (("QD-EXP-0003", "superseded_from"), ("QD-EXP-0004", "first_session"))
+
+
+def paper_from(records: Iterable[Any]) -> dt.date | None:
+    """The first day of the paper period from the registry, or None when no record names one."""
+    days: list[dt.date] = []
+    for r in records:
+        for rid, field in PAPER_PERIOD_STARTS:
+            v = r.meta.get(field) if r.id == rid else None
+            if isinstance(v, dt.date):
+                days.append(v)
+            elif isinstance(v, str):
+                try:
+                    days.append(dt.date.fromisoformat(v))
+                except ValueError:
+                    continue
+    return min(days, default=None)
+
+
+def require_live_decisions(rows: Sequence[Mapping[str, Any]], day: dt.date, start: dt.date | None) -> None:
+    """`decisions/live` as live evidence. From the paper period's start (or on any day when the registry names no
+    start) the clone trades on the paper account, so its decisions are rehearsal evidence: the day is refused
+    (`NotLiveEvidence`) unless it has rows and every row carries `env: live`. Before it, rows are read as written."""
+    if start is not None and day < start:
+        return
+    if not rows or any(r.get("env") != "live" for r in rows):
+        raise NotLiveEvidence("decisions/live: not the live account's")

@@ -75,4 +75,5 @@ and cannot reach 20 comparable sessions under the ported rules.
 order event carries cumulative fills and no symbol or decision price, so the adapter joins the intent by `intent_id`; the
 quote at arrival comes from an optional `arrivals` file, and without it the arrival metrics are null and counted. TCA
 reads only the live account's rows (`accounts.py`, D-032): paper rows (`paper-main`) are rehearsal evidence and never
-feed a live evidence gate; a day of them writes no report.
+feed a live evidence gate; a day of them writes no report. Drift reads `decisions/live` from the paper period on (the
+earlier of QD-EXP-0003's `superseded_from` and QD-EXP-0004's `first_session`) only when every row says `env: live`.

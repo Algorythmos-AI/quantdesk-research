@@ -52,6 +52,9 @@ Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.
 
 tca reads only the live account's rows (quantdesk_research.accounts, D-032): a day of paper rows writes no report and
 logs `not_live_evidence` (exit 3, no live input); a day mixing accounts cannot be read (4).
+drift reads `decisions/live` as live evidence only before the paper period (QD-EXP-0003's superseded_from or
+QD-EXP-0004's first_session, the earlier) or when every row of the day carries `env: live`; otherwise it writes no
+report and logs `not_live_evidence` (exit 3). The paper-period clone's decisions are rehearsal evidence.
 
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
 QD-DEC-0001) cannot be read;
@@ -76,7 +79,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from quantdesk_research.accounts import NotLiveEvidence
+from quantdesk_research.accounts import NotLiveEvidence, paper_from, require_live_decisions
 from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
@@ -191,6 +194,7 @@ def _job(
     day: dt.date,
     now: dt.datetime,
     registered: dict[str, str],
+    paper_start: dt.date | None,
 ) -> int:
     worst = EXIT_OK
     for engine in ENGINES:
@@ -208,7 +212,9 @@ def _job(
                 doc = tca_report(engine, days, now)
                 counts = {"orders": sum(d.orders for d in days)}
             elif kind == "drift":
-                live = _decisions(data / "decisions" / "live" / engine / f"{name}.jsonl", engine)
+                live_path = data / "decisions" / "live" / engine / f"{name}.jsonl"
+                require_live_decisions(_rows(live_path), day, paper_start)
+                live = _decisions(live_path, engine)
                 paper = _decisions(data / "decisions" / "paper" / engine / f"{name}.jsonl", engine)
                 ddays = [d for d in compare_decisions(live, paper, registered) if d.day == day]
                 doc = drift_report(engine, ddays, now)
@@ -848,4 +854,4 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     if args.cmd == "replay":
         return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()
-    return _job(args.cmd, args.data, args.out, day, stamp, registered)
+    return _job(args.cmd, args.data, args.out, day, stamp, registered, paper_from(records))
