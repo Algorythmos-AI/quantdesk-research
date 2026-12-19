@@ -47,6 +47,7 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
+        "QD-EXP-0004",
     }
     # The owner accepted these three in writing on 2026-12-17; any other change of status must change this line too.
     assert {r.id: r.status for r in recs} == {
@@ -58,6 +59,7 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
         "QD-EXP-0003": "PROPOSED",
+        "QD-EXP-0004": "PROPOSED",
     }
 
 
@@ -354,3 +356,111 @@ def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: 
     for code in listed:
         row = next(line for line in dec.body.splitlines() if line.startswith(f"| `{code}` |"))
         assert ".py:" in row, code
+
+
+SHA = "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("status", "value", "bad"),
+    [
+        ("PROPOSED", "null", False),
+        ("ACCEPTED", f"'{SHA}'", False),
+        ("ACCEPTED", "null", True),  # accepted with no hash: the figures are not named
+        ("PROPOSED", "'abc'", True),
+        ("PROPOSED", f"'{SHA.upper()}'", True),
+        ("PROPOSED", "12", True),
+    ],
+)
+def test_paper_figures_sha256_is_a_hash_and_set_before_acceptance(
+    tmp_path: Path, status: str, value: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    put(
+        root,
+        "experiments",
+        "QD-EXP-0001",
+        EXP.format(id="QD-EXP-0001", extra=f"decision: QD-DEC-0001\npaper_figures_sha256: {value}\n").replace(
+            "status: PROPOSED", f"status: {status}"
+        ),
+    )
+    assert ("bad-paper-figures-sha256" in codes(root)) is bad
+
+
+def test_qd_exp_0004_names_its_figures_only_by_a_hash_unset_while_proposed(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "paper_figures_sha256" in rec.meta
+    assert (rec.meta["paper_figures_sha256"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+    assert "nonce" in rec.body
+
+
+def test_qd_exp_0004_without_paper_figures_sha256_is_refused(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 5):  # ids in sequence up to QD-EXP-0004
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    assert "bad-paper-figures-sha256" in codes(root)
+
+
+@pytest.mark.parametrize(
+    ("line", "bad"),
+    [
+        ("live_from: null\n", False),  # open-ended until the owner's swap
+        ('live_from: "2027-01-11"\n', False),
+        ("", True),  # the key is required
+        ('live_from: "2026-12-22"\n', True),  # before the first paper session
+        ('live_from: "soon"\n', True),
+        ("live_from: 12\n", True),
+    ],
+)
+def test_qd_exp_0004_live_from_closes_the_paper_window_only_with_a_date_after_its_first_session(
+    tmp_path: Path, line: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\n{line}'
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=extra))
+    assert ("bad-live-from" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_live_from_null_until_the_swap(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "live_from" in rec.meta and rec.meta["live_from"] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "status", "bad"),
+    [
+        ("r1_protect_ceiling_s: null\n", "PROPOSED", False),  # the owner's, null until he accepts
+        ("r1_protect_ceiling_s: null\n", "ACCEPTED", True),
+        ("r1_protect_ceiling_s: 45\n", "PROPOSED", False),
+        ("r1_protect_ceiling_s: 7.5\n", "PROPOSED", False),
+        ("", "PROPOSED", True),  # the key is required
+        ("r1_protect_ceiling_s: 0\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: -3\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: true\n", "PROPOSED", True),
+        ('r1_protect_ceiling_s: "45"\n', "PROPOSED", True),
+    ],
+)
+def test_qd_exp_0004_r1_protect_ceiling_s_is_the_owner_s_positive_number_set_at_acceptance(
+    tmp_path: Path, line: str, status: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n{line}'
+    doc = EXP.format(id="QD-EXP-0004", extra=extra).replace("status: PROPOSED", f"status: {status}")
+    put(root, "experiments", "QD-EXP-0004", doc)
+    assert ("bad-r1-ceiling" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "r1_protect_ceiling_s" in rec.meta and rec.meta["r1_protect_ceiling_s"] is None
