@@ -1057,7 +1057,74 @@ def test_an_evening_whose_inputs_fail_archives_nothing(tmp_path: Path, repo_root
     out.mkdir(parents=True)
     (out / "drift").write_text("in the way\n")  # the drift report cannot be written: an error after scoring began
     assert job_main(argv(data, out, root), now=NOW) == 4
-    assert not (out / "rehearsal" / "options_clone" / "calendars").exists()
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    assert not list(arch.glob("*.json"))  # nothing archived; the pending change waits for a result that never came
+    (out / "drift").unlink()
+    assert job_main(argv(data, out, root), now=NOW) == 0  # the next run drops it, scores, and archives once
+    assert [p.name for p in arch.glob("*.json")] == [f"{DAY}.json"]
+    assert not (arch / "pending-change").exists()
+
+
+def test_a_conflict_cut_short_after_its_result_is_finished_by_the_next_run(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conflict record writes its archive change as one pending record, then the result, then applies the change.
+    Cut short after the result, the next run applies it; nothing is moved before the result exists."""
+    import quantdesk_research.jobs.cli as cli
+
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    (arch / "2026-12-21.json").write_text("{not json")
+    d2 = dt.date(2026, 12, 22)
+    put_owner(data, d2, "conflict", md_window(d2, d2))
+    real = cli._settle_pending
+    calls: list[int] = []
+
+    def cut(folder: Path, archive: Path) -> None:
+        calls.append(1)
+        if len(calls) == 2:  # the call after the result: the run dies here
+            assert (folder / f"{d2}.json").is_file()
+            assert (archive / "2026-12-21.json").exists() and (archive / "pending-change").exists()
+            raise SystemExit(9)
+        real(folder, archive)
+
+    monkeypatch.setattr(cli, "_settle_pending", cut)
+    with pytest.raises(SystemExit):
+        job_main(argv(data, out, root, d2), now=NOW)
+    monkeypatch.setattr(cli, "_settle_pending", real)
+    assert result(out, d2)["insufficient"] == "calendar_conflict"
+    d3 = dt.date(2026, 12, 23)
+    matched_day(data, d3, md_window(d3, d3))
+    assert job_main(argv(data, out, root, d3), now=NOW) == 0
+    assert not (arch / "pending-change").exists()
+    assert [p.name.split(".json")[0] for p in (arch / "quarantine").iterdir()] == ["2026-12-21"]
+    assert (arch / f"{d2}.json").exists()
+
+
+def test_a_weekday_that_exited_6_with_no_readable_window_is_settled_by_the_conflict_record(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    """24 December (a half day) exited 6 and its window was archived; later every window covering it was set aside.
+    On 8 January nothing readable covers it and the fresh window starts after it: the conflict record settles it, with
+    nothing to move, where it used to be refused (and the day named as a gap on every evening)."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    for d in (DAY, dt.date(2026, 12, 22), dt.date(2026, 12, 23)):
+        matched_day(data, d, md_window(d, d))
+        assert job_main(argv(data, out, root, d), now=NOW) == 0
+    d24 = dt.date(2026, 12, 24)
+    matched_day(data, d24, md_window(d24, d24))
+    assert job_main(argv(data, out, root, d24), now=NOW) == 6
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    q = arch / "quarantine"
+    q.mkdir()
+    for p in list(arch.glob("*.json")):
+        p.rename(q / f"{p.name}.20270101T000000Z")  # set aside by earlier conflict records
+    run = dt.date(2027, 1, 8)
+    put_owner(data, d24, "conflict", md_window(d24, run))
+    assert job_main(argv(data, out, root, d24), now=NOW) == 3
+    assert result(out, d24)["insufficient"] == "calendar_conflict"
 
 
 def test_a_fresh_window_that_covers_the_disputed_day_decides_it(tmp_path: Path, repo_root: Path) -> None:
