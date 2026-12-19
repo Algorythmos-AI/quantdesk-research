@@ -99,7 +99,7 @@ def stage(
     lab_plans: bool = True,
     figures: dict[str, Any] | None = None,
     execution_version: str | None = "exec-48",
-    audit: list[Any] | None | str = "owner-arm",
+    audit: list[Any] | str | None = "owner-arm",
     lab: bool = True,
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
