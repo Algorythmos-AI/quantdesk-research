@@ -187,8 +187,8 @@ difference, explained only by the table below.
    key); its time is at or after D1's; and no **entry decision** (a key of that root at which either desk has an
    entry) lies strictly between D1's time and its own. It then takes the status of its run's first difference and
    is not counted again.
-4. **Runs.** A difference not attributed starts a new run. A derived difference that starts a run has no code to
-   explain it and is unexplained (B: every other difference is unexplained). Nothing is attributed across roots.
+4. **Runs.** A difference not attributed starts a new run, with the status B or C gave it. Nothing is attributed
+   across roots.
 
 The report lists each run's first difference and the count attributed to it.
 
