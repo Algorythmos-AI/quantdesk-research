@@ -282,6 +282,7 @@ EVIDENCE_CLEAN: dict[str, Any] = {
     "latch_unprotected": None,
     "pager_check": {"ny_date": "2026-12-23", "channels": {"telegram": "accepted", "pushover": "accepted"}},
     "pages": [],
+    "deliveries": {"serve": [], "job": None},
 }
 
 
@@ -302,7 +303,7 @@ EVIDENCE_CLEAN: dict[str, Any] = {
             "FAIL",
             1,
         ),
-        (EVIDENCE_CLEAN, "R5", "UNKNOWN", 3),  # no page's channel is recorded: R5 never passes yet
+        (EVIDENCE_CLEAN, "R5", "UNKNOWN", 3),  # a build not in EVIDENCE_BUILDS: R5 never passes on it
         (EVIDENCE_CLEAN, "R4", "PASS", 3),
         (EVIDENCE_CLEAN, "R1", "PASS", 3),
         (EVIDENCE_CLEAN, "R2", "PASS", 3),
@@ -317,6 +318,35 @@ def test_r1_to_r5_are_read_from_the_staged_evidence(
     stage(tmp_path / "in", orders=protected_day(), evidence=evidence)
     assert go(tmp_path, root) == code
     assert result(tmp_path)["checks"][check] == want
+
+
+def test_an_ordinary_good_day_on_an_evidence_build_passes_with_r5_pass(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pager check passed on both channels, nothing had to page, no page was lost, the arm was paper."""
+    monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({D48}))
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", orders=protected_day(), evidence=EVIDENCE_CLEAN)
+    assert go(tmp_path, root) == 0
+    doc = result(tmp_path)
+    assert doc["verdict"] == "pass" and set(doc["checks"].values()) == {"PASS"}
+
+
+def test_a_disarm_whose_page_no_channel_sent_fails_r5(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({D48}))
+    root = registry(tmp_path, repo_root)
+    disarm = {"type": "disarm", "ts": "2026-12-23T20:30:00Z", "reason_code": "EXPIRED"}
+    spooled = {"code": "DISARMED_EXPIRED", "channel": "telegram", "accepted": False, "ts": "2026-12-23T20:30:01+00:00"}
+    stage(
+        tmp_path / "in",
+        control=[ARM, disarm],
+        orders=protected_day(),
+        evidence={**EVIDENCE_CLEAN, "deliveries": {"serve": [spooled], "job": None}},
+    )
+    go(tmp_path, root)
+    assert result(tmp_path)["checks"]["R5"] == "FAIL"
 
 
 def test_r4_without_the_end_of_day_result_is_unknown_before_execution_47_and_fail_on_a_build_that_writes_it(

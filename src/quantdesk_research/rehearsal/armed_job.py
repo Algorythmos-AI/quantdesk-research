@@ -97,7 +97,8 @@ def robustness_staged(base: Path) -> dict[str, str]:
     """R1 to R5 of infra design section 19.2, from execution's evidence as qd-rehearsal stages it
     (execution-evidence.json: the end-of-day result, the reconcile block's presence, the unprotected latch, the 09:05
     pager check and the day's page ledger, execution #47) with the day's order events and control rows. A file that is
-    missing or unreadable leaves its checks UNKNOWN, never PASS; R5 has no PASS yet (armed.robustness_checks)."""
+    missing or unreadable leaves its checks UNKNOWN, never PASS (armed.robustness_checks); R5 passes only on a build
+    in EVIDENCE_BUILDS."""
     try:
         manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
         day = dt.date.fromisoformat(str(manifest["day"]))
