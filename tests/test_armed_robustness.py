@@ -71,6 +71,7 @@ def evidence(**kw: Any) -> dict[str, Any]:
         "pager_check": PAGER,
         "pages": [],
         "deliveries": {"serve": [], "job": None},
+        "journal_chain_ok": True,
     }
     return {**e, **kw}
 
@@ -227,7 +228,28 @@ PM = row("protect_missing", 20, "p1", "2026-12-23T15:20:00Z")
         ),
         (None, evidence(deliveries={"serve": None, "job": None}), (ARM, DISARM), True, "UNKNOWN"),
         (None, evidence(deliveries={"serve": "unreadable", "job": None}), (ARM,), True, "UNKNOWN"),
-        (None, evidence(deliveries={"serve": None, "job": None}), (ARM,), True, "PASS"),  # nothing had to page
+        (
+            None,
+            evidence(deliveries={"serve": None, "job": None}),
+            (ARM,),
+            True,
+            "UNKNOWN",
+        ),  # every input read for a PASS
+        # only the session day's arms: an older live arm, long expired, is not this session's
+        (
+            None,
+            evidence(),
+            ({**ARM, "env": "live", "issued_at": "2026-12-15T14:00:00Z", "expires_at": "2026-12-15T21:00:00Z"}, ARM),
+            True,
+            "PASS",
+        ),
+        (
+            None,
+            evidence(),
+            ({**ARM, "issued_at": "2026-12-15T14:00:00Z", "expires_at": "2026-12-15T21:00:00Z"},),
+            True,
+            "UNKNOWN",
+        ),
         # the unprotected latch needs LATCH_UNPROTECTED
         (None, evidence(latch_unprotected=LATCHED), (ARM,), True, "FAIL"),
         (
@@ -274,3 +296,30 @@ PM = row("protect_missing", 20, "p1", "2026-12-23T15:20:00Z")
 )
 def test_r5(orders: Any, ev: Any, control: Any, build: bool, want: str) -> None:
     assert checks(orders, ev, control, build)["R5"] == want
+
+
+@pytest.mark.parametrize("chain", [False, None, "unreadable"])
+def test_r1_to_r5_are_unknown_unless_execution_s_journal_chain_verified(chain: Any) -> None:
+    ev = evidence(journal_chain_ok=chain, reconcile_block=True)  # even an R4 FAIL is not read from a broken chain
+    assert set(checks(ev=ev).values()) == {"UNKNOWN"}
+
+
+@pytest.mark.parametrize(
+    ("ev", "want"),
+    [
+        (evidence(pages=[{"event": "page", "code": "LATCH_UNPROTECTED", "ts": "2026-12-23T15:10:01+00:00"}]), "FAIL"),
+        (
+            evidence(
+                deliveries={
+                    "serve": [{"code": "LATCH_UNPROTECTED", "channel": "telegram", "accepted": False, "ts": "x"}],
+                    "job": None,
+                }
+            ),
+            "FAIL",
+        ),
+        (evidence(pages="unreadable"), "UNKNOWN"),
+        (evidence(pages=None), "UNKNOWN"),
+    ],
+)
+def test_r1_reads_the_unprotected_latch_s_page_so_a_removed_latch_file_cannot_hide_a_trip(ev: Any, want: str) -> None:
+    assert checks(ev=ev)["R1"] == want
