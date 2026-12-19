@@ -11,6 +11,7 @@ import pytest
 
 from quantdesk_research.registry import load_records
 from quantdesk_research.rehearsal.armed import (
+    CHECKS,
     WINDOW_BARS,
     ArmedError,
     Diff,
@@ -22,6 +23,7 @@ from quantdesk_research.rehearsal.armed import (
     exit_status,
     explained_at,
     gate,
+    latch_loss,
     owner_disarmed_before,
     r6,
     refusal_status,
@@ -292,22 +294,61 @@ def test_flatten_on_expiry_day_is_explained_by_expiry_cutoff() -> None:
 # ---- cascade -------------------------------------------------------------------------------------------------------
 
 
-def d(root: str, t: str, kind: str, status: str, key: str, coded: bool = False, seq: int | None = None) -> Diff:
-    return Diff(root, ny(t), kind, status, ny(key), coded=coded, seq=seq)
+def d(
+    root: str,
+    t: str,
+    kind: str,
+    status: str,
+    key: str,
+    coded: bool = False,
+    seq: int | None = None,
+    one_sided: bool = False,
+) -> Diff:
+    return Diff(root, ny(t), kind, status, ny(key), coded=coded, seq=seq, one_sided=one_sided)
 
 
-def test_the_cascade_attributes_derived_differences_within_a_root_until_an_entry_decision_intervenes() -> None:
-    d1 = d("A", "10:04", "entry", "unexplained", "10:04")
-    d2 = d("A", "10:20", "exit", "explained", "10:04")  # D1's own exit: attributed, takes D1's status
-    d3 = d("A", "10:40", "entry", "explained", "10:40")  # a later key, no entry between: attributed
-    d4 = d("A", "11:30", "exit", "explained", "11:00")  # an entry decision at 11:00 between
-    d5 = d("B", "10:30", "entry", "explained", "10:30")  # another root: its own
-    runs = cascade([d1, d2, d3, d4, d5], entry_decisions={"A": [ny("10:04"), ny("10:40"), ny("11:00")], "B": []})
+def test_the_cascade_folds_only_one_sided_explained_differences_until_an_entry_decision_intervenes() -> None:
+    d1 = d("A", "10:04", "entry", "explained", "10:04", coded=True)
+    d2 = d("A", "10:40", "entry", "explained", "10:40", one_sided=True)  # a later key, no entry between: folded
+    d3 = d("A", "11:30", "entry", "explained", "11:30", one_sided=True)  # an entry decision at 11:00 between
+    d4 = d("B", "10:30", "entry", "explained", "10:30", one_sided=True)  # another root: its own
+    runs = cascade([d1, d2, d3, d4], entry_decisions={"A": [ny("10:04"), ny("10:40"), ny("11:00")], "B": []})
     assert [(r.first, len(r.attributed), r.status) for r in runs] == [
-        (d1, 2, "unexplained"),
+        (d1, 1, "explained"),
+        (d3, 0, "explained"),
         (d4, 0, "explained"),
-        (d5, 0, "explained"),
     ]
+
+
+def test_the_auditors_case_explained_then_unexplained_then_unknown_exits_are_three_runs() -> None:
+    """An explained exit, an unexplained exit, an unknown exit on one root: never one explained run (it would pass)."""
+    d1 = d("A", "10:20", "exit", "explained", "10:04")
+    d2 = d("A", "10:40", "exit", "unexplained", "10:30")
+    d3 = d("A", "11:00", "exit", "unknown", "10:50")
+    runs = cascade([d1, d2, d3], entry_decisions={"A": []})
+    assert [(r.status, len(r.attributed)) for r in runs] == [("explained", 0), ("unexplained", 0), ("unknown", 0)]
+    assert (
+        verdict(
+            "armed", dict.fromkeys(CHECKS, "PASS"), [r.status for r in runs], inputs_missing=False, fault_disarm=False
+        )
+        == "fail"
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "one_sided"),
+    [
+        ("entry", "unexplained", True),  # an unexplained difference keeps its own status
+        ("entry", "unknown", True),  # so does an unknown one
+        ("fill", "explained", False),  # a fill difference at the next key is never folded
+        ("exit", "explained", False),  # an exit both desks made is not one-sided
+    ],
+)
+def test_only_a_one_sided_explained_difference_is_folded(kind: str, status: str, one_sided: bool) -> None:
+    d1 = d("A", "10:04", "entry", "explained", "10:04", coded=True)
+    d2 = d("A", "10:20", kind, status, "10:10", one_sided=one_sided)
+    runs = cascade([d1, d2], entry_decisions={"A": []})
+    assert [(r.status, len(r.attributed)) for r in runs] == [("explained", 0), (status, 0)]
 
 
 def test_rule_b_wins_a_coded_difference_is_never_attributed() -> None:
@@ -319,23 +360,23 @@ def test_rule_b_wins_a_coded_difference_is_never_attributed() -> None:
 
 
 def test_never_attributed_to_an_earlier_key() -> None:
-    d1 = d("A", "10:20", "exit", "explained", "10:10")
-    d2 = d("A", "10:22", "exit", "unexplained", "10:04")  # its key is earlier than D1's
-    assert [r.status for r in cascade([d1, d2], entry_decisions={"A": []})] == ["explained", "unexplained"]
+    d1 = d("A", "10:20", "entry", "explained", "10:10", coded=True)
+    d2 = d("A", "10:22", "entry", "explained", "10:04", one_sided=True)  # its key is earlier than D1's
+    assert [len(r.attributed) for r in cascade([d1, d2], entry_decisions={"A": []})] == [0, 0]
 
 
 def test_a_different_setup_or_side_at_the_same_bar_is_never_attributed() -> None:
     """The auditor's case: a derived difference at the same signal bar, another setup, is its own run."""
     d1 = Diff("A", ny("10:04"), "entry", "explained", ny("10:04"), coded=True, key=("s1", "call"))
-    d2 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s2", "call"))
-    d3 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "put"))
+    d2 = Diff("A", ny("10:04"), "entry", "explained", ny("10:04"), key=("s2", "call"), one_sided=True)
+    d3 = Diff("A", ny("10:04"), "entry", "explained", ny("10:04"), key=("s1", "put"), one_sided=True)
     runs = cascade([d1, d2, d3], entry_decisions={"A": []})
-    assert [r.status for r in runs] == ["explained", "unexplained", "unexplained"]
+    assert [len(r.attributed) for r in runs] == [0, 0, 0]
 
 
 def test_the_same_key_is_attributed() -> None:
-    d1 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "call"))
-    d2 = Diff("A", ny("10:20"), "exit", "explained", ny("10:04"), key=("s1", "call"))
+    d1 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), coded=True, key=("s1", "call"))
+    d2 = Diff("A", ny("10:20"), "entry", "explained", ny("10:04"), key=("s1", "call"), one_sided=True)
     assert [(r.status, len(r.attributed)) for r in cascade([d1, d2], entry_decisions={"A": []})] == [("unexplained", 1)]
 
 
@@ -458,11 +499,48 @@ def jdisarm(at: str, reason: str) -> dict[str, Any]:
         ([{"type": "disarm", "ts": utc("11:00")}], True, "fault"),  # no reason_code
         ([jdisarm("11:00", "JOURNAL_FAILURE")], True, "fault"),
         ([jdisarm("09:20", "RECONCILE_MISMATCH")], True, "fault"),  # before the window: it holds until cleared
-        ([jdisarm("14:45", "CLOCK_SKEW")], True, "none"),  # after the window: not this session's entries
+        ([jdisarm("14:45", "CLOCK_SKEW")], True, "fault"),  # after the window: a fault that session day still fails
+        ([jdisarm("16:50", "RECONCILE_MISMATCH")], True, "fault"),  # the end-of-day reconcile's disarm
         ([{"type": "disarm", "ts": "2026-12-22T15:00:00Z", "reason_code": "CLOCK_SKEW"}], True, "none"),  # a day before
         ([jdisarm("11:00", "CONTRACT_MISMATCH"), jdisarm("11:01", "LATCH")], True, "fault"),
     ],
 )
-def test_a_fault_disarm_during_or_before_the_window_fails(rows: list[Any], latch_loss: bool, want: str) -> None:
+def test_a_fault_disarm_at_any_time_of_the_session_day_fails(rows: list[Any], latch_loss: bool, want: str) -> None:
     recs = [arm("09:00", "16:30"), *rows]
-    assert disarms(recs, ny(LAST.strftime("%H:%M")), latch_loss=latch_loss) == want
+    assert disarms(recs, DAY, latch_loss=latch_loss) == want
+
+
+CLEAN_EV: dict[str, Any] = {"latch_unprotected": None, "pages": [], "deliveries": {"serve": [], "job": None}}
+
+
+@pytest.mark.parametrize(
+    ("codes", "ev", "build", "want"),
+    [
+        ({"LATCH_DAY"}, CLEAN_EV, True, True),  # a loss latch execution named, nothing standing
+        ({"LATCH_WEEK"}, CLEAN_EV, True, True),
+        ({"LATCH_ENGINE"}, CLEAN_EV, True, True),
+        ({"LATCH_CORRELATED"}, CLEAN_EV, True, True),
+        ({"LATCH_DAY"}, CLEAN_EV, False, False),  # a build that cannot tell an unreadable latch apart
+        (set(), CLEAN_EV, True, False),  # no latch named: never assumed a loss
+        ({"LATCH_UNPROTECTED"}, CLEAN_EV, True, False),  # a standing latch is a fault
+        ({"LATCH_STOP_SLIPPAGE"}, CLEAN_EV, True, False),
+        ({"LATCH_DAY", "LATCH_UNREADABLE"}, CLEAN_EV, True, False),
+        ({"LATCH_DAY"}, {**CLEAN_EV, "latch_unprotected": {"code": "UNPROTECTED", "at": "x"}}, True, False),
+        ({"LATCH_DAY"}, {**CLEAN_EV, "latch_unprotected": "unreadable"}, True, False),
+        (
+            {"LATCH_DAY"},
+            {
+                **CLEAN_EV,
+                "pages": [{"event": "page", "code": "LATCH_STOP_SLIPPAGE", "ts": "2026-12-23T15:00:00+00:00"}],
+            },
+            True,
+            False,
+        ),
+        ({"LATCH_DAY"}, {**CLEAN_EV, "pages": "unreadable"}, True, False),
+        ({"LATCH_DAY"}, None, True, False),  # no evidence staged
+    ],
+)
+def test_a_latch_disarm_is_a_loss_only_when_execution_named_a_loss_latch_and_nothing_standing(
+    codes: set[str], ev: Any, build: bool, want: bool
+) -> None:
+    assert latch_loss(codes, ev, build_ok=build) is want
