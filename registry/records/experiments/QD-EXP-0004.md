@@ -90,16 +90,20 @@ live account's rules); none of it is claimed here.
    at or before `last_entry` with no match (execution refused it, or took it under another `env`) makes the session
    `fail`, never `not_armed`. When the audit rows were staged (an empty file included), a paper arm in execution's
    journal issued in that span that no owner row matches is an arm not from the owner: the session is `fail`
-   (`arm_not_from_owner`), never `not_armed`. A row is the owner's only when the api signed it with the owner's
-   console key; the evening command stages the actor of any other row (neither execution's gateway key nor the
-   owner's console key) as `unknown`, and such a row never matches. When the audit rows were not staged, or cannot be
+   (`arm_not_from_owner`), never `not_armed`. A row is the owner's only when the api's owner route wrote it (signed
+   in through Cloudflare Access, `via: access`; the console forwards the owner's Access token and holds no key that
+   can arm). The evening command stages the actor of any other row (neither that route nor execution's gateway key)
+   as `unknown`, and such a row never matches. A paper arm issued before the span (its row is outside the staged
+   rows) that is still in force over the entry window cannot be matched either way: the session is at best
+   `insufficient`, never `not_armed`. When the audit rows were not staged, or cannot be
    read, the session is at best `insufficient` (an input is missing), never `not_armed`.
    **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
    `DisarmReason`; a code it does not know is written as `OWNER`). Disarms are read over the same span as arms:
    from the previous session's close to this session's close, in New York time, by the staged calendar (so the
-   evening, weekend, holiday or half-day afternoon before the session is the session's), and on to the end of the
-   session's own New York day (so the end-of-day reconcile's disarm at 16:50 still fails its own day). One in that
-   span for anything but a loss `LATCH` makes the session `fail`, never `not_armed`. A `LATCH` disarm is a loss only when
+   evening, weekend, holiday or half-day afternoon before the session is the session's; one after its close, the
+   16:50 end-of-day reconcile's included, is the next session's, so no disarm counts for two sessions; R4 still
+   reads that reconcile on its own day). One in that span for anything but a loss `LATCH` makes the session `fail`,
+   never `not_armed`. A `LATCH` disarm is a loss only when
    all of these hold:
    - the execution build tells an unreadable latch apart (execution #48, merged as `455a27b`);
    - a refusal of the day names a loss latch (`LATCH_DAY`, `LATCH_WEEK`, `LATCH_ENGINE` or `LATCH_CORRELATED`);
@@ -185,8 +189,10 @@ Otherwise R1 is `UNKNOWN`, or `FAIL` when the latch tripped.
 
 R5 ("expected pages were received") is read from evidence that exists. Execution sends its pages itself through
 core's pager, not through the api's relay, so the record of which channel took a page is core's per-channel delivery
-latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening command stages, for the session's
-New York day, only each latch's page code, channel, whether that channel sent it, and when; never a page's text.
+latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening command stages, for the New York
+dates from the previous session's close to the session, only each latch's page code, channel, whether that channel
+sent it, when, and the date of its key; never a page's text. Core keeps a latch about two days, so a page of a long
+weekend's first evening can be gone by the session's evening: R5 then reads that disarm's page as not sent.
 R5 is `FAIL` when any of these holds:
 - the day's 09:05 pager check did not pass on every channel;
 - a disarm in execution's journal in the session's disarm span (rule 2; a kill or a latch disarms too) has no
@@ -215,9 +221,11 @@ an execution `entry` intent for it. Each of these is a difference:
 - a QuantDesk entry the gateway refused or did not fill (an execution `refused` answer, or an entry with no `fill` or
   `partial_fill` by its own deadline) where the paper desk's entry at the key filled, and the reverse;
 - **several entries at one key.** A key may hold more than one plan or entry leg on either desk (QuantDesk's clone
-  plan lines and their entry intents; the paper desk's plan files). Each is compared, in order of its entry, with
-  the other desk's entry of the same rank at that key; when the two desks hold a different count at a key, that is an
-  unexplained difference and fails the session. Two entries are never read as one.
+  plan lines and their entry intents; the paper desk's plan files). Each is compared, in trade id order, with the
+  other desk's entry of the same rank at that key. When both desks hold entries at a key and their counts differ,
+  or more entry legs were sent than the key has plans, that is an unexplained difference and fails the session.
+  When one desk alone holds entries at a key, each of them is a one-sided difference as above. Two entries are never
+  read as one.
 
 A paper-desk entry **filled** when its plan file has `fill` not `null` and `filled_at` not empty (`src/wt/oms/options.py`
 lines 54 to 57 and 203 to 208); a plan whose `state` is `cancelled` or `rejected`, or whose `fill` is `null`, did not
@@ -323,7 +331,8 @@ The report lists each run's first difference and the count attributed to it.
 closing report of selection rule 5 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
-  records, did not disarm itself for a fault, and refused no owner's arm the api recorded for the window. Recorded, never scored, never a pass; no check is run.
+  records, did not disarm itself for a fault, refused no owner's arm the api recorded for the window, took no arm
+  that was not the owner's, and the api's audit rows were staged and read. Recorded, never scored, never a pass; no check is run.
 - `fail`: execution disarmed itself for a fault, did not take the owner's arm, or took an arm not from the owner (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
   entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
