@@ -587,3 +587,74 @@ def test_an_early_insufficient_still_lists_and_fails_on_its_refusals(
     args = ["--data", str(tmp_path / "b" / "in"), "--out", str(tmp_path / "b" / "out"), "--root", str(root2)]
     monkeypatch.setattr(armed_job, "robustness_unstaged", all_pass)
     assert job_main([*args, "armed", "--date", D.isoformat()], now=NOW) == 3
+
+
+def test_the_worst_refusal_of_a_key_counts(tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two refusals of one key: an unexplained one first, an explained one after. The unexplained one fails."""
+    root = registry(tmp_path, repo_root)
+    first = refused(["ORDER_RATE"], "2026-12-23T15:04:20Z")
+    second = [{**r, "seq": r["seq"] + 2} for r in refused(["MAX_POSITIONS"], "2026-12-23T15:04:40Z")]
+    stage(tmp_path / "in", orders=[*first, *second], cplan=REFUSED_PLAN)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert [r["status"] for r in result(tmp_path)["refusals"]] == ["unexplained", "explained"]
+
+
+def test_the_worst_refusal_of_a_key_counts_in_an_early_out(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    first = refused(["ORDER_RATE"], "2026-12-23T15:04:20Z")
+    second = [{**r, "seq": r["seq"] + 2} for r in refused(["MAX_POSITIONS"], "2026-12-23T15:04:40Z")]
+    stage(tmp_path / "in", orders=[*first, *second], cplan=REFUSED_PLAN, lab=False)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+
+
+def test_an_unexplained_refusal_fails_even_where_the_paper_desk_did_not_fill(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    lab = {**KEY, "state": "rejected", "filled": False, "exit_reason": "", "exit_at": ""}
+    stage(tmp_path / "in", orders=refused(["PAGE_LOST"]), cplan=REFUSED_PLAN, lplan=lab)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+
+
+def test_a_paper_entry_with_no_plan_line_is_unknown_not_unfilled(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The paper desk entered on the key but its plan line was not copied: whether it filled is unknown."""
+    root = registry(tmp_path, repo_root)
+    other = {**KEY, "signal_bar": "11:20", "state": "rejected", "filled": False, "exit_reason": "", "exit_at": ""}
+    stage(tmp_path / "in", orders=refused(["MAX_POSITIONS"]), cplan=REFUSED_PLAN, lplan=other)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+
+
+def test_a_paper_exit_with_no_time_is_unknown_never_an_explained_flatten(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    lab = {**KEY, "state": "closed", "filled": True, "exit_reason": "time", "exit_at": ""}
+    stage(tmp_path / "in", orders=FLAT_ORDERS, cplan={**FLATTEN, "expiry": "2027-01-15"}, lplan=lab)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    assert [r["status"] for r in result(tmp_path)["runs"]] == ["unknown"]
+
+
+def test_an_owners_arm_execution_did_not_take_fails(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The api recorded the owner's arm for the day; execution's journal holds no arm of the day (it refused it)."""
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=[], audit=[audit_row("arm", "2026-12-23T14:00:00Z")])
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert result(tmp_path)["verdict"] == "fail"
+
+
+def test_no_arm_anywhere_is_not_armed(tmp_path: Path, repo_root: Path) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=[], audit=[])
+    assert go(tmp_path, root) == 8
+
+
+def test_an_owners_live_arm_is_not_armed_here(tmp_path: Path, repo_root: Path) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=[{**ARM, "env": "live"}], audit=[audit_row("arm", "2026-12-23T14:00:00Z")])
+    assert go(tmp_path, root) == 8
