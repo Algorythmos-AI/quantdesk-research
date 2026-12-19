@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
+import shutil
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -14,15 +16,19 @@ import pytest
 
 from quantdesk_research.jobs.cli import main as job_main
 from quantdesk_research.rehearsal import (
+    CalendarError,
+    Figures,
     Insufficient,
+    RecordError,
     clone_keys,
     disarmed_breach,
     execution_armed,
     explanation,
-    full_sessions,
+    figures,
     is_quantdesk_entry,
     key_explanation,
     lab_entries,
+    read_calendar,
     score_session,
     session_facts,
     streak,
@@ -31,6 +37,10 @@ from quantdesk_research.rehearsal import (
 
 NOW = dt.datetime(2026, 12, 21, 23, 30, tzinfo=dt.UTC)
 DAY = dt.date(2026, 12, 21)
+FIRST = dt.date(2026, 12, 21)
+FIG = Figures(FIRST, 5, 5, 3, 20, True, None, None)
+CLOSED_DAYS = {dt.date(2026, 12, 25), dt.date(2027, 1, 1)}
+HALF_DAYS = {dt.date(2026, 12, 24)}
 CHANGES = {
     "halt_pause": "x",
     "shock_pause": "x",
@@ -125,6 +135,39 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
+def calendar_doc(end: dt.date, start: dt.date = FIRST, **over: Any) -> dict[str, Any]:
+    """market-data's /calendar body for [start, end] (calendar_source.py view(), service.py calendar_view())."""
+    rows: list[dict[str, Any]] = []
+    d = start
+    while d <= end:
+        if d.weekday() < 5 and d not in CLOSED_DAYS:
+            close = "13:00" if d in HALF_DAYS else "16:00"
+            rows.append(
+                {
+                    "date": d.isoformat(),
+                    "open": f"{d}T09:30:00-05:00",
+                    "close": f"{d}T{close}:00-05:00",
+                    "half_day": d in HALF_DAYS,
+                }
+            )
+        d += dt.timedelta(days=1)
+    doc: dict[str, Any] = {
+        "covers": {"start": "2026-01-02", "end": "2027-12-31"},
+        "fetched_at": "2026-12-21T21:00:00+00:00",
+        "sessions": rows,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "age_s": 3.0,
+        "quality": {"ok": True, "codes": []},
+    }
+    doc.update(over)
+    return doc
+
+
+def nonblank(path: Path) -> int:
+    return sum(1 for ln in path.read_text().splitlines() if ln.strip())
+
+
 def put(
     data: Path,
     day: dt.date,
@@ -132,7 +175,13 @@ def put(
     clone: list[Any] | None,
     jrows: list[Any] | None,
     control: list[Any] | None = None,
+    *,
+    calendar: dict[str, Any] | None = None,
+    lab_name: str | None = None,
+    no_paper: bool = False,
+    manifest: dict[str, Any] | None = None,
 ) -> Path:
+    """The staging qd-rehearsal does on the host: the inputs, the calendar, and the manifest with their counts."""
     base = data / "rehearsal" / "options_clone" / day.isoformat()
     base.mkdir(parents=True, exist_ok=True)
     if lab is not None:
@@ -142,7 +191,31 @@ def put(
     if jrows is not None:
         write_jsonl(base / "clone-journal.jsonl", jrows)
     write_jsonl(base / "execution-control.jsonl", control or [])
+    cal = calendar if calendar is not None else calendar_doc(day + dt.timedelta(days=7))
+    (base / "calendar.json").write_text(json.dumps(cal) + "\n")
+    counts = {p.name: nonblank(p) for p in sorted(base.iterdir()) if p.name != "manifest.json"}
+    doc: dict[str, Any] = {"day": day.isoformat(), "counts": counts}
+    if no_paper:
+        doc["lab"] = {"missing": True, "by": "owner", "at": "2026-12-21T23:00:00Z"}
+    elif lab is not None:
+        doc["lab"] = {"name": lab_name or f"{day.isoformat()}.jsonl"}
+    doc.update(manifest or {})
+    (base / "manifest.json").write_text(json.dumps(doc) + "\n")
     return base
+
+
+def accepted(tmp_path: Path, repo_root: Path, status: str = "ACCEPTED", **front: str) -> Path:
+    """A copy of the registry with QD-EXP-0003 accepted by the owner (the real record is never edited here)."""
+    root = tmp_path / "root"
+    if not root.exists():
+        shutil.copytree(repo_root / "registry", root / "registry")
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"
+    text = re.sub(r"^status: \w+$", f"status: {status}", p.read_text(), count=1, flags=re.M)
+    for k, v in front.items():
+        text, n = re.subn(rf"^{k}: .*$", f"{k}: {v}", text, count=1, flags=re.M)
+        assert n == 1, k
+    p.write_text(text)
+    return root
 
 
 # ---------------------------------------------------------------- definitions
@@ -359,18 +432,98 @@ def test_session_facts_see_a_closed_day_a_half_day_and_an_armed_gateway() -> Non
     assert not session_facts([{"ts": "2026-12-22T06:00:00+00:00", "event": "session_end"}], DAY).ended
 
 
-def test_full_sessions_skip_weekends_closed_days_and_half_days() -> None:
-    rows = [
-        {"ts": "2026-12-25T14:00:00+00:00", "event": "no_session", "session": "2026-12-25"},
-        *journal(dt.date(2026, 12, 24), half_day=True),
+# ---------------------------------------------------------------- the staged calendar
+def test_the_calendar_decides_full_sessions_half_days_and_closed_days() -> None:
+    cal = read_calendar(calendar_doc(dt.date(2027, 1, 12)), FIRST, dt.date(2027, 1, 5))
+    assert cal.full_sessions(FIRST, dt.date(2026, 12, 31)) == [
+        dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29, 30, 31)
     ]
-    got = full_sessions(rows, dt.date(2026, 12, 21), dt.date(2026, 12, 29))
-    assert got == [dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29)]
+    assert (cal.kind(dt.date(2026, 12, 24)), cal.kind(dt.date(2026, 12, 25)), cal.kind(DAY)) == (
+        "half",
+        "closed",
+        "full",
+    )
+    assert cal.kind(dt.date(2026, 12, 26)) == "closed"  # a weekend day has no row
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        calendar_doc(dt.date(2027, 1, 5)),  # no row after the scored day: a calendar cut short is not read
+        calendar_doc(dt.date(2027, 1, 12), quality={"ok": False, "codes": ["CALENDAR_STALE"]}),
+        calendar_doc(dt.date(2027, 1, 12), covers={"start": "2026-12-22", "end": "2027-12-31"}),
+        calendar_doc(dt.date(2027, 1, 12), covers={"start": "2026-01-02", "end": "2027-01-04"}),
+        calendar_doc(dt.date(2027, 1, 12)) | {"start": "2026-12-22"},
+        calendar_doc(dt.date(2027, 1, 12), sessions=[{"date": "2026-12-21", "half_day": "no"}]),
+        calendar_doc(dt.date(2027, 1, 12), sessions=[{"date": "21-12-2026", "half_day": False}]),
+        calendar_doc(dt.date(2027, 1, 12), sessions="x"),
+        [],
+    ],
+)
+def test_a_calendar_that_cannot_be_trusted_is_refused(bad: Any) -> None:
+    with pytest.raises(CalendarError):
+        read_calendar(bad, FIRST, dt.date(2027, 1, 5))
+
+
+# ---------------------------------------------------------------- the record's figures
+def meta(**over: Any) -> dict[str, Any]:
+    m: dict[str, Any] = {
+        "first_session": "2026-12-21",
+        "consecutive_sessions": 5,
+        "min_matched_entries": 5,
+        "fail_after_failed_sessions": 3,
+        "fail_after_full_sessions": 20,
+        "explain_with_decision_changes": True,
+        "superseded_by": None,
+        "superseded_from": None,
+    }
+    m.update(over)
+    return m
+
+
+def test_the_figures_are_the_record_s_and_only_an_accepted_record_runs() -> None:
+    assert figures(meta(), "ACCEPTED") == FIG
+    got = figures(meta(superseded_by="QD-EXP-0009", superseded_from=dt.date(2026, 12, 23)), "ACCEPTED")
+    assert (got.superseded_by, got.superseded_from) == ("QD-EXP-0009", dt.date(2026, 12, 23))
+    for status in ("PROPOSED", "CLOSED"):
+        with pytest.raises(RecordError) as e:
+            figures(meta(), status)
+        assert e.value.code == "not_accepted"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"consecutive_sessions": "5"},
+        {"min_matched_entries": True},
+        {"fail_after_failed_sessions": 0},
+        {"fail_after_full_sessions": None},
+        {"explain_with_decision_changes": "yes"},
+        {"first_session": "21-12-2026"},
+        {"superseded_by": "QD-EXP-0009"},  # one without the other
+        {"superseded_from": "2026-12-23"},
+        {"superseded_by": "paper", "superseded_from": "2026-12-23"},
+    ],
+)
+def test_figures_that_are_missing_or_mistyped_refuse(over: dict[str, Any]) -> None:
+    with pytest.raises(RecordError) as e:
+        figures(meta(**over), "ACCEPTED")
+    assert e.value.code == "figures"
+    with pytest.raises(RecordError):
+        figures({k: v for k, v in meta().items() if k != "min_matched_entries"}, "ACCEPTED")
+
+
+def test_the_real_record_carries_the_figures_the_scorer_is_tested_with(repo_root: Path) -> None:
+    from quantdesk_research.registry import load_records
+
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0003")
+    assert figures(rec.meta, "ACCEPTED") == FIG  # the owner's figures as proposed; ACCEPTED is the owner's to set
 
 
 # ---------------------------------------------------------------- the session verdict
 def score(
-    lab: list[Any], clone: list[Any] | None, jrows: list[Any] | None = None, control: list[Any] | None = None
+    lab: list[Any] | None, clone: list[Any] | None, jrows: list[Any] | None = None, control: list[Any] | None = None
 ) -> Any:
     return score_session(DAY, lab, clone, journal() if jrows is None else jrows, control or [], CHANGES)
 
@@ -446,10 +599,18 @@ def test_a_session_where_the_lab_took_no_entry_passes_with_nothing_compared() ->
         ([tail()], [], journal(armed=True), "armed_disagrees"),  # the clone says armed, execution's records do not
         ([tail()], [], journal(armed=None), "armed_unknown"),
         ([tail()], None, None, "clone_decisions_missing"),  # the armed row lists names, so lines were due
+        (None, [], None, "lab_missing"),  # the owner recorded that the paper desk's file does not exist
+        ([tail()], [], journal(half_day=True), "calendar_disagrees"),  # the calendar says a full session
+        (
+            [tail()],
+            [],
+            [{"ts": f"{DAY}T14:00:00+00:00", "event": "no_session", "session": "2026-12-21"}],
+            "calendar_disagrees",
+        ),
     ],
 )
 def test_insufficient_sessions_name_why(
-    lab: list[Any], clone: list[Any] | None, jrows: list[Any] | None, code: str
+    lab: list[Any] | None, clone: list[Any] | None, jrows: list[Any] | None, code: str
 ) -> None:
     r = score(lab, clone, jrows)
     assert (r.verdict, r.insufficient) == ("insufficient", code)
@@ -476,7 +637,7 @@ def test_the_drift_rows_carry_the_key_once_per_side_and_the_code_on_the_live_sid
 
 # ---------------------------------------------------------------- the streak
 def st(days: list[dt.date], results: dict[dt.date, tuple[str, int]]) -> tuple[int, int, int, str]:
-    got = streak(days, results)
+    got = streak(days, results, FIG)
     assert got.full_sessions == len(days)
     return got.sessions, got.matched, got.failed_sessions, got.state
 
@@ -495,7 +656,9 @@ def test_the_streak_passes_at_5_sessions_and_5_matched_entries_and_resets_on_any
 
 
 def test_the_experiment_fails_at_the_third_failed_session_or_the_twentieth_without_a_pass() -> None:
-    days = full_sessions([], dt.date(2026, 12, 21), dt.date(2027, 2, 1))
+    days = read_calendar(calendar_doc(dt.date(2027, 2, 9)), FIRST, dt.date(2027, 2, 1)).full_sessions(
+        FIRST, dt.date(2027, 2, 1)
+    )
     fails = {days[0]: ("fail", 0), days[3]: ("fail", 0), days[9]: ("fail", 0)}
     assert st(days[:9], fails) == (0, 0, 2, "running")  # days with no result count as insufficient
     assert st(days[:10], fails) == (0, 0, 3, "failed")
@@ -508,117 +671,230 @@ def test_the_experiment_fails_at_the_third_failed_session_or_the_twentieth_witho
     assert st(days[:25], {**fails, **dict.fromkeys(days[10:], ("pass", 0))})[3] == "failed"
 
 
+def test_struck_figures_change_the_rule_not_the_count() -> None:
+    days = [dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29)]
+    other = Figures(FIRST, 2, 1, 1, 3, True, None, None)
+    assert streak(days[:2], dict.fromkeys(days[:2], ("pass", 1)), other).state == "passed"
+    assert streak(days[:1], {days[0]: ("fail", 0)}, other).state == "failed"
+
+
 # ---------------------------------------------------------------- the command
-def argv(data: Path, out: Path, repo_root: Path, day: dt.date = DAY) -> list[str]:
-    return ["--data", str(data), "--out", str(out), "--root", str(repo_root), "rehearsal", "--date", day.isoformat()]
+def argv(data: Path, out: Path, root: Path, day: dt.date = DAY) -> list[str]:
+    return ["--data", str(data), "--out", str(out), "--root", str(root), "rehearsal", "--date", day.isoformat()]
+
+
+def result(out: Path, day: dt.date) -> dict[str, Any]:
+    doc = json.loads((out / "rehearsal" / "options_clone" / f"{day.isoformat()}.json").read_text())
+    assert isinstance(doc, dict)
+    return doc
 
 
 def test_the_command_writes_drift_inputs_the_drift_report_and_the_session_result(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
-    assert job_main(argv(data, out, repo_root), now=NOW) == 0
+    assert job_main(argv(data, out, root), now=NOW) == 0
     live = data / "decisions" / "live" / "options_clone" / "2026-12-21.jsonl"
     paper = data / "decisions" / "paper" / "options_clone" / "2026-12-21.jsonl"
     assert live.is_file() and paper.is_file()
     drift = json.loads((out / "drift" / "options_clone" / "2026-12-21.json").read_text())
     assert drift["days"][0]["identical"] == 1 and drift["days"][0]["unexplained"] == 0
-    doc = json.loads((out / "rehearsal" / "options_clone" / "2026-12-21.json").read_text())
+    doc = result(out, DAY)
     assert doc["verdict"] == "pass" and doc["experiment"] == "QD-EXP-0003"
     assert doc["streak"] == {"sessions": 1, "matched_entries": 1} and doc["experiment_state"] == "running"
     assert (doc["failed_sessions"], doc["full_sessions"], doc["whole_day_codes"]) == (0, 1, [])
     text = json.dumps(doc) + (out / "drift" / "options_clone" / "2026-12-21.json").read_text() + capsys.readouterr().out
     assert "AAA" not in text and "s1" not in text and "100.0" not in text  # counts and codes only
     # a result is written once
-    assert job_main(argv(data, out, repo_root), now=NOW) == 2
+    assert job_main(argv(data, out, root), now=NOW) == 2
+
+
+def test_the_command_refuses_unless_the_owner_accepted_the_record(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, out = tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
+    assert job_main(argv(data, out, repo_root), now=NOW) == 2  # the real record: PROPOSED until the owner accepts it
+    assert "ACCEPTED" in capsys.readouterr().err
+    assert job_main(argv(data, out, accepted(tmp_path, repo_root, "CLOSED")), now=NOW) == 2
+    assert job_main(argv(data, out, accepted(tmp_path, repo_root, min_matched_entries="five")), now=NOW) == 2
+    assert not (out / "rehearsal").exists()
+
+
+def test_a_struck_departure_explains_nothing(tmp_path: Path, repo_root: Path) -> None:
+    root = accepted(tmp_path, repo_root, explain_with_decision_changes="false")
+    data, out = tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [refused(["off", "expiry-day"])])], journal())
+    assert job_main(argv(data, out, root), now=NOW) == 1
+    doc = result(out, DAY)
+    assert (doc["explained"], doc["unexplained"]) == (0, 1)
+    drift = json.loads((out / "drift" / "options_clone" / "2026-12-21.json").read_text())
+    assert drift["days"][0]["unexplained"] == 1
 
 
 def test_the_command_fails_loudly_on_missing_inputs_and_writes_nothing(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
-    put(data, DAY, None, [], journal())
-    assert job_main(argv(data, out, repo_root), now=NOW) == 3
-    err = capsys.readouterr().err
-    assert "lab.jsonl" in err and "missing" in err
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    base = put(data, DAY, [tail()], [], journal())
+    for name in ("lab.jsonl", "clone-journal.jsonl", "execution-control.jsonl", "calendar.json", "manifest.json"):
+        kept = (base / name).read_bytes()
+        (base / name).unlink()
+        assert job_main(argv(data, out, root), now=NOW) == 4, name
+        assert name in capsys.readouterr().err
+        (base / name).write_bytes(kept)
     assert not (out / "rehearsal").exists()
-    put(data, DAY, [tail()], [], None)
-    (data / "rehearsal" / "options_clone" / "2026-12-21" / "clone-journal.jsonl").unlink(missing_ok=True)
-    assert job_main(argv(data, out, repo_root), now=NOW) == 3
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"counts": {"lab.jsonl": 1}}, "count"),  # a staged file the manifest does not count
+        ({"day": "2026-12-22"}, "day"),
+        ({"lab": {"name": "2026-12-22.jsonl"}}, "name"),  # the paper desk's file of another day
+        ({"lab": {"missing": True, "by": "", "at": "2026-12-21T23:00:00Z"}}, "lab"),
+    ],
+)
+def test_a_manifest_that_does_not_match_the_staged_inputs_is_an_error(
+    tmp_path: Path, repo_root: Path, change: dict[str, Any], why: str
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(), manifest=change)
+    assert job_main(argv(data, out, root), now=NOW) == 4, why
     assert not (out / "rehearsal").exists()
-    put(data, DAY, [tail()], [], journal())
-    (data / "rehearsal" / "options_clone" / "2026-12-21" / "execution-control.jsonl").unlink()
-    assert job_main(argv(data, out, repo_root), now=NOW) == 3
-    assert "execution-control.jsonl" in capsys.readouterr().err
-    assert not (out / "rehearsal").exists()
+
+
+def test_a_count_that_differs_and_an_empty_arm_file_without_its_zero_are_errors(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    base = put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
+    with (base / "lab.jsonl").open("a") as f:
+        f.write(json.dumps(tail()) + "\n")
+    assert job_main(argv(data, out, root), now=NOW) == 4
+    base = put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
+    m = json.loads((base / "manifest.json").read_text())
+    del m["counts"]["execution-control.jsonl"]
+    (base / "manifest.json").write_text(json.dumps(m))
+    assert job_main(argv(data, out, root), now=NOW) == 4
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())  # counted 0: read
+    assert job_main(argv(data, out, root), now=NOW) == 0
+
+
+def test_an_untrusted_calendar_is_an_error_and_a_day_it_calls_closed_is_not_a_session(
+    tmp_path: Path, repo_root: Path
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [tail()], [], journal(), calendar=calendar_doc(DAY))  # no row after the day
+    assert job_main(argv(data, out, root), now=NOW) == 4
+    for d in (dt.date(2026, 12, 24), dt.date(2026, 12, 25)):
+        put(data, d, [tail()], [], journal(d, half_day=d in HALF_DAYS))
+        assert job_main(argv(data, out, root, d), now=NOW) == 6
+        assert not (out / "rehearsal" / "options_clone" / f"{d}.json").exists()
+
+
+def test_one_day_journals_across_the_holidays_still_reach_passed(tmp_path: Path, repo_root: Path) -> None:
+    """The audit's case: each evening stages only that day's clone journal; 24 and 25 December are not sessions,
+    by the staged calendar, so they neither count toward the 20 nor break the streak."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    days = [dt.date(2026, 12, d) for d in (21, 22, 23, 28, 29)]
+    codes = []
+    for d in days:
+        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
+        codes.append(job_main(argv(data, out, root, d), now=NOW))
+    assert codes == [0, 0, 0, 0, 0]
+    doc = result(out, days[-1])
+    assert doc["streak"] == {"sessions": 5, "matched_entries": 5} and doc["experiment_state"] == "passed"
+    assert doc["full_sessions"] == 5
+
+
+def test_results_are_append_only_and_in_order(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    d1, d2, d3 = dt.date(2026, 12, 21), dt.date(2026, 12, 22), dt.date(2026, 12, 23)
+    for d in (d1, d2, d3):
+        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
+    assert job_main(argv(data, out, root, d2), now=NOW) == 4  # a gap: 21 December has no result
+    assert "2026-12-21" in capsys.readouterr().err
+    assert job_main(argv(data, out, root, d1), now=NOW) == 0
+    assert job_main(argv(data, out, root, d3), now=NOW) == 4  # 22 December first
+    assert job_main(argv(data, out, root, d2), now=NOW) == 0
+    assert job_main(argv(data, out, root, d3), now=NOW) == 0
+    # an earlier day after a later result: refused, nothing written
+    (out / "rehearsal" / "options_clone" / f"{d2}.json").unlink()
+    assert job_main(argv(data, out, root, d2), now=NOW) == 2
+    # an earlier result that cannot be read is an error, not `insufficient`
+    (out / "rehearsal" / "options_clone" / f"{d2}.json").write_text("{not json")
+    d4 = dt.date(2026, 12, 28)
+    put(data, d4, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d4))
+    assert job_main(argv(data, out, root, d4), now=NOW) == 4
+
+
+def test_the_exit_code_follows_the_verdict(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    days = [dt.date(2026, 12, d) for d in (21, 22, 23)]
+    put(data, days[0], [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(days[0]))
+    put(data, days[1], [lab_entry("10:04"), tail()], [line("10:04", [refused(["off", "trend"])])], journal(days[1]))
+    put(data, days[2], [line("10:04", [])], [], journal(days[2]))
+    assert [job_main(argv(data, out, root, d), now=NOW) for d in days] == [0, 1, 3]
+    assert result(out, days[2])["insufficient"] == "lab_short"
+    assert result(out, days[1])["failed_sessions"] == 1
+
+
+def test_the_owner_s_no_paper_file_record_scores_insufficient(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    put(data, DAY, None, [line("10:04", [qd_signal()])], journal(), no_paper=True)
+    assert job_main(argv(data, out, root), now=NOW) == 3
+    assert result(out, DAY)["insufficient"] == "lab_missing"
+    d2 = dt.date(2026, 12, 22)  # a paper-desk file staged as well: the manifest contradicts the inputs
+    put(data, d2, [tail()], [], journal(d2), no_paper=True)
+    assert job_main(argv(data, out, root, d2), now=NOW) == 4
 
 
 def test_the_command_scores_nothing_after_the_experiment_ended(tmp_path: Path, repo_root: Path) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
-    days = full_sessions([], dt.date(2026, 12, 21), dt.date(2026, 12, 31))[:4]
-    rows: list[dict[str, Any]] = []
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    days = [dt.date(2026, 12, d) for d in (21, 22, 23, 28)]
     for d in days:
-        rows += journal(d)
-    for d in days:
-        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [refused(["off", "trend"])])], rows)
-    assert [job_main(argv(data, out, repo_root, d), now=NOW) for d in days[:3]] == [1, 1, 1]
-    doc = json.loads((out / "rehearsal" / "options_clone" / f"{days[2]}.json").read_text())
-    assert doc["experiment_state"] == "failed"
-    assert job_main(argv(data, out, repo_root, days[3]), now=NOW) == 2
+        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [refused(["off", "trend"])])], journal(d))
+    assert [job_main(argv(data, out, root, d), now=NOW) for d in days[:3]] == [1, 1, 1]
+    assert result(out, days[2])["experiment_state"] == "failed"
+    assert job_main(argv(data, out, root, days[3]), now=NOW) == 2
     assert not (out / "rehearsal" / "options_clone" / f"{days[3]}.json").exists()
 
 
-def test_the_command_exit_code_follows_the_verdict_and_the_streak_reads_earlier_results(
-    tmp_path: Path, repo_root: Path
-) -> None:
+def test_a_superseded_experiment_scores_nothing_from_the_superseding_session(tmp_path: Path, repo_root: Path) -> None:
+    root = accepted(tmp_path, repo_root, superseded_by="QD-EXP-0009", superseded_from='"2026-12-23"')
     data, out = tmp_path / "in", tmp_path / "out"
-    days = [dt.date(2026, 12, d) for d in (21, 22, 23)]
-    rows: list[dict[str, Any]] = []
-    for d in days:
-        rows += journal(d)
-    put(data, days[0], [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], rows)
-    put(data, days[1], [lab_entry("10:04"), tail()], [line("10:04", [refused(["off", "trend"])])], rows)
-    put(data, days[2], [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], rows)
-    assert job_main(argv(data, out, repo_root, days[0]), now=NOW) == 0
-    assert job_main(argv(data, out, repo_root, days[1]), now=NOW) == 1
-    assert job_main(argv(data, out, repo_root, days[2]), now=NOW) == 0
-    doc = json.loads((out / "rehearsal" / "options_clone" / "2026-12-23.json").read_text())
-    assert doc["streak"] == {"sessions": 1, "matched_entries": 1} and doc["failed_sessions"] == 1
-
-
-def test_the_command_scores_an_insufficient_session_and_skips_a_half_day(tmp_path: Path, repo_root: Path) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
-    put(data, DAY, [line("10:04", [])], [], journal())
-    assert job_main(argv(data, out, repo_root), now=NOW) == 3
-    doc = json.loads((out / "rehearsal" / "options_clone" / "2026-12-21.json").read_text())
-    assert (doc["verdict"], doc["insufficient"]) == ("insufficient", "lab_short")
-    half = dt.date(2026, 12, 24)
-    put(data, half, [tail()], [], journal(half, half_day=True))
-    assert job_main(argv(data, out, repo_root, half), now=NOW) == 0
-    assert not (out / "rehearsal" / "options_clone" / "2026-12-24.json").exists()
+    for d in (dt.date(2026, 12, 21), dt.date(2026, 12, 22), dt.date(2026, 12, 23)):
+        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 21)), now=NOW) == 0
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 22)), now=NOW) == 0
+    assert result(out, dt.date(2026, 12, 22))["experiment_state"] == "running"
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 23)), now=NOW) == 2
+    assert not (out / "rehearsal" / "options_clone" / "2026-12-23.json").exists()
 
 
 def test_the_command_refuses_a_day_before_the_first_session(tmp_path: Path, repo_root: Path) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     early = dt.date(2026, 12, 18)
-    put(data, early, [tail()], [], journal(early))
-    assert job_main(argv(data, out, repo_root, early), now=NOW) == 2
+    put(data, early, [tail()], [], journal(early), calendar=calendar_doc(dt.date(2026, 12, 28), start=early))
+    assert job_main(argv(data, out, root, early), now=NOW) == 2
 
 
 def test_an_unreadable_lab_line_is_insufficient_not_a_crash(tmp_path: Path, repo_root: Path) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
-    base = put(data, DAY, [tail()], [], journal())
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    base = put(data, DAY, [tail(), tail()], [], journal())
     (base / "lab.jsonl").write_text("{not json\n" + json.dumps(tail()) + "\n")
-    assert job_main(argv(data, out, repo_root), now=NOW) == 3
-    doc = json.loads((out / "rehearsal" / "options_clone" / "2026-12-21.json").read_text())
-    assert doc["insufficient"] == "lab_shape"
+    assert job_main(argv(data, out, root), now=NOW) == 3
+    assert result(out, DAY)["insufficient"] == "lab_shape"
 
 
 def test_inputs_are_never_edited(tmp_path: Path, repo_root: Path) -> None:
-    data, out = tmp_path / "in", tmp_path / "out"
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     lab = [lab_entry("10:04"), tail()]
     base = put(data, DAY, deepcopy(lab), [line("10:04", [qd_signal()])], journal())
     before = {p.name: p.read_bytes() for p in base.iterdir()}
-    job_main(argv(data, out, repo_root), now=NOW)
+    job_main(argv(data, out, root), now=NOW)
     assert {p.name: p.read_bytes() for p in base.iterdir()} == before

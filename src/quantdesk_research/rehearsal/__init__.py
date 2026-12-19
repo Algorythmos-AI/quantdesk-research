@@ -1,14 +1,11 @@
 """QD-EXP-0003: the disarmed rehearsal of the Options Clone against the paper desk's entries, session by session."""
 
+from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
+from quantdesk_research.rehearsal.record import Figures, RecordError, figures
 from quantdesk_research.rehearsal.report import RehearsalError, rehearsal_doc, write_rehearsal
 from quantdesk_research.rehearsal.session import (
-    CONSECUTIVE_SESSIONS,
     ENGINE,
     EXPERIMENT,
-    FAIL_AFTER_FAILED_SESSIONS,
-    FAIL_AFTER_FULL_SESSIONS,
-    FIRST_SESSION,
-    MIN_MATCHED_ENTRIES,
     Insufficient,
     Seen,
     SessionFacts,
@@ -18,7 +15,6 @@ from quantdesk_research.rehearsal.session import (
     disarmed_breach,
     execution_armed,
     explanation,
-    full_sessions,
     is_quantdesk_entry,
     key_explanation,
     lab_entries,
@@ -29,14 +25,13 @@ from quantdesk_research.rehearsal.session import (
 )
 
 __all__ = [
-    "CONSECUTIVE_SESSIONS",
     "ENGINE",
     "EXPERIMENT",
-    "FAIL_AFTER_FAILED_SESSIONS",
-    "FAIL_AFTER_FULL_SESSIONS",
-    "FIRST_SESSION",
-    "MIN_MATCHED_ENTRIES",
+    "Calendar",
+    "CalendarError",
+    "Figures",
     "Insufficient",
+    "RecordError",
     "RehearsalError",
     "Seen",
     "SessionFacts",
@@ -46,10 +41,11 @@ __all__ = [
     "disarmed_breach",
     "execution_armed",
     "explanation",
-    "full_sessions",
+    "figures",
     "is_quantdesk_entry",
     "key_explanation",
     "lab_entries",
+    "read_calendar",
     "rehearsal_doc",
     "score_session",
     "session_facts",

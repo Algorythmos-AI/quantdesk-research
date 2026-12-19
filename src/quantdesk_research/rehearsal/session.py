@@ -19,15 +19,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantdesk_research.rehearsal.record import Figures
+
 NY = ZoneInfo("America/New_York")
 ENGINE = "options_clone"
 EXPERIMENT = "QD-EXP-0003"
-FIRST_SESSION = dt.date(2026, 12, 21)
-# The owner's figures (QD-EXP-0003 front matter)
-CONSECUTIVE_SESSIONS = 5
-MIN_MATCHED_ENTRIES = 5
-FAIL_AFTER_FAILED_SESSIONS = 3
-FAIL_AFTER_FULL_SESSIONS = 20
 PAPER_QUOTE_MAX_AGE_S = 60.0  # the paper desk's quote-age limit that QD-DEC-0001's quote_max_age replaced
 OPEN, CLOSE = dt.time(9, 30), dt.time(16, 0)
 AFTERNOON = "14:00"  # a paper-desk file with no bar at or after this did not run its entry window
@@ -293,20 +289,6 @@ def session_facts(rows: Iterable[Any], day: dt.date) -> SessionFacts:
     return SessionFacts(armed_row, ended, no_session, half, gw, tuple(sorted(names)), frozenset(dropped))
 
 
-def full_sessions(rows: Sequence[Any], start: dt.date, end: dt.date) -> list[dt.date]:
-    """The weekdays from `start` to `end` that the clone's journal does not mark closed (`no_session`) or a half day.
-    A weekday the journal says nothing about is a full session: a day the clone did not run breaks the streak."""
-    out: list[dt.date] = []
-    d = start
-    while d <= end:
-        if d.weekday() < 5:
-            f = session_facts(rows, d)
-            if not (f.no_session or f.half_day):
-                out.append(d)
-        d += dt.timedelta(days=1)
-    return out
-
-
 # ---------------------------------------------------------------- the verdict
 @dataclass
 class SessionResult:
@@ -340,16 +322,22 @@ def key_explanation(sigs: Sequence[Mapping[str, Any]], changes: Mapping[str, str
 
 def score_session(
     day: dt.date,
-    lab: Sequence[Any],
+    lab: Sequence[Any] | None,
     clone: Sequence[Any] | None,
     journal: Sequence[Any],
     execution: Sequence[Any],
     changes: Mapping[str, str],
 ) -> SessionResult:
-    """One full session's verdict under QD-EXP-0003. `clone` is None when the clone wrote no decision file;
-    `execution` is execution's arm and disarm records (type, issued_at, expires_at, ts)."""
+    """One full session's verdict under QD-EXP-0003; the staged calendar says `day` is a full session. `lab` is None
+    when the owner recorded that the paper desk's file does not exist; `clone` is None when the clone wrote no
+    decision file; `execution` is execution's arm and disarm records (type, issued_at, expires_at, ts). `changes` are
+    the decision changes that may explain a difference: empty when the owner struck the record's departure."""
     f = session_facts(journal, day)
     try:
+        if lab is None:
+            raise Insufficient("lab_missing")
+        if f.no_session or f.half_day:
+            raise Insufficient("calendar_disagrees")  # the clone's journal against the staged exchange calendar
         if not f.armed_row:
             raise Insufficient("clone_not_armed")
         if not f.ended:
@@ -412,12 +400,12 @@ class Streak:
     state: str  # running | passed | failed
 
 
-def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]]) -> Streak:
-    """The streak and the experiment's state after the last of `days` (the full sessions from the first, in order);
-    `results` maps a scored session to (verdict, matched entries). A `fail`, an `insufficient` session or a session
-    with no result sets the streak back to zero. The experiment passes at the first session where the streak holds
-    the owner's two figures, and fails at the third failed session or the twentieth full session without a pass,
-    whichever comes first; once it has passed or failed its state stays."""
+def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]], fig: Figures) -> Streak:
+    """The streak and the experiment's state after the last of `days` (the full sessions from the first, in order,
+    all before any `superseded_from`); `results` maps a scored session to (verdict, matched entries). A `fail` or an
+    `insufficient` session sets the streak back to zero. The experiment passes at the first session where the
+    streak holds the record's two figures, and fails at its failed-session figure or its full-session figure without
+    a pass, whichever comes first; once it has passed or failed its state stays."""
     sessions = matched = failed = 0
     state = "running"
     for n, d in enumerate(days, start=1):
@@ -430,8 +418,8 @@ def streak(days: Sequence[dt.date], results: Mapping[dt.date, tuple[str, int]]) 
             failed += verdict == "fail"
         if state != "running":
             continue
-        if sessions >= CONSECUTIVE_SESSIONS and matched >= MIN_MATCHED_ENTRIES:
+        if sessions >= fig.consecutive_sessions and matched >= fig.min_matched_entries:
             state = "passed"
-        elif failed >= FAIL_AFTER_FAILED_SESSIONS or n >= FAIL_AFTER_FULL_SESSIONS:
+        elif failed >= fig.fail_after_failed_sessions or n >= fig.fail_after_full_sessions:
             state = "failed"
     return Streak(sessions, matched, failed, len(days), state)

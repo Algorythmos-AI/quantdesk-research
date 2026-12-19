@@ -13,13 +13,21 @@ Input layout (all under --data, read only):
       clone-decisions.jsonl                         the clone's decision lines (absent when it wrote none)
       clone-journal.jsonl                           the clone's journal
       execution-control.jsonl                       execution's arm and disarm records: type, issued_at,
-                                                    expires_at, ts only                       (rehearsal)
+                                                    expires_at, ts only
+      calendar.json                                 market-data's /calendar body, from the first session to
+                                                    past the day
+      manifest.json                                 {day, counts: {file: non-blank lines}, lab: {name} or
+                                                    {missing, by, at}}                        (rehearsal)
 
-`rehearsal` writes drift's two inputs for options_clone (decisions/live, decisions/paper) under --data, then the
-drift report and the session result (rehearsal/options_clone/<YYYY-MM-DD>.json, written once) under --out. Its exit
-code is the verdict: 0 pass (or not a full session: nothing scored), 1 fail, 3 insufficient or an input missing
-(missing: nothing written, and the message names the file), 2 a result already written, a day before the first, or
-the experiment already ended (passed or failed).
+`rehearsal` runs only while QD-EXP-0003 is ACCEPTED, with the figures of its front matter. It writes drift's two
+inputs for options_clone (decisions/live, decisions/paper) under --data, then the drift report and the session result
+(rehearsal/options_clone/<YYYY-MM-DD>.json, written once, in order) under --out. Its exit codes are its own:
+0 pass, 1 fail, 3 insufficient (a result is written for each of the three); 6 not a full session by the staged
+calendar (nothing written); 2 refused (the record is not ACCEPTED or its figures cannot be read, a day before the
+first or from the superseding record's first session, a result already written for this day or a later one, the
+experiment already ended); 4 an error (an input missing or unreadable, a manifest that does not match the inputs, a
+calendar that cannot be trusted, an earlier full session with no readable result: the message names it); 5 a report
+did not match its schema. Nothing is written on 2, 4, 5 or 6.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -51,12 +59,14 @@ from quantdesk_research.rehearsal import (
     ENGINE as REHEARSAL_ENGINE,
 )
 from quantdesk_research.rehearsal import (
-    FIRST_SESSION,
+    EXPERIMENT,
+    CalendarError,
+    RecordError,
     RehearsalError,
-    full_sessions,
+    figures,
+    read_calendar,
     rehearsal_doc,
     score_session,
-    session_facts,
     streak,
     write_rehearsal,
 )
@@ -274,85 +284,160 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def _earlier(out: Path, day: dt.date) -> tuple[str, int] | None:
+# QD-EXP-0003's own exit codes (module docstring)
+R_PASS, R_FAIL, R_REFUSED, R_INSUFFICIENT, R_ERROR, R_REPORT, R_NOT_A_SESSION = 0, 1, 2, 3, 4, 5, 6
+REQUIRED_INPUTS = ("clone-journal.jsonl", "execution-control.jsonl", "calendar.json", "manifest.json")
+
+
+class _Refused(Exception):
+    def __init__(self, code: int, event: str, text: str) -> None:
+        super().__init__(event)
+        self.code, self.event, self.text = code, event, text
+
+
+def _nonblank(path: Path) -> int:
+    with path.open(encoding="utf-8") as f:
+        return sum(1 for line in f if line.strip())
+
+
+def _check_manifest(base: Path, day: dt.date) -> bool:
+    """The staging manifest matches the staged inputs: its day, a count per staged file equal to its non-blank lines
+    and no other, and the paper desk's file named for the day or the owner's record that it does not exist. Returns
+    whether the paper desk's file is staged."""
+    doc = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("day") != day.isoformat():
+        raise _Refused(R_ERROR, "manifest_day", "the staging manifest is for another day.")
+    counts = doc.get("counts")
+    staged = {p.name for p in base.iterdir() if p.is_file() and p.name != "manifest.json"}
+    if not isinstance(counts, dict) or set(counts) != staged:
+        odd = sorted(set(counts) ^ staged) if isinstance(counts, dict) else sorted(staged)
+        raise _Refused(
+            R_ERROR, "manifest_counts", f"the staging manifest and the staged files differ: {', '.join(odd)}."
+        )
+    for name, n in counts.items():
+        if not isinstance(n, int) or isinstance(n, bool) or _nonblank(base / name) != n:
+            raise _Refused(R_ERROR, "manifest_counts", f"{name} does not hold the lines the staging manifest counts.")
+    lab = doc.get("lab")
+    has_lab = "lab.jsonl" in staged
+    if isinstance(lab, dict) and lab.get("missing") is True:
+        by, at = lab.get("by"), lab.get("at")
+        if has_lab or not (isinstance(by, str) and by) or not isinstance(at, str) or not at.endswith("Z"):
+            raise _Refused(R_ERROR, "manifest_lab", "the owner's no-paper-file record is incomplete or contradicted.")
+        return False
+    if not (isinstance(lab, dict) and lab.get("name") == f"{day.isoformat()}.jsonl" and has_lab):
+        raise _Refused(R_ERROR, "manifest_lab", f"the paper desk's file is not the one of {day.isoformat()}.")
+    return True
+
+
+def _earlier(out: Path, day: dt.date) -> tuple[str, int]:
     p = out / "rehearsal" / REHEARSAL_ENGINE / f"{day.isoformat()}.json"
+    if not p.is_file():
+        raise _Refused(R_ERROR, "earlier_missing", f"{day.isoformat()} has no result: score it first.")
     try:
         doc = json.loads(p.read_text(encoding="utf-8"))
         return str(doc["verdict"]), int(doc["matched"])
     except (OSError, ValueError, KeyError, TypeError):
-        return None  # no readable result: the session counts as not passed
+        raise _Refused(R_ERROR, "earlier_unreadable", f"the result of {day.isoformat()} cannot be read.") from None
 
 
-def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str, str], changes: dict[str, str]) -> int:
+def _rehearsal(
+    args: argparse.Namespace, now: dt.datetime, registered: dict[str, str], changes: dict[str, str], records: list[Any]
+) -> int:
     day: dt.date = args.date or now.astimezone(NY).date()
-    if day < FIRST_SESSION:
-        log("rehearsal_before_first_session", day=day.isoformat(), first=FIRST_SESSION.isoformat())
-        _say(f"{day.isoformat()} is before the rehearsal's first session ({FIRST_SESSION.isoformat()}).")
-        return EXIT_USAGE
+    try:
+        return _rehearse(args, now, day, registered, changes, records)
+    except _Refused as e:
+        log(e.event, kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), exit=e.code)
+        _say(f"{e.text} Nothing was scored or written.")
+        return e.code
+
+
+def _rehearse(
+    args: argparse.Namespace,
+    now: dt.datetime,
+    day: dt.date,
+    registered: dict[str, str],
+    changes: dict[str, str],
+    records: list[Any],
+) -> int:
+    rec = next((r for r in records if r.id == EXPERIMENT), None)
+    if rec is None:
+        raise _Refused(R_REFUSED, "record_missing", f"{EXPERIMENT} is not in the registry.")
+    try:
+        fig = figures(rec.meta, rec.status)
+    except RecordError as e:
+        why = (
+            f"is {rec.status}, not ACCEPTED"
+            if e.code == "not_accepted"
+            else f"has a figure that cannot be read ({e.detail})"
+        )
+        raise _Refused(R_REFUSED, f"record_{e.code}", f"{EXPERIMENT} {why}.") from None
+    if day < fig.first_session:
+        raise _Refused(R_REFUSED, "before_first_session", f"{day.isoformat()} is before the first session.")
+    if fig.superseded_from is not None and day >= fig.superseded_from:
+        raise _Refused(R_REFUSED, "superseded", f"{EXPERIMENT} is closed from {fig.superseded_from.isoformat()}.")
     rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
     base = args.data / rel
-    missing = [n for n in ("lab.jsonl", "clone-journal.jsonl", "execution-control.jsonl") if not (base / n).is_file()]
+    missing = [n for n in REQUIRED_INPUTS if not (base / n).is_file()]
     if missing:
-        log("input_missing", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), files=missing)
-        for n in missing:
-            _say(f"input missing: {rel / n} under --data. Nothing was scored or written.")
-        return EXIT_MISSING
-    target = args.out / "rehearsal" / REHEARSAL_ENGINE / f"{day.isoformat()}.json"
+        raise _Refused(R_ERROR, "input_missing", "input missing: " + ", ".join(str(rel / n) for n in missing) + ".")
+    try:
+        has_lab = _check_manifest(base, day)
+        cal = read_calendar(json.loads((base / "calendar.json").read_text(encoding="utf-8")), fig.first_session, day)
+    except (OSError, ValueError) as e:
+        if isinstance(e, CalendarError):
+            raise _Refused(R_ERROR, "calendar_untrusted", f"the staged calendar cannot be trusted ({e}).") from None
+        raise _Refused(R_ERROR, "input_unreadable", f"the staged inputs cannot be read ({type(e).__name__}).") from None
+    kind = cal.kind(day)
+    if kind != "full":
+        raise _Refused(R_NOT_A_SESSION, "not_a_full_session", f"{day.isoformat()} is not a full session ({kind}).")
+    folder = args.out / "rehearsal" / REHEARSAL_ENGINE
+    target = folder / f"{day.isoformat()}.json"
+    if target.exists():
+        raise _Refused(R_REFUSED, "report_exists", f"the result of {day.isoformat()} is already written, once.")
+    later = sorted(p.name for p in folder.glob("*.json") if p.name > target.name) if folder.is_dir() else []
+    if later:
+        raise _Refused(R_REFUSED, "later_result", f"a later session ({later[-1][:10]}) is already scored.")
+    days = cal.full_sessions(fig.first_session, day)
+    results = {d: _earlier(args.out, d) for d in days[:-1]}
+    before = streak(days[:-1], results, fig)
+    if before.state != "running":
+        raise _Refused(R_REFUSED, "experiment_ended", f"{EXPERIMENT} already {before.state}.")
+    explain = changes if fig.explain_with_decision_changes else {}
     try:
         journal = _lines(base / "clone-journal.jsonl")
-        facts = session_facts(journal, day)
-        if facts.no_session or facts.half_day:
-            log("not_a_full_session", day=day.isoformat(), half_day=facts.half_day, closed=facts.no_session)
-            _say(f"{day.isoformat()} is not a full session (closed or a half day): nothing to score.")
-            return EXIT_OK
-        if target.exists():
-            log("report_exists", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
-            _say(f"the result of {day.isoformat()} is already written; a result is written once.")
-            return EXIT_USAGE
-        days = full_sessions(journal, FIRST_SESSION, day)
-        results: dict[dt.date, tuple[str, int]] = {}
-        for d in days[:-1]:
-            got = _earlier(args.out, d)
-            if got is not None:
-                results[d] = got
-        before = streak(days[:-1], results)
-        if before.state != "running":
-            log("experiment_ended", kind="rehearsal", day=day.isoformat(), state=before.state)
-            _say(f"QD-EXP-0003 already {before.state}; no further session is scored under it.")
-            return EXIT_USAGE
-        lab = _lines(base / "lab.jsonl")
+        lab = _lines(base / "lab.jsonl") if has_lab else None
         clone_path = base / "clone-decisions.jsonl"
         clone = _lines(clone_path) if clone_path.is_file() else None
         execution = _lines(base / "execution-control.jsonl")
-        r = score_session(day, lab, clone, journal, execution, changes)
+        r = score_session(day, lab, clone, journal, execution, explain)
         if r.verdict != "insufficient":
             live_path = args.data / "decisions" / "live" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
             paper_path = args.data / "decisions" / "paper" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
             _write_jsonl(live_path, r.live_rows)
             _write_jsonl(paper_path, r.paper_rows)
-            # QD-EXP-0003: a registered decision change explains a difference here (the record's departure from rule 2)
+            # QD-EXP-0003: a registered decision change explains a difference here (the record's departure from rule
+            # 2), unless the owner struck it: then drift registers execution's codes only
             ddays = compare_decisions(
                 _decisions(live_path, REHEARSAL_ENGINE),
                 _decisions(paper_path, REHEARSAL_ENGINE),
-                {**registered, **changes},
+                {**registered, **explain},
             )
             write_report(
                 args.out / "drift" / REHEARSAL_ENGINE / f"{day.isoformat()}.json",
                 drift_report(REHEARSAL_ENGINE, [d for d in ddays if d.day == day], now),
             )
         results[day] = (r.verdict, r.matched)
-        st = streak(days, results)
+        st = streak(days, results, fig)
         write_rehearsal(target, rehearsal_doc(r, st, now))
-    except (OSError, DriftError, ValueError) as e:
-        if isinstance(e, RehearsalError):
-            log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
-            return EXIT_REPORT
-        log("input_unreadable", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), error=type(e).__name__)
-        _say(f"an input or an output could not be read or written ({type(e).__name__}). Nothing was scored.")
-        return EXIT_UNREADABLE
+    except RehearsalError:
+        log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+        return R_REPORT
     except ReportError:
         log("report_invalid", kind="drift", engine=REHEARSAL_ENGINE, day=day.isoformat())
-        return EXIT_REPORT
+        return R_REPORT
+    except (OSError, DriftError, ValueError) as e:
+        raise _Refused(R_ERROR, "input_unreadable", f"an input or an output failed ({type(e).__name__}).") from None
     log(
         "rehearsal_scored",
         day=day.isoformat(),
@@ -377,7 +462,7 @@ def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str,
         f"{'; whole-day codes ' + ','.join(r.whole_day_codes) if r.whole_day_codes else ''}; streak {st.sessions} "
         f"sessions, {st.matched} matched entries; failed sessions {st.failed_sessions}; experiment {st.state}."
     )
-    return {"pass": EXIT_OK, "fail": 1}.get(r.verdict, EXIT_MISSING)
+    return {"pass": R_PASS, "fail": R_FAIL}.get(r.verdict, R_INSUFFICIENT)
 
 
 def _cut_date(text: str) -> dt.date:
@@ -421,7 +506,7 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         log("registry_unreadable", issues=len(record_issues), registered=len(registered))
         return EXIT_UNREADABLE
     if args.cmd == "rehearsal":
-        return _rehearsal(args, stamp, registered, decision_changes(records))
+        return _rehearsal(args, stamp, registered, decision_changes(records), records)
     if args.cmd == "replay":
         return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()
