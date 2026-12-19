@@ -345,6 +345,9 @@ def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: 
         "QUOTE_FUTURE_DATED",
         # not owner-set: execution's own orders-per-minute constant (risk/limits.py), reached by a send loop too
         "ORDER_RATE",
+        # OWNER is execution's fallback for a code it does not know (gateway.py:638, outbox/journal.py:124), and the
+        # owner's api disarm never reaches execution's journal: the owner's disarm is read from the api's audit rows
+        "DISARMED_OWNER",
     }
     assert not listed & defects
     # every explained code names its emission sites in the record's table
