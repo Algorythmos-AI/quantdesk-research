@@ -1,17 +1,17 @@
 """Which execution and api rows may count as live evidence (D-032, infra docs/design/paper-account.md sections 4, 14).
 
 Paper sessions are rehearsal evidence: they never count toward P5 or any `QD-` evidence gate (the owner's Q7). The
-paper period runs under its own `account_ref` (`paper-main`, Q1) and the live account under `live-main`. An order
-event carries `account_ref` and no `env`, so a row is told apart by its ref: a row is live only when its
-`account_ref` is listed here, and when it carries an `env`, that `env` is `live`. Anything else (`paper-main`, a ref
-not listed, no ref) is not live, so an unknown or renamed ref can never slip into a live gate. A new live ref is a
-deliberate edit of this list.
+first guard is the date: every day of the paper window in the registry (`paper_window`) is not live evidence,
+whatever its rows say, since a label is the owner's to choose and an order event has no `env`. The second guard is
+the label: outside the window a row is live only when its `account_ref` is listed here (`live-main`, Q1) and any
+`env` it carries is `live`; `paper-main`, a ref not listed or no ref is not live. A new live ref is a deliberate edit.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from quantdesk_research.tca.events import EventError
@@ -39,32 +39,57 @@ def require_live(rows: list[Mapping[str, Any]]) -> None:
         raise NotLiveEvidence("account_ref: not the live account")
 
 
-# Where the paper period starts in the registry: QD-EXP-0003 is superseded from the first armed paper session, and
-# QD-EXP-0004's first session is that session. The earliest date either names is the start.
+# The paper window [paper_from, live_from) from the registry (QD-EXP-0004 rule 4): paper_from is the earlier of
+# QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from (QD-EXP-0004) is null until the owner's
+# swap, and the window stays open-ended while it is.
 PAPER_PERIOD_STARTS = (("QD-EXP-0003", "superseded_from"), ("QD-EXP-0004", "first_session"))
+WINDOW_RECORD = "QD-EXP-0004"
 
 
-def paper_from(records: Iterable[Any]) -> dt.date | None:
-    """The first day of the paper period from the registry, or None when no record names one."""
-    days: list[dt.date] = []
+def _day(v: Any) -> dt.date | None:
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, str):
+        try:
+            return dt.date.fromisoformat(v)
+        except ValueError:
+            return None
+    return None
+
+
+@dataclass(frozen=True)
+class PaperWindow:
+    start: dt.date
+    end: dt.date | None  # live_from, exclusive; None: open-ended
+
+    def holds(self, day: dt.date) -> bool:
+        return self.start <= day and (self.end is None or day < self.end)
+
+
+def paper_window(records: Iterable[Any]) -> PaperWindow | None:
+    """The paper window, or None when the registry does not say it readably (no start, or QD-EXP-0004 without a
+    `live_from` key or with one that is neither null nor a date): the caller refuses."""
+    starts: list[dt.date] = []
+    end: dt.date | None = None
+    end_read = False
     for r in records:
         for rid, field in PAPER_PERIOD_STARTS:
-            v = r.meta.get(field) if r.id == rid else None
-            if isinstance(v, dt.date):
-                days.append(v)
-            elif isinstance(v, str):
-                try:
-                    days.append(dt.date.fromisoformat(v))
-                except ValueError:
-                    continue
-    return min(days, default=None)
+            if r.id == rid and (d := _day(r.meta.get(field))) is not None:
+                starts.append(d)
+        if r.id == WINDOW_RECORD:
+            if "live_from" not in r.meta:
+                return None
+            v = r.meta["live_from"]
+            end = _day(v)
+            if v is not None and end is None:
+                return None
+            end_read = True
+    if not starts or not end_read:
+        return None
+    return PaperWindow(min(starts), end)
 
 
-def require_live_decisions(rows: Sequence[Mapping[str, Any]], day: dt.date, start: dt.date | None) -> None:
-    """`decisions/live` as live evidence. From the paper period's start (or on any day when the registry names no
-    start) the clone trades on the paper account, so its decisions are rehearsal evidence: the day is refused
-    (`NotLiveEvidence`) unless it has rows and every row carries `env: live`. Before it, rows are read as written."""
-    if start is not None and day < start:
-        return
-    if not rows or any(r.get("env") != "live" for r in rows):
-        raise NotLiveEvidence("decisions/live: not the live account's")
+def require_not_paper_day(day: dt.date, window: PaperWindow) -> None:
+    """A day in the paper window is rehearsal evidence by its date, whatever its rows' labels say."""
+    if window.holds(day):
+        raise NotLiveEvidence("the paper window")

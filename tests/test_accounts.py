@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -111,43 +112,101 @@ def put_drift(data: Path, day: str, env: str | None) -> None:
         write_jsonl(data / f"decisions/paper/{eng}/{day}.jsonl", [{"day": day, "key": "k1", "decision": "enter"}])
 
 
-def drift(data: Path, out: Path, root: Path, day: str) -> int:
-    return job_main(["--data", str(data), "--out", str(out), "--root", str(root), "drift", "--date", day], now=NOW)
+def put_tca_day(data: Path, day: str, ref: str) -> None:
+    for eng in ("gap_hunter", "options_clone"):
+        it = {**core_intent(1, eng), "account_ref": ref}
+        write_jsonl(data / f"events/{eng}/{day}.jsonl", [{**core_event(it, 1, "sent"), "account_ref": ref}])
+        write_jsonl(data / f"intents/{eng}/{day}.jsonl", [it])
 
 
-@pytest.mark.parametrize("env", [None, "paper"])
-def test_drift_refuses_decisions_live_of_the_paper_period_unless_each_row_says_env_live(
-    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str], env: str | None
+def put_trades(data: Path, day: str) -> None:
+    row = {
+        "trade_id": "t1",
+        "day": day,
+        "side": "long",
+        "qty": "1",
+        "entry_decision": "10",
+        "entry_fill": "10",
+        "exit_decision": "11",
+        "exit_fill": "11",
+        "fees": "0",
+    }
+    for eng in ("gap_hunter", "options_clone"):
+        write_jsonl(data / f"trades/{eng}/{day}.jsonl", [row])
+
+
+def job(data: Path, out: Path, root: Path, kind: str, day: str) -> int:
+    return job_main(["--data", str(data), "--out", str(out), "--root", str(root), kind, "--date", day], now=NOW)
+
+
+def with_live_from(tmp_path: Path, repo_root: Path, value: str) -> Path:
+    root = tmp_path / "root"
+    shutil.copytree(repo_root / "registry", root / "registry")
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(p.read_text().replace("live_from: null", f"live_from: {value}", 1))
+    return root
+
+
+@pytest.mark.parametrize("kind", ["tca", "drift", "attribution"])
+def test_a_day_in_the_paper_window_is_never_live_evidence_whatever_its_labels(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
-    """From QD-EXP-0004's first session (2026-12-23; QD-EXP-0003's superseded_from when earlier) the clone trades on
-    the paper account: its decisions are rehearsal evidence, so `decisions/live` rows without `env: live` are refused."""
+    """The paper account could be named live-main and a row could say env live: from QD-EXP-0004's first session
+    (2026-12-23) until live_from, a day is rehearsal evidence by its date alone."""
     data, out = tmp_path / "data", tmp_path / "out"
-    put_drift(data, "2026-12-23", env)
-    assert drift(data, out, repo_root, "2026-12-23") == 3
-    assert not (out / "drift").exists()
+    day = "2026-12-23"
+    put_tca_day(data, day, "live-main")
+    put_drift(data, day, "live")
+    put_trades(data, day)
+    assert job(data, out, repo_root, kind, day) == 3
+    assert not (out / kind).exists()
     assert {json.loads(x)["event"] for x in capsys.readouterr().out.splitlines()} == {"not_live_evidence"}
+    assert job(data, out, repo_root, kind, "2027-03-01") == 3  # live_from null: the window is open-ended
 
 
-def test_drift_reads_decisions_live_of_the_paper_period_only_when_every_row_says_env_live(
-    tmp_path: Path, repo_root: Path
-) -> None:
+@pytest.mark.parametrize("kind", ["tca", "drift", "attribution"])
+def test_days_before_the_window_and_from_live_from_are_read(tmp_path: Path, repo_root: Path, kind: str) -> None:
     data, out = tmp_path / "data", tmp_path / "out"
-    put_drift(data, "2026-12-24", "live")
-    assert drift(data, out, repo_root, "2026-12-24") == 0
-    put_drift(data, "2026-12-22", None)  # before the paper period: the rows as QD-EXP-0003 wrote them
-    assert drift(data, out, repo_root, "2026-12-22") == 0
-    mixed = data / "decisions/live/gap_hunter/2026-12-24.jsonl"
-    mixed.write_text(mixed.read_text() + json.dumps({"day": "2026-12-24", "key": "k2", "decision": "skip"}) + "\n")
-    assert drift(data, out, repo_root, "2026-12-24") == 3
+    root = with_live_from(tmp_path, repo_root, '"2027-01-11"')
+    for day in ("2026-12-22", "2027-01-11"):
+        put_tca_day(data, day, "live-main")
+        put_drift(data, day, None)  # nothing writes env on decision rows: a live day is read without it
+        put_trades(data, day)
+        assert job(data, out, root, kind, day) == 0
+    put_tca_day(data, "2027-01-08", "live-main")
+    put_drift(data, "2027-01-08", None)
+    put_trades(data, "2027-01-08")
+    assert job(data, out, root, kind, "2027-01-08") == 3  # the day before live_from is still paper
 
 
-def test_the_paper_period_starts_at_the_earliest_of_the_records_dates_and_with_none_every_day_is_refused() -> None:
+def test_tca_keeps_the_account_ref_guard_outside_the_window(tmp_path: Path, repo_root: Path) -> None:
+    data, out = tmp_path / "data", tmp_path / "out"
+    put_tca_day(data, "2026-12-22", "paper-main")
+    assert job(data, out, repo_root, "tca", "2026-12-22") == 3
+
+
+def test_a_registry_with_no_readable_window_refuses(tmp_path: Path, repo_root: Path) -> None:
+    data, out = tmp_path / "data", tmp_path / "out"
+    put_tca_day(data, "2026-12-22", "live-main")
+    root = tmp_path / "root"
+    shutil.copytree(repo_root / "registry", root / "registry")
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(p.read_text().replace('first_session: "2026-12-23"', 'first_session: "someday"', 1))
+    assert job(data, out, root, "tca", "2026-12-22") == 4
+
+
+def test_the_paper_window_from_the_records() -> None:
     from types import SimpleNamespace
 
-    from quantdesk_research.accounts import paper_from
+    from quantdesk_research.accounts import paper_window
 
     r3 = SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": "2026-12-22"})
-    r4 = SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23"})
-    assert str(paper_from([r3, r4])) == "2026-12-22"
-    assert str(paper_from([SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": None}), r4])) == "2026-12-23"
-    assert paper_from([]) is None
+    r4 = SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23", "live_from": None})
+    w = paper_window([r3, r4])
+    assert w is not None and str(w.start) == "2026-12-22" and w.end is None
+    r4b = SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23", "live_from": "2027-01-11"})
+    w2 = paper_window([SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": None}), r4b])
+    assert w2 is not None and (str(w2.start), str(w2.end)) == ("2026-12-23", "2027-01-11")
+    assert paper_window([]) is None  # no start: unreadable
+    assert paper_window([r3, SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23"})]) is None
+    assert paper_window([r3, SimpleNamespace(id="QD-EXP-0004", meta={**r4.meta, "live_from": "soon"})]) is None
