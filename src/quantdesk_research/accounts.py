@@ -68,7 +68,8 @@ class PaperWindow:
 
 def paper_window(records: Iterable[Any]) -> PaperWindow | None:
     """The paper window, or None when the registry does not say it readably (no start, or QD-EXP-0004 without a
-    `live_from` key or with one that is neither null nor a date): the caller refuses."""
+    `live_from` key, one that is neither null nor a date, or one on or before its `first_session`): the caller
+    refuses."""
     starts: list[dt.date] = []
     end: dt.date | None = None
     end_read = False
@@ -83,6 +84,9 @@ def paper_window(records: Iterable[Any]) -> PaperWindow | None:
             end = _day(v)
             if v is not None and end is None:
                 return None
+            first = _day(r.meta.get("first_session"))
+            if end is not None and (first is None or end <= first):
+                return None  # a live_from on or before the first session would shut or invert the window
             end_read = True
     if not starts or not end_read:
         return None

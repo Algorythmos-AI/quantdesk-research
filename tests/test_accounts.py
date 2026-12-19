@@ -195,6 +195,18 @@ def test_a_registry_with_no_readable_window_refuses(tmp_path: Path, repo_root: P
     assert job(data, out, root, "tca", "2026-12-22") == 4
 
 
+@pytest.mark.parametrize("value", ['"2026-12-23"', '"2026-12-01"'])
+@pytest.mark.parametrize("kind", ["tca", "drift", "attribution"])
+def test_a_live_from_on_or_before_the_first_session_refuses_every_job(
+    tmp_path: Path, repo_root: Path, value: str, kind: str
+) -> None:
+    """A live_from that would shut or invert the window is refused at load (exit 4), never read as a window."""
+    data, out = tmp_path / "data", tmp_path / "out"
+    put_tca_day(data, "2026-12-22", "live-main")
+    root = with_live_from(tmp_path, repo_root, value)
+    assert job(data, out, root, kind, "2026-12-22") == 4
+
+
 def test_the_paper_window_from_the_records() -> None:
     from types import SimpleNamespace
 
