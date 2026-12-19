@@ -104,6 +104,7 @@ def stage(
     execution_version: str | None = D48,
     audit: list[Any] | str | None = "owner-arm",
     lab: bool = True,
+    snapshots: list[Any] | str | None = "paper",
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
     base.mkdir(parents=True)
@@ -146,6 +147,10 @@ def stage(
         ]
     if isinstance(audit, list):
         files["api-audit.jsonl"] = jl(audit)
+    if snapshots == "paper":  # the api's snapshots of the day, as a count per env (infra stages nothing else)
+        snapshots = [{"env": "paper", "n": 412}]
+    if isinstance(snapshots, list):
+        files["api-snapshots.jsonl"] = jl(snapshots)
     if not lab:
         del files["lab.jsonl"]
     if lab_plans:
@@ -208,6 +213,31 @@ def test_pass_a_matched_entry_and_exit_every_check_passing(
     doc = result(tmp_path)
     assert doc["verdict"] == "pass" and doc["runs"] == [] and doc["checks"]["R6"] == "PASS"
     assert "AAA" not in json.dumps(doc)  # no symbol in a result (rule 9)
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "code", "verdict", "r6"),
+    [
+        (None, 3, "insufficient", "UNKNOWN"),  # not staged (postgres not read)
+        ([], 3, "insufficient", "UNKNOWN"),  # no snapshot that day
+        ([{"env": "paper", "n": 400}, {"env": None, "n": 2}], 3, "insufficient", "UNKNOWN"),  # an @1 snapshot
+        ([{"env": "paper", "n": 400}, {"env": "live", "n": 1}], 1, "fail", "FAIL"),  # the desk was not on paper
+    ],
+)
+def test_r6_reads_the_staged_snapshots_env_and_passes_only_when_every_one_is_paper(
+    tmp_path: Path,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    snapshots: list[Any] | None,
+    code: int,
+    verdict: str,
+    r6: str,
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", snapshots=snapshots)
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+    doc = result(tmp_path)
+    assert doc["checks"]["R6"] == r6 and doc["verdict"] == verdict
 
 
 def test_insufficient_while_r1_to_r5_inputs_are_not_staged(tmp_path: Path, repo_root: Path) -> None:

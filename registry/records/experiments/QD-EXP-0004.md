@@ -125,7 +125,10 @@ Each full session gets exactly one verdict from the list under **Verdict** below
 alone reads `paper-figures.json`: it stages its sha256 and one boolean per field and arming (equal to the file or
 not), never a figure, and research never sees the file. A file that is missing or unreadable is `UNKNOWN`; a staged
 hash that differs from the one written above is `FAIL` (the figures changed); a field that differs is `FAIL`. The
-report names the field, never a figure.
+report names the field, never a figure. R6 also reads the session's snapshots: the evening command stages, from the
+api's `snapshots` table, only a count of the New York day's snapshots per `env` value. R6 passes only when at least
+one snapshot is staged and every staged `env` is `paper`; an `env` of `live` is `FAIL`; no snapshot staged, none
+readable, or one with no `env` (an `@1` snapshot) is `UNKNOWN`, so the session is at best `insufficient`.
 
 **B. Entries compared in both directions**, with the key, the bar rule and the multi-signal rule of QD-EXP-0003. A
 QuantDesk entry is a clone decision line with `action` `entered` whose entered signal is the line's chosen one, and
