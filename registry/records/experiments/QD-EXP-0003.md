@@ -60,17 +60,34 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
 
 1. **Unit:** one full New York regular session (09:30 to 16:00 America/New_York), from Monday 2026-12-21 on.
 2. **The calendar** is the exchange calendar market-data serves at `/calendar` (the one the host's
-   `qd-session-today` reads). market-data holds only about ten days back, so each evening's command fetches the
-   window from ten days before to seven days after the scored session and stages it unmodified with the other
-   inputs. A window is read only when it holds the scored session, ends after it, is covered by market-data's
-   calendar, reports `quality.ok` true and has a row after the scored session (a calendar cut short is not read);
-   otherwise nothing is scored. Research keeps every window it read in an append-only archive, one per scored
-   evening, never replaced. Which days from 2026-12-21 to the scored session are full sessions, half days and closed
-   days is read from the union of the archive: a weekday with no row is closed, a row with `half_day` true is a half
-   day. A day in that span that no archived window covers refuses the scoring and is named (the owner runs the
-   missed evenings in time); two archived windows that disagree on a day stop the scoring as an error. The clone's
-   own journal is a cross-check only: when its `armed` row's `half_day`, or a `no_session` row, disagrees with the
-   calendar for a full session, that session is `insufficient`, never skipped.
+   `qd-session-today` reads). market-data holds coverage only from ten days before the UTC date of its last refresh
+   (every six hours) and answers 503 for a range that starts earlier. So each evening's command asks for the window
+   from the later of ten days before the scored session and nine days before the UTC date of the evening, to seven
+   days after the later of the scored session and that start, and stages it unmodified with the other inputs. A
+   window is read only when it ends after the scored session, is covered by market-data's calendar, reports
+   `quality.ok` true and has a row after the scored session (a calendar cut short is not read); otherwise nothing is
+   scored. Research keeps every window it read in an append-only archive, one per scored evening, never replaced.
+   Which days from 2026-12-21 to the scored session are full sessions, half days and closed days is read from the
+   union of the archive: a weekday with no row is closed, a row with `half_day` true is a half day.
+   - What this catches up, and what it does not: an evening run up to nine days late still gets a window that holds
+     its own session. Later than that, its session is decided only if the archive already covers it, which holds
+     when an earlier evening ran within the seven days before it (each window reaches seven days past its own
+     session). A Saturday or a Sunday that no window covers is closed (no US exchange session falls on one).
+   - A weekday that no archived window covers refuses the scoring and is named. Its calendar cannot be had any more,
+     so it is never guessed: the owner records it with an explicit command (`--calendar-unavailable <day>`), allowed
+     only when market-data answers 503 for that day and no archived window covers it, logged with the host user and
+     the UTC time. Research then counts it as a full session scored `insufficient` (`calendar_unavailable`): the
+     streak starts again, and it counts toward the 20-session limit even if it was in fact a holiday (the
+     fail-closed side), and strict order moves on to the next day.
+   - Two archived windows that disagree on a day, or an archived window that cannot be read, stop the scoring as an
+     error on every later day. This is how a later change of the calendar (an unscheduled closure) shows. The
+     owner's explicit command (`--calendar-conflict <day>`, logged the same way) stages that evening's fresh window
+     alone. Research moves every archived window that cannot be read or disagrees with the fresh one to a quarantine
+     folder, never deleting it, archives the fresh one, and records the day `insufficient` (`calendar_conflict`), or
+     not a session if the fresh window says so. Results already written are never changed. The command is refused
+     when nothing conflicts.
+   - The clone's own journal is a cross-check only: when its `armed` row's `half_day`, or a `no_session` row,
+     disagrees with the calendar for a full session, that session is `insufficient`, never skipped.
 3. **Half days and closed days neither count nor break the streak.** A half day (for example Thursday 2026-12-24,
    close 13:00) and a closed day (for example Friday 2026-12-25 and Friday 2027-01-01) are skipped: they are not
    sessions of this experiment, and the sessions either side of them are consecutive.
@@ -198,6 +215,8 @@ Per full session:
     `true`, or a clone decision line has `action` `entered`;
   - the clone's journal disagrees with the staged calendar about the session (rule 2 of the selection);
   - the owner recorded that the paper-desk file does not exist (`lab_missing`, rule 4 of the selection).
+  - the owner recorded that the session's calendar cannot be had (`calendar_unavailable`), or that the archived
+    calendars conflicted on that evening (`calendar_conflict`) (rule 2 of the selection).
 
 **The streak** is the run of consecutive full sessions scored `pass` ending at the latest full session (sessions as
 counted in rule 3 of the selection). A `fail` or an `insufficient` session sets it back to zero sessions and zero
