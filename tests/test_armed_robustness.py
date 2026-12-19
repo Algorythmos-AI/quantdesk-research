@@ -98,10 +98,10 @@ def test_r1_reports_the_seconds_from_fill_to_resting_stop() -> None:
         (None, evidence(latch_unprotected={"code": "UNPROTECTED", "at": "2026-12-23T15:10:00+00:00"}), "FAIL"),
         (None, evidence(latch_unprotected="unreadable"), "UNKNOWN"),
         (day_orders(protected=False), evidence(), "UNKNOWN"),  # no protected row: never passed on a guess
-        (day_orders() + [row("protect_missing", 20, None, "2026-12-23T15:20:00Z")], evidence(), "FAIL"),
+        ([*day_orders(), row("protect_missing", 20, None, "2026-12-23T15:20:00Z")], evidence(), "FAIL"),
         (
-            day_orders()
-            + [
+            [
+                *day_orders(),
                 row("protect_missing", 20, None, "2026-12-23T15:20:00Z"),
                 row("rerested", 21, None, "2026-12-23T15:20:05Z"),
             ],
