@@ -72,8 +72,19 @@ live account's rules); none of it is claimed here.
    typed here). Armed means an arming that counts covers that window: issued at or before `first_entry`, expiring
    after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
    is `not_armed`: recorded, not scored, and not a pass.
+   **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
+   `DisarmReason`; a code it does not know is written as `OWNER`). One on the session's New York day at or before
+   `last_entry` (it holds until the owner clears it) for anything but a loss `LATCH` makes the session `fail`, never
+   `not_armed`. A `LATCH` disarm is a loss only on an execution build that tells an unreadable latch apart (execution
+   #48) and when no refusal of the day says `LATCH_UNREADABLE`; otherwise it is a fault. The owner's own disarm
+   through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
+   api's audit rows of the day, staged each evening with action, time, actor kind and reason only. A `NOT_ARMED`
+   refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
+   (a restore refused after a restart, or the rows not staged) it is unexplained.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
-   while an earlier full session has no result, as in QD-EXP-0003 rule 4.
+   while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
+   every full session gets a result under this record (`not_armed` included), and a session is refused while the
+   full session before it, by the staged calendar, has none.
 4. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
    is `closed`: one closing report, no verdict, and nothing after it is scored under this id.
 
@@ -142,9 +153,12 @@ difference, explained only by the table below.
   its registered order (`flatten`, `day-loss`, `blind`, `stock-feed-stalled`, `chart`, `breakeven`, `premium`,
   `time`, `next-level`, `target`), or `broker-stop` when the stop resting at the broker filled. Its **exit time** is
   the broker's fill time of the order that closed the position (the exit leg, or the protect leg for `broker-stop`),
-  as execution's journal records it from the broker's fill. Where the journal holds no broker fill time for it, the
-  exit time is **unknown** and the exit comparison of that key is `unknown` (never the clone's `exit_at`, which is the
-  clone's own clock), and the report says so.
+  as execution's journal records it from the broker's fill. Every leg of a trade is journaled under the entry's
+  intent id; a leg is told by its `client_order_id` suffix (`-e`, `-p`, `-x`, `-f` and a number: entry, protect,
+  exit, flatten), as core's `client_order_id` writes it. Where the journal holds no broker fill time for it, the
+  exit time is **unknown** (never the clone's `exit_at`, which is the clone's own clock) and the report says so; only
+  a comparison that needs the exit bar is then `unknown`: two exit reasons that cannot pair are unexplained with no
+  time at all.
 - **The paper desk's exit**, by field name only, from `trading-lab-research@96b66c09`: its plan file
   `var/options/plans/plan_<trade_id>.json` (`src/wt/oms/options.py` lines 86 to 100, the `OptionPlan` fields at
   lines 35 to 69) gives `signal_bar`, `root`, `setup`, `side` (the key), `state`, `exit_reason` and `exit_at`; its
@@ -197,8 +211,9 @@ The report lists each run's first difference and the count attributed to it.
 closing report of selection rule 4 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
-  records. Recorded, never scored, never a pass; no check is run.
-- `fail`: any check of R1 to R6 is `FAIL` (or `REVIEW`), or any entry or exit difference is unexplained. The owner
+  records, and did not disarm itself for a fault. Recorded, never scored, never a pass; no check is run.
+- `fail`: execution disarmed itself for a fault (rule 2), any check of R1 to R6 is `FAIL` (or `REVIEW`), or any
+  entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
 - `insufficient`: no `FAIL` and no unexplained difference, but a check is `UNKNOWN` (for example R1, R3, R4 or R5
   before execution PR 7b, which the owner allows on Wed 23), an input is missing, or an arming that counts covered
