@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from quantdesk_research.registry import RecordKind, execution_differences, load_records, next_id, validate_repo
+from quantdesk_research.registry import (
+    RecordKind,
+    execution_differences,
+    explained_refusals,
+    load_records,
+    next_id,
+    refusal_explained,
+    validate_repo,
+)
 from quantdesk_research.registry.cli import main as registry_main
 from quantdesk_research.registry.forbidden import shingle_hashes
 
@@ -241,3 +249,80 @@ def test_dec_0001_registers_the_decision_changes_with_definition_and_reference(r
     dec = next(r for r in recs if r.id == "QD-DEC-0001")
     assert all(i["definition"] and "96b66c09" in i["reference"] for i in dec.meta["decision_changes"])
     assert not set(codes) & set(execution_differences(recs))
+
+
+def _refusal_repo(tmp_path: Path, status: str, extra: str, body: str) -> Path:
+    root = make_repo(tmp_path)
+    for n in range(1, 5):
+        rid = f"QD-DEC-{n:04d}"
+        put(root, "decisions", rid, DEC.format(id=rid, status="PROPOSED", extra="", body="x"))
+    put(root, "decisions", "QD-DEC-0005", DEC.format(id="QD-DEC-0005", status=status, extra=extra, body=body))
+    return root
+
+
+REFUSALS = (
+    "explained_refusals:\n  - code: MAX_POSITIONS\n    why: the owner's limit\n  - code: LATCH_DAY\n    why: a latch\n"
+)
+REFUSAL_ROWS = "| `MAX_POSITIONS` | the owner's limit |\n| `LATCH_DAY` | a latch |"
+
+
+def test_an_owner_limit_refusal_is_explained_and_a_defect_is_not(tmp_path: Path) -> None:
+    root = _refusal_repo(tmp_path, "ACCEPTED", REFUSALS, REFUSAL_ROWS)
+    assert codes(root) == []
+    records, _ = load_records(root)
+    table = explained_refusals(records)
+    assert table == {"MAX_POSITIONS", "LATCH_DAY"}
+    assert refusal_explained(["MAX_POSITIONS"], table)
+    assert refusal_explained(["LATCH_DAY", "MAX_POSITIONS"], table)
+    for defect in (["INTENT_INVALID"], ["MAX_POSITIONS", "ENV_MISMATCH"], ["max_positions"], ["UNKNOWN_CODE"], []):
+        assert not refusal_explained(defect, table), defect
+
+
+def test_refusals_explain_nothing_until_the_record_is_accepted(tmp_path: Path) -> None:
+    root = _refusal_repo(tmp_path, "PROPOSED", REFUSALS, REFUSAL_ROWS)
+    records, _ = load_records(root)
+    assert explained_refusals(records) == frozenset()
+    assert not refusal_explained(["MAX_POSITIONS"], explained_refusals(records))
+
+
+@pytest.mark.parametrize(
+    ("extra", "body"),
+    [
+        ("explained_refusals:\n  - code: max_positions\n    why: lower case\n", "| `max_positions` | x |"),
+        ("explained_refusals:\n  - code: MAX_POSITIONS\n    why: ''\n", "| `MAX_POSITIONS` | x |"),
+        (REFUSALS, "| `MAX_POSITIONS` | the owner's limit |"),  # LATCH_DAY has no row
+        ("explained_refusals: []\n", "x"),
+    ],
+)
+def test_a_bad_explained_refusal_entry_is_refused(tmp_path: Path, extra: str, body: str) -> None:
+    root = _refusal_repo(tmp_path, "ACCEPTED", extra, body)
+    assert "bad-explained-refusal" in codes(root)
+
+
+def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    dec = next(r for r in records if r.id == "QD-DEC-0005")
+    listed = {i["code"] for i in dec.meta["explained_refusals"]}
+    assert {
+        "NOT_ARMED",
+        "ARM_EXPIRED",
+        "MAX_POSITIONS",
+        "SIZE_ZERO",
+        "LATCH_DAY",
+        "PAGE_LOST",
+        "PREDECESSOR_PAGE_UNCLAIMED",
+        "CALENDAR_STALE",
+    } <= listed
+    defects = {
+        "INTENT_INVALID",
+        "ENV_MISMATCH",
+        "ACCOUNT_MISMATCH",
+        "ACCOUNT_UNVERIFIED",
+        "JOURNAL_FAILURE",
+        "JOURNAL_ACCOUNT_MISMATCH",
+        "RECONCILE_UNCLEAN",
+        "LATCH_UNPROTECTED",
+        "SEND_FAILED",
+        "KILL_UNREADABLE",
+    }
+    assert not listed & defects
