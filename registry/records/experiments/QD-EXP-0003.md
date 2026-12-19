@@ -150,6 +150,7 @@ unexplained.
 | code `calendar` in the `off` gate's codes | `calendar_mismatch_off` |
 | code `events` in the `off` gate's codes | `macro_row_fail_closed` |
 | code `journal` in the `off` gate's codes | `journal_fail_closed` |
+| code `pages-lost` in the `off` gate's codes | `page_lost_fail_closed`, registered by QD-DEC-0005 and read only while that record is ACCEPTED |
 | no signal at the key, and the root is in the session's `names` journal row's `dropped` with the value `levels_bars_quality`, or in its `premarket` journal row's `levels_bars_quality` map | `levels_bars_quality` |
 
 `contract_miss` is what the clone writes for the contract nearest the stock when no contract passed: its `reason` is
@@ -160,8 +161,10 @@ the permissive side, and the code is counted so the owner sees how often it is u
 
 A gate before `off` in the clone's order (`kill`, `entries-off-file`, `latch`) has no code here, so when one of them
 failed the difference is unexplained. Otherwise `off` is the first failed gate and its codes are the signal's
-`why.codes`. Each `off` code is mapped on its own: `not-armed` needs none, and any other code makes the difference
-unexplained.
+`why.codes`. Each `off` code is mapped on its own: `not-armed` needs none, a code mapped in the table needs its code
+registered, and any other code makes the difference unexplained. `page_lost_fail_closed` is QD-DEC-0005's own
+safety difference, so `explain_with_decision_changes: false` does not strike it; until QD-DEC-0005 is ACCEPTED a
+`pages-lost` difference is unexplained.
 
 Any other failed gate (a strategy gate, a contract refusal with another reason, `stalled`, `latch`, an `off` code
 not in the table) makes the difference unexplained, whatever else failed with it.
