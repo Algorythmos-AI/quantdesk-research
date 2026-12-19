@@ -67,6 +67,7 @@ from quantdesk_research.rehearsal import (
 )
 from quantdesk_research.rehearsal import (
     EXPERIMENT,
+    PAGE_LOST_CODE,
     SAFETY_RECORD,
     Calendar,
     CalendarError,
@@ -482,13 +483,14 @@ def _rehearse(
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             return R_REPORT
-    # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2; QD-DEC-0004's safety difference is its
-    # own registration, recognised while that record is ACCEPTED and not before
-    safety = next(
-        (decision_changes(records, SAFETY_RECORD) for r in records if r.id == SAFETY_RECORD and r.status == "ACCEPTED"),
-        {},
-    )
-    explain = {**(changes if fig.explain_with_decision_changes else {}), **safety}
+    # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2. page_lost_fail_closed is QD-DEC-0004's
+    # own safety difference: it explains only when QD-DEC-0004 is ACCEPTED and lists it in its own decision_changes,
+    # and no other record's list can supply it
+    own = {k: v for k, v in changes.items() if k != PAGE_LOST_CODE}
+    safety_list = decision_changes(records, SAFETY_RECORD)
+    accepted_safety = any(r.id == SAFETY_RECORD and r.status == "ACCEPTED" for r in records)
+    safety = {PAGE_LOST_CODE: safety_list[PAGE_LOST_CODE]} if accepted_safety and PAGE_LOST_CODE in safety_list else {}
+    explain = {**(own if fig.explain_with_decision_changes else {}), **safety}
     try:
         journal = _lines(base / "clone-journal.jsonl")
         lab = _lines(base / "lab.jsonl") if has_lab else None
@@ -506,7 +508,7 @@ def _rehearse(
             ddays = compare_decisions(
                 _decisions(live_path, REHEARSAL_ENGINE),
                 _decisions(paper_path, REHEARSAL_ENGINE),
-                {**registered, **explain},
+                {**{k: v for k, v in registered.items() if k != PAGE_LOST_CODE}, **explain},
             )
             write_report(
                 args.out / "drift" / REHEARSAL_ENGINE / f"{day.isoformat()}.json",

@@ -823,6 +823,27 @@ def test_a_skipped_entry_on_a_lost_page_counts_only_once_qd_dec_0005_is_accepted
     assert (doc["explained"], doc["unexplained"]) == (explained, 1 - explained)
 
 
+def test_only_qd_dec_0004_s_own_list_can_explain_a_lost_page(tmp_path: Path, repo_root: Path) -> None:
+    """Accepting QD-DEC-0004 without the code explains nothing, and another record listing the code explains nothing."""
+    root = with_page_lost(accepted(tmp_path, repo_root), "ACCEPTED")
+    p = root / "registry" / "records" / "decisions" / "QD-DEC-0004.md"
+    p.write_text(p.read_text().replace("code: page_lost_fail_closed", "code: page_lost_other"))
+    dec1 = root / "registry" / "records" / "decisions" / "QD-DEC-0001.md"
+    text = dec1.read_text()
+    dec1.write_text(
+        text.replace(
+            "decision_changes:\n",
+            "decision_changes:\n- code: page_lost_fail_closed\n  heading: A lost critical page stops entries\n"
+            "  definition: x\n  reference: x\n",
+            1,
+        ).replace("## Decision changes\n", "## Decision changes\n\n## A lost critical page stops entries\n", 1)
+    )
+    data, out = tmp_path / "in", tmp_path / "out"
+    put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [page_lost_signal()])], journal())
+    assert job_main(argv(data, out, root), now=NOW) == 1
+    assert (result(out, DAY)["explained"], result(out, DAY)["unexplained"]) == (0, 1)
+
+
 def test_the_command_fails_loudly_on_missing_inputs_and_writes_nothing(
     tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

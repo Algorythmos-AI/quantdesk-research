@@ -43,6 +43,7 @@ OFF_CODES = {
     "pages-lost": "page_lost_fail_closed",
 }
 SAFETY_RECORD = "QD-DEC-0004"
+PAGE_LOST_CODE = "page_lost_fail_closed"
 
 Key = tuple[str, str, str, str]
 
