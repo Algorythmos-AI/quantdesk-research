@@ -152,7 +152,40 @@ def eq(**over: bool) -> dict[str, bool]:
     ],
 )
 def test_r6_compares_the_staged_hash_and_booleans_never_a_figure(figures: Any, want: tuple[str, list[str]]) -> None:
-    assert r6(figures, SHA) == want
+    assert r6(figures, SHA, snapshots=PAPER_SNAPSHOTS) == want
+
+
+PAPER_SNAPSHOTS = [{"env": "paper", "n": 412}]
+FIG_OK = {"sha256": SHA, "armings": [{"issued_at": "x", "equal": eq()}]}
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "want"),
+    [
+        (PAPER_SNAPSHOTS, ("PASS", [])),
+        ([{"env": "paper", "n": 1}, {"env": "live", "n": 2}], ("FAIL", ["snapshot_env"])),  # any live snapshot
+        ([{"env": "paper", "n": 5}, {"env": None, "n": 1}], ("UNKNOWN", [])),  # an @1 snapshot: env unknown
+        ([], ("UNKNOWN", [])),  # none staged for the day
+        (None, ("UNKNOWN", [])),  # postgres not read
+        ([{"env": "paper", "n": 0}], ("UNKNOWN", [])),  # a count that proves nothing
+        ([{"env": "paper"}], ("UNKNOWN", [])),
+        ([{"env": "paper", "n": True}], ("UNKNOWN", [])),
+        (["paper"], ("UNKNOWN", [])),
+        ([{"env": "demo", "n": 3}], ("FAIL", ["snapshot_env"])),
+    ],
+)
+def test_r6_passes_only_when_every_staged_snapshot_of_the_day_says_paper(
+    snapshots: Any, want: tuple[str, list[str]]
+) -> None:
+    assert r6(FIG_OK, SHA, snapshots=snapshots) == want
+
+
+def test_r6_a_live_snapshot_fails_beside_a_differing_figure_and_unknown_figures_never_hide_it() -> None:
+    bad = {"sha256": SHA, "armings": [{"issued_at": "x", "equal": eq(max_positions=False)}]}
+    live = [{"env": "live", "n": 1}]
+    assert r6(bad, SHA, snapshots=live) == ("FAIL", ["max_positions", "snapshot_env"])
+    assert r6(None, SHA, snapshots=live) == ("FAIL", ["snapshot_env"])
+    assert r6(bad, SHA, snapshots=None) == ("FAIL", ["max_positions"])
 
 
 # ---- gateway refusals -----------------------------------------------------------------------------------------------
