@@ -72,6 +72,14 @@ live account's rules); none of it is claimed here.
    typed here). Armed means an arming that counts covers that window: issued at or before `first_entry`, expiring
    after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
    is `not_armed`: recorded, not scored, and not a pass.
+   **Owner's arms.** An arming counts only when it is the owner's. Each owner arm row of the api's audit log of the
+   day (staged each evening with action, time, actor kind and reason only) must be matched by an arm in execution's
+   journal under `env: paper` issued 0 to 60 seconds after the row (at or after it, never before, and at most 60
+   seconds later); each journal arm matches one row. Only matched arms, with execution's disarms, can make the session
+   armed: a paper arm in the journal that no owner row matches does not count. An owner arm row on the session's day
+   at or before `last_entry` with no match (execution refused it, or took it under another `env`) makes the session
+   `fail`, never `not_armed`. When the audit rows were not staged, every paper arm in the journal is read, nothing is
+   matched, and the session is at best `insufficient` (an input is missing).
    **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
    `DisarmReason`; a code it does not know is written as `OWNER`). One on the session's New York day at or before
    `last_entry` (it holds until the owner clears it) for anything but a loss `LATCH` makes the session `fail`, never
@@ -81,9 +89,7 @@ live account's rules); none of it is claimed here.
    api's audit rows of the day, staged each evening with action, time, actor kind and reason only. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
    (a restore refused after a restart, or the rows not staged) it is unexplained. `DISARMED_OWNER` is never
-   explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know. When the api's audit rows
-   hold the owner's arm issued for the window but execution's journal holds no arming that counts (execution
-   refused or never took it), the session is `fail`, not `not_armed`.
+   explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
    while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
    every full session gets a result under this record (`not_armed` included), and a session is refused while the
@@ -141,8 +147,14 @@ The codes are read from execution's `order_event@1` `rejected` row, its `reason_
 `insufficient`) unless that code alone already fails it. Every code not in the list is a defect, the codes
 QD-DEC-0005 names as defects included (`BROKER_VIEW_STALE`, `LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, the faults of
 QuantDesk's dependencies), and fails the session. An entry that did not fill with no refusal code is unexplained too.
-Every refusal, explained or not, is listed in the session report by its codes, so the owner sees each one. Every
-other difference is **unexplained**. There is no switch that widens or narrows
+Every `rejected` row of the day is read, of any intent (with a clone plan line or not) and any leg: a broker
+rejection of a protect, exit or flatten leg (`BROKER_REJECTED` and the like) is unexplained and fails the session,
+as does any unexplained refusal, whatever the paper desk did. A refusal of an entry (no `client_order_id`, or the
+`-e` leg) of a planned key is that key's refusal; a key refused more than once counts its worst (unexplained, then
+unknown, then explained). An explained refusal explains only a missing entry: when QuantDesk filled the key after
+it, the fill and the exit are compared as for any other key. Every refusal, explained or not, is listed in the
+session report by its codes (a row with no plan line as `no plan`, at its New York time), so the owner sees each one.
+Every other difference is **unexplained**. There is no switch that widens or narrows
 this: the departure QD-EXP-0003 makes from QD-DEC-0001 rule 2 is this record's rule too, because an armed desk is
 compared on what it did.
 
@@ -162,6 +174,9 @@ difference, explained only by the table below.
   exit time is **unknown** (never the clone's `exit_at`, which is the clone's own clock) and the report says so; only
   a comparison that needs the exit bar is then `unknown`: two exit reasons that cannot pair are unexplained with no
   time at all.
+- **A known exit**, on either side, is a plan in state `closed` with an `exit_reason`. Any other plan (no state,
+  `open`, `exiting`, QuantDesk's `unresolved`, or `closed` with no reason) makes that key's exit check `unknown`,
+  never "no exit" and never `same`, so the session is at best `insufficient`.
 - **The paper desk's exit**, by field name only, from `trading-lab-research@96b66c09`: its plan file
   `var/options/plans/plan_<trade_id>.json` (`src/wt/oms/options.py` lines 86 to 100, the `OptionPlan` fields at
   lines 35 to 69) gives `signal_bar`, `root`, `setup`, `side` (the key), `state`, `exit_reason` and `exit_at`; its
