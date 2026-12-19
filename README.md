@@ -73,4 +73,7 @@ and cannot reach 20 comparable sessions under the ported rules.
 `quantdesk-core` is pinned at the sha in `contracts.lock.json` (`core_sha`); its contracts are vendored under
 `src/quantdesk_research/schemas/core/`, and TCA reads core's `order_event` and `intent` through `tca/events.py`. An
 order event carries cumulative fills and no symbol or decision price, so the adapter joins the intent by `intent_id`; the
-quote at arrival comes from an optional `arrivals` file, and without it the arrival metrics are null and counted.
+quote at arrival comes from an optional `arrivals` file, and without it the arrival metrics are null and counted. TCA
+reads only the live account's rows (`accounts.py`, D-032): paper rows (`paper-main`) are rehearsal evidence and never
+feed a live evidence gate; a day of them writes no report. TCA, drift and attribution read no day of the paper
+window [`paper_from`, `live_from`) as live evidence, whatever its rows say (QD-EXP-0004 rule 4).
