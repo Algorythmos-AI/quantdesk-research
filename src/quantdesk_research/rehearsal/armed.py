@@ -18,7 +18,7 @@ NY = ZoneInfo("America/New_York")
 
 # The session's span (QD-EXP-0004 rule 2): from the previous session's close (exclusive) to this session's close
 # (inclusive), in New York time, by the staged calendar. Arms, disarms and their pages are all read over it, so an
-# evening, a weekend or a holiday before the session is the session's.
+# evening, a weekend or a holiday before the session is the session's; one after its close is the next session's.
 Span = tuple[dt.datetime, dt.datetime]
 
 
@@ -214,12 +214,13 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
         return False
     paged = {str(p.get("code")) for p in pages if isinstance(p, Mapping)}
     d = evidence.get("deliveries")
-    if isinstance(d, Mapping):
-        for rows in d.values():
-            if isinstance(rows, str):
-                return False
-            if isinstance(rows, list):
-                paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
+    if not isinstance(d, Mapping) or not isinstance(d.get("serve"), list):
+        return False  # the gateway's delivery latches not read: no standing latch can be ruled out
+    for rows in d.values():
+        if isinstance(rows, str):
+            return False
+        if isinstance(rows, list):
+            paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
     return not paged & FAULT_LATCHES
 
 
@@ -576,7 +577,7 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span,
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
             t = _utc(r.get("ts"))
-            if t is not None and in_span(t, span):
+            if t is not None and (in_span(t, span) or t.astimezone(NY).date() == day):
                 return "FAIL"
     if ev.get("reconcile_block") is True:
         return "FAIL"
