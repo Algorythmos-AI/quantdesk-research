@@ -99,7 +99,7 @@ def stage(
     lab_plans: bool = True,
     figures: dict[str, Any] | None = None,
     execution_version: str | None = "exec-48",
-    audit: list[Any] | None = None,
+    audit: list[Any] | None | str = "owner-arm",
     lab: bool = True,
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
@@ -130,7 +130,9 @@ def stage(
         ),
         "calendar.json": json.dumps(calendar_doc(D + dt.timedelta(days=7), D - dt.timedelta(days=10))) + "\n",
     }
-    if audit is not None:
+    if audit == "owner-arm":  # the api's audit row of the owner's arm that ARM (execution's journal) took
+        audit = [{"action": "arm", "ts": "2026-12-23T14:00:00Z", "actor_kind": "owner", "reason": None}]
+    if isinstance(audit, list):
         files["api-audit.jsonl"] = jl(audit)
     if not lab:
         del files["lab.jsonl"]
@@ -270,7 +272,7 @@ def test_a_refused_entry_the_paper_desk_filled(
 
 def test_not_armed_under_env_live(tmp_path: Path, repo_root: Path) -> None:
     root = registry(tmp_path, repo_root)
-    stage(tmp_path / "in", control=[{**ARM, "env": "live"}])
+    stage(tmp_path / "in", control=[{**ARM, "env": "live"}], audit=[])
     assert go(tmp_path, root) == 8
     assert result(tmp_path) == {
         "experiment": "QD-EXP-0004",
@@ -357,9 +359,12 @@ def test_legs_are_told_by_client_order_id_not_by_intent(
         ev("fill", 7, "p1", "2026-12-23T15:20:01Z", "2026-12-23T15:20:00Z"),
     ]
     stage(tmp_path / "in", orders=rows)  # QuantDesk's plan says `time`; only the stop filled, at another bar
-    assert go(tmp_path, root, all_pass, monkeypatch) == 3  # no fill on -x or -f: the time is unknown, same reason
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1  # the exit leg's broker rejection is scanned: unexplained
     doc = result(tmp_path)
-    assert doc["refusals"] == [] and [r["status"] for r in doc["runs"]] == ["unknown"]
+    assert doc["refusals"] == [
+        {"chain": "chain 1", "bar": "10:29", "codes": ["BROKER_REJECTED"], "status": "unexplained"}
+    ]
+    assert [r["status"] for r in doc["runs"]] == ["unknown"]  # no fill on -x or -f: the time is unknown, same reason
 
 
 FLATTEN = {
@@ -562,7 +567,13 @@ def audit_row(action: str, ts: str, actor: str = "owner", reason: str | None = N
         ([audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("disarm", "2026-12-23T15:00:00Z", reason="OWNER")], 0),
         ([audit_row("arm", "2026-12-23T14:00:00Z")], 1),  # no owner disarm: a refused restore
         (None, 1),  # the audit rows not staged
-        ([audit_row("disarm", "2026-12-23T15:00:00Z", actor="execution", reason="LATCH")], 1),  # not the owner's
+        (
+            [
+                audit_row("arm", "2026-12-23T14:00:00Z"),
+                audit_row("disarm", "2026-12-23T15:00:00Z", "execution", "LATCH"),
+            ],
+            1,
+        ),  # not the owner's
     ],
 )
 def test_not_armed_is_explained_only_after_the_owners_own_disarm(
@@ -654,7 +665,117 @@ def test_no_arm_anywhere_is_not_armed(tmp_path: Path, repo_root: Path) -> None:
     assert go(tmp_path, root) == 8
 
 
-def test_an_owners_live_arm_is_not_armed_here(tmp_path: Path, repo_root: Path) -> None:
+def test_an_owners_arm_taken_under_env_live_is_not_matched_and_fails(tmp_path: Path, repo_root: Path) -> None:
     root = registry(tmp_path, repo_root)
     stage(tmp_path / "in", control=[{**ARM, "env": "live"}], audit=[audit_row("arm", "2026-12-23T14:00:00Z")])
-    assert go(tmp_path, root) == 8
+    assert go(tmp_path, root) == 1
+
+
+def test_a_fill_after_an_explained_refusal_is_still_compared(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MAX_POSITIONS refused the first try, a later try filled: the fill and exit are compared (here they differ)."""
+    root = registry(tmp_path, repo_root)
+    lab = {**KEY, "state": "closed", "filled": True, "exit_reason": "target", "exit_at": "2026-12-23T10:31:00-05:00"}
+    rows = [*refused(["MAX_POSITIONS"], "2026-12-23T15:04:10Z"), *[{**r, "seq": r["seq"] + 10} for r in traded()]]
+    stage(tmp_path / "in", orders=rows, lplan=lab)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    doc = result(tmp_path)
+    assert [r["kind"] for r in doc["runs"]] == ["exit"] and doc["refusals"][0]["status"] == "explained"
+
+
+def test_a_refusal_of_an_intent_with_no_plan_line_is_scanned(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    other = "qd-options_clone-20261223-00000000000000aa"
+    rows = [*traded(), *[{**r, "intent_id": other, "seq": r["seq"] + 30} for r in refused(["PAGE_LOST"])]]
+    stage(tmp_path / "in", orders=rows)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 1
+    assert result(tmp_path)["refusals"] == [
+        {"chain": "no plan", "bar": "10:04", "codes": ["PAGE_LOST"], "status": "unexplained"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cplan_over", "lplan_over"),
+    [
+        ({}, {"state": None, "exit_reason": None, "exit_at": None}),  # a paper plan with nothing: never "no exit"
+        ({"state": "unresolved", "exit_reason": ""}, {"state": "open", "exit_reason": "", "exit_at": ""}),
+        ({"state": "exiting"}, {}),  # QuantDesk not closed: unknown even with a reason
+        ({}, {"state": "open"}),  # the paper desk not closed: unknown even with a reason
+    ],
+)
+def test_only_a_closed_plan_with_a_reason_is_a_known_exit(
+    tmp_path: Path,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cplan_over: dict[str, Any],
+    lplan_over: dict[str, Any],
+) -> None:
+    root = registry(tmp_path, repo_root)
+    cplan = {
+        **KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T10:30:12-05:00",
+        "entry_id": I1,
+        "exit_ids": [],
+        "protect_id": "",
+        **cplan_over,
+    }
+    lab = {**KEY, "state": "closed", "filled": True, "exit_reason": "time", "exit_at": "2026-12-23T10:31:00-05:00"}
+    stage(tmp_path / "in", cplan=cplan, lplan={**lab, **lplan_over})
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    assert [r["status"] for r in result(tmp_path)["runs"]] == ["unknown"]
+
+
+def paper_arm(issued: str, expires: str) -> dict[str, Any]:
+    return {**ARM, "issued_at": issued, "expires_at": expires}
+
+
+@pytest.mark.parametrize(
+    ("control", "audit", "code"),
+    [
+        # the morning arm refused, a later one taken at 15:00 New York: the refused one fails the session
+        (
+            [paper_arm("2026-12-23T20:00:00Z", "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("arm", "2026-12-23T20:00:00Z")],
+            1,
+        ),
+        # a short arm before 10:00 that expires, its re-arm refused: fails
+        (
+            [paper_arm("2026-12-23T14:00:00Z", "2026-12-23T14:50:00Z")],
+            [audit_row("arm", "2026-12-23T14:00:00Z"), audit_row("arm", "2026-12-23T14:55:00Z")],
+            1,
+        ),
+        # taken within 60 s after the row: matched
+        ([paper_arm("2026-12-23T14:00:30Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 0),
+        # issued before the row, or more than 60 s after it: not the owner's arm, unmatched
+        ([paper_arm("2026-12-23T13:59:50Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 1),
+        ([paper_arm("2026-12-23T14:01:01Z", "2026-12-23T21:30:00Z")], [audit_row("arm", "2026-12-23T14:00:00Z")], 1),
+        # a paper arm in the journal with no owner arm in the api's rows does not count: not_armed
+        ([paper_arm("2026-12-23T14:00:00Z", "2026-12-23T21:30:00Z")], [], 8),
+    ],
+)
+def test_every_owner_arm_before_the_last_entry_must_be_taken_on_paper(
+    tmp_path: Path,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: list[Any],
+    audit: list[Any],
+    code: int,
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", control=control, audit=audit)
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+
+
+def test_without_the_api_audit_rows_no_session_passes(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", audit=None)
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3

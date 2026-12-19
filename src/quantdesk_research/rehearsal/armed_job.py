@@ -195,21 +195,41 @@ def score(
     refusals: list[dict[str, Any]] = []
     refusal_of: dict[tuple[str, ...], str] = {}
     roots_seen = sorted({k[0] for k in qd_sent})
-    for k in sorted(qd_sent):
-        for o in (o for o in entry_rows[k] if o.get("event") == "rejected"):
-            got, complete = _codes(o)
-            at = _ts(o.get("ts"))
-            here = explained_at(
-                explained,
-                owner_disarmed=at is not None and owner_disarmed_before(audit, at),
-                execution_version=version,
-                latch_builds=LATCH_BUILDS,
-            )
-            st = refusal_status(got, here, complete=complete)
+    key_of = {str(cplan[k]["entry_id"]): k for k in qd_sent}
+    refused_runs: list[str] = []
+    # Every `rejected` row of the day, any intent and any leg, with a clone plan line or not; only a refusal of the
+    # entry (no client_order_id, or the -e leg) of a planned key is that key's refusal.
+    rejected_rows = (o for o in orders if o.get("event") == "rejected")
+    for o in sorted(rejected_rows, key=lambda o: (str(o.get("ts")), o.get("seq") or 0)):
+        k = key_of.get(str(o.get("intent_id")))
+        got, complete = _codes(o)
+        at = _ts(o.get("ts"))
+        here = explained_at(
+            explained,
+            owner_disarmed=at is not None and owner_disarmed_before(audit, at),
+            execution_version=version,
+            latch_builds=LATCH_BUILDS,
+        )
+        st = refusal_status(got, here, complete=complete)
+        if st == "unexplained":
+            refused_runs = ["unexplained"]  # any unexplained refusal fails, whatever the paper desk did
+        if k is not None and _leg(o) in ("", "e"):
             refusal_of[k] = max(refusal_of.get(k, st), st, key=WORST.index)  # the worst refusal of the key counts
-            refusals.append({"chain": f"chain {roots_seen.index(k[0]) + 1}", "bar": k[1], "codes": got, "status": st})
+            where = {"chain": f"chain {roots_seen.index(k[0]) + 1}", "bar": k[1]}
+        else:
+            where = {"chain": "no plan" if k is None else f"chain {roots_seen.index(k[0]) + 1}", "bar": _ny_hhmm(o)}
+        refusals.append({**where, "codes": got, "status": st})
+    # An arming counts only when it is the owner's: every owner arm row of the api's audit log before `last_entry`
+    # must be taken by execution under `env: paper` (issued at or after the row, within ARM_MATCH), and only those
+    # taken arms (with execution's disarms) can make the session armed. Without the audit rows nothing is matched.
+    matched, unmatched = _arms_taken(audit, control, day)
     try:
-        armed = arming(control, day, FIRST_ENTRY, LAST_ENTRY)
+        armed = arming(
+            [r for r in control if not (isinstance(r, Mapping) and r.get("type") == "arm")] + matched,
+            day,
+            FIRST_ENTRY,
+            LAST_ENTRY,
+        )
         fault = disarms(
             control,
             dt.datetime.combine(day, LAST_ENTRY, NY),
@@ -220,10 +240,9 @@ def score(
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
     if fault == "fault":
         doc["disarm"] = "fault"
-    elif armed == "none" and _arm_not_taken(audit, control, day):
+    elif unmatched:
         fault = "fault"
         doc["disarm"] = "arm_not_taken"
-    refused_runs = ["unexplained"] if "unexplained" in refusal_of.values() else []
     if armed == "none" and fault != "fault":
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base))
@@ -235,7 +254,7 @@ def score(
     codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
     codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
     diffs: list[Diff] = []
-    missing_input = lplans is None
+    missing_input = lplans is None or audit is None
     if lplans is None:
         notes.append("the paper desk's plans were not staged: its fills and exits are unknown")
     facts = session_facts(journal, day)
@@ -261,7 +280,8 @@ def score(
     roots = sorted({k[0] for k in lab_keys | qd_sent})
     chain = {r: f"chain {i + 1}" for i, r in enumerate(roots)}
     for r in refusals:  # renumbered over both desks' roots
-        r["chain"] = chain[roots_seen[int(r["chain"].split()[1]) - 1]]
+        if r["chain"].startswith("chain "):
+            r["chain"] = chain[roots_seen[int(r["chain"].split()[1]) - 1]]
     decisions: dict[str, list[dt.datetime]] = {}
     for k in lab_keys | qd_sent:
         decisions.setdefault(k[0], []).append(_bar_time(day, k[1]))
@@ -287,7 +307,7 @@ def score(
         if k in qd_sent and k not in lab_keys:
             add(k, "entry", "unexplained")  # QuantDesk only
             continue
-        if rejected:
+        if rejected and not qd_filled:  # an explained refusal explains only a missing entry
             st = refusal_of[k]
             if lab_filled is None:
                 st = "unexplained" if st == "unexplained" else "unknown"
@@ -350,16 +370,15 @@ def _exit(
     if qr is not None and qt is None:
         notes.append(f"{k[1]}: no broker fill time journaled for QuantDesk's exit: only its reason is compared")
     sent = any(o.get("event") == "sent" for o in rows) and not fills
-    # Whether the paper desk exited is its plan's state and reason, never whether a time is there: a closed plan
-    # with no reason, or a reason with no time, is unknown where the comparison needs it.
+    # Whether a desk exited is its plan's state and reason, never whether a time is there. Only `closed` with a reason
+    # is a known exit; any other state (no state, `open`, `exiting`, QuantDesk's `unresolved`) or no reason is
+    # unknown on that side, and so is the exit check.
     lr = str(lab.get("exit_reason") or "") or None
     lt = _ts(lab.get("exit_at"))
-    if qr is None and qd.get("state") == "closed":
-        notes.append(f"{k[1]}: QuantDesk's plan is closed with no exit reason: unknown")
-        return "unknown", exit_bar(lt) if lt else None
-    if lr is None and lab.get("state") == "closed":
-        notes.append(f"{k[1]}: the paper desk's plan is closed with no exit reason: unknown")
-        return "unknown", exit_bar(qt) if qt else None
+    for side, plan, reason in (("QuantDesk's", qd, qr), ("the paper desk's", lab, lr)):
+        if plan.get("state") != "closed" or reason is None:
+            notes.append(f"{k[1]}: {side} plan is not closed with an exit reason ({plan.get('state')}): unknown")
+            return "unknown", exit_bar(qt) if qt else (exit_bar(lt) if lt else None)
     expiry = qd.get("expiry")
     q, lab_exit = (qr, qt), (lr, lt)
     if isinstance(expiry, str) and expiry:
@@ -371,29 +390,43 @@ def _exit(
     return st, at
 
 
-def _arm_not_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date) -> bool:
-    """The api recorded the owner's arm on `day` (the latest owner arm or disarm row before `last_entry` is an arm) but
-    execution's journal holds no arm record issued that New York day, under any env: execution refused or never took
-    it. An arm execution took under another env is not this record's and is never this."""
-    cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
+ARM_MATCH = dt.timedelta(seconds=60)
+
+
+def _ny_hhmm(o: Mapping[str, Any]) -> str:
+    t = _ts(o.get("ts"))
+    return t.astimezone(NY).strftime("%H:%M") if t is not None else "unknown"
+
+
+def _arms_taken(audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date) -> tuple[list[Any], bool]:
+    """The journal's paper arms that are the owner's, and whether an owner arm went untaken. Each owner arm row of the
+    api's audit log on `day` at or before `last_entry` is matched by a journal arm under `env: paper` issued at or
+    after the row and within ARM_MATCH of it; a row with none is untaken (execution refused it, or took it under
+    another env). A journal arm no row matches is not counted. With no audit rows staged every paper arm is read, and
+    the caller makes the session at best `insufficient` (an input is missing)."""
     if audit is None:
-        return False
-    rows = []
+        return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False
+    cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
+    arms = []
+    for r in control:
+        if isinstance(r, Mapping) and r.get("type") == "arm" and r.get("env") == "paper":
+            t = _ts(r.get("issued_at"))
+            if t is not None:
+                arms.append((t, r))
+    matched: list[Any] = []
+    unmatched = False
     for r in audit:
         t = _ts(r.get("ts")) if isinstance(r, Mapping) else None
         if t is None:
-            return False
-        if r.get("actor_kind") == "owner" and r.get("action") in ("arm", "disarm") and t.astimezone(NY).date() == day:
-            rows.append((t, r["action"]))
-    before = sorted(x for x in rows if x[0] <= cutoff)
-    if not before or before[-1][1] != "arm":
-        return False
-    for r in control:
-        if isinstance(r, Mapping) and r.get("type") == "arm":
-            t = _ts(r.get("issued_at"))
-            if t is not None and t.astimezone(NY).date() == day:
-                return False
-    return True
+            raise JobRefused(A_ERROR, "the api's audit rows cannot be read")
+        if r.get("actor_kind") != "owner" or r.get("action") != "arm":
+            continue
+        took = [a for at, a in arms if t <= at <= t + ARM_MATCH and a not in matched]
+        if took:
+            matched.append(took[0])
+        elif t.astimezone(NY).date() == day and t <= cutoff:
+            unmatched = True
+    return matched, unmatched
 
 
 def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any]) -> None:
