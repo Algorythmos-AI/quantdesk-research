@@ -360,8 +360,9 @@ def test_paper_figures_sha256_is_a_hash_and_set_before_acceptance(
     assert ("bad-paper-figures-sha256" in codes(root)) is bad
 
 
-def test_qd_exp_0004_names_its_figures_only_by_a_hash_still_unset(repo_root: Path) -> None:
+def test_qd_exp_0004_names_its_figures_only_by_a_hash_unset_while_proposed(repo_root: Path) -> None:
     records, _ = load_records(repo_root)
     rec = next(r for r in records if r.id == "QD-EXP-0004")
-    assert "paper_figures_sha256" in rec.meta and rec.meta["paper_figures_sha256"] is None
+    assert "paper_figures_sha256" in rec.meta
+    assert (rec.meta["paper_figures_sha256"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
     assert "nonce" in rec.body
