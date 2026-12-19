@@ -4,6 +4,7 @@ execution differences listed under their headings, and no forbidden phrase in an
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -234,6 +235,24 @@ def _live_from(rec: Record) -> list[Issue]:
     return []
 
 
+def _r1_ceiling(rec: Record) -> list[Issue]:
+    """`r1_protect_ceiling_s` is the owner's ceiling on a fill's seconds from its fill to its stop resting at the
+    broker (R1): null until he sets it at acceptance, then a positive number, and never null on an ACCEPTED record.
+    Research never picks it."""
+    if rec.id != WINDOW_RECORD:
+        return []
+    if "r1_protect_ceiling_s" not in rec.meta:
+        return [Issue("bad-r1-ceiling", rec.id, "the key is required")]
+    v = rec.meta["r1_protect_ceiling_s"]
+    if v is None:
+        if rec.status == Status.ACCEPTED.value:
+            return [Issue("bad-r1-ceiling", rec.id, "accepted with no ceiling")]
+        return []
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return [Issue("bad-r1-ceiling", rec.id, "not a positive number of seconds")]
+    return []
+
+
 def explained_refusals(records: Iterable[Record], decision_id: str = REFUSALS_RECORD) -> frozenset[str]:
     """The execution reason codes that make a gateway refusal an explained difference: only from the decision record
     when it is ACCEPTED (none otherwise), matched by exact upper-case name."""
@@ -300,6 +319,7 @@ def validate_repo(root: Path) -> list[Issue]:
         issues += _refusals(r)
         issues += _figures_hash(r)
         issues += _live_from(r)
+        issues += _r1_ceiling(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]
