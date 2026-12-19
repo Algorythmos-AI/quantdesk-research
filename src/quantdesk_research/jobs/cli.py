@@ -482,7 +482,7 @@ def _rehearse(
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
             return R_REPORT
-    # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2; QD-DEC-0005's safety difference is its
+    # QD-EXP-0003's switch strikes only its departure from QD-DEC-0001 rule 2; QD-DEC-0004's safety difference is its
     # own registration, recognised while that record is ACCEPTED and not before
     safety = next(
         (decision_changes(records, SAFETY_RECORD) for r in records if r.id == SAFETY_RECORD and r.status == "ACCEPTED"),

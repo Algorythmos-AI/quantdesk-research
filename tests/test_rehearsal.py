@@ -772,7 +772,7 @@ def test_a_struck_departure_explains_nothing(tmp_path: Path, repo_root: Path) ->
 
 
 PAGE_LOST_RECORD = """---
-id: QD-DEC-0005
+id: QD-DEC-0004
 title: A lost critical page turns the options clone's entries off for the day
 status: {status}
 date: '2026-12-19'
@@ -790,13 +790,8 @@ Text.
 
 
 def with_page_lost(root: Path, status: str) -> Path:
-    """The registry copy with QD-DEC-0005 at `status` (and a QD-DEC-0004 when the copy has none, so the sequence holds)."""
-    dec = root / "registry" / "records" / "decisions"
-    if not (dec / "QD-DEC-0004.md").exists():
-        (dec / "QD-DEC-0004.md").write_text(
-            "---\nid: QD-DEC-0004\ntitle: Reserved\nstatus: PROPOSED\ndate: '2026-12-19'\n---\n\nText.\n"
-        )
-    p = dec / "QD-DEC-0005.md"
+    """The registry copy with QD-DEC-0004 at `status` (the real record when the copy holds it)."""
+    p = root / "registry" / "records" / "decisions" / "QD-DEC-0004.md"
     text = p.read_text() if p.exists() else PAGE_LOST_RECORD
     p.write_text(re.sub(r"^status: \S+$", f"status: {status}", text, count=1, flags=re.M))
     return root
