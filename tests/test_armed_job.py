@@ -70,6 +70,25 @@ def traded(exit_leg: str = "x1", exit_filled_at: str | None = "2026-12-23T15:30:
     ]
 
 
+def protected_day() -> list[Any]:
+    """`traded()` as execution #47 journals it whole: every send answered, the stop seen resting (`protected`, with the
+    stop's client_order_id) and cancelled once the exit filled, each send's order type staged (R1 to R4 read these)."""
+    return [
+        ev("intent_received", 2, None, "2026-12-23T15:04:20Z"),
+        ev("sent", 3, "e1", "2026-12-23T15:04:21Z", order_type="limit"),
+        ev("broker_response", 4, "e1", "2026-12-23T15:04:21.5Z", broker_status="accepted"),
+        ev("fill", 5, "e1", "2026-12-23T15:04:31Z", "2026-12-23T15:04:30Z", broker_status="filled"),
+        ev("sent", 6, "p1", "2026-12-23T15:04:32Z", order_type="stop"),
+        ev("broker_response", 7, "p1", "2026-12-23T15:04:33Z", broker_status="new"),
+        ev("protected", 8, "p1", "2026-12-23T15:04:36Z", broker_status="new"),
+        ev("sent", 9, "x1", "2026-12-23T15:30:05Z", order_type="limit"),
+        ev("broker_response", 10, "x1", "2026-12-23T15:30:05.4Z", broker_status="accepted"),
+        ev("fill", 11, "x1", "2026-12-23T15:30:11Z", "2026-12-23T15:30:10Z", broker_status="filled"),
+        ev("cancel_requested", 12, "p1", "2026-12-23T15:30:12Z"),
+        ev("cancel_confirmed", 13, "p1", "2026-12-23T15:30:13Z", broker_status="canceled"),
+    ]
+
+
 def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
     """A copy of the registry with QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 accepted and the figures named (the real
     records are never edited here)."""
@@ -105,6 +124,7 @@ def stage(
     audit: list[Any] | str | None = "owner-arm",
     lab: bool = True,
     snapshots: list[Any] | str | None = "paper",
+    evidence: Any = None,
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
     base.mkdir(parents=True)
@@ -151,6 +171,8 @@ def stage(
         snapshots = [{"env": "paper", "n": 412}]
     if isinstance(snapshots, list):
         files["api-snapshots.jsonl"] = jl(snapshots)
+    if evidence is not None:  # execution's R1-R5 evidence (infra #141): one JSON line, or anything else as given
+        files["execution-evidence.json"] = (evidence if isinstance(evidence, str) else json.dumps(evidence)) + "\n"
     if not lab:
         del files["lab.jsonl"]
     if lab_plans:
@@ -193,7 +215,7 @@ def all_pass(base: Path) -> dict[str, str]:
 
 def go(tmp_path: Path, root: Path, robust: Any = all_pass, monkeypatch: pytest.MonkeyPatch | None = None) -> int:
     if monkeypatch is not None:
-        monkeypatch.setattr(armed_job, "robustness_unstaged", robust)
+        monkeypatch.setattr(armed_job, "robustness_staged", robust)
     args = ["--data", str(tmp_path / "in"), "--out", str(tmp_path / "out"), "--root", str(root)]
     return job_main([*args, "armed", "--date", D.isoformat()], now=NOW)
 
@@ -245,6 +267,67 @@ def test_insufficient_while_r1_to_r5_inputs_are_not_staged(tmp_path: Path, repo_
     stage(tmp_path / "in")
     assert go(tmp_path, root) == 3
     assert result(tmp_path)["checks"]["R1"] == "UNKNOWN" and result(tmp_path)["verdict"] == "insufficient"
+
+
+EVIDENCE_CLEAN: dict[str, Any] = {
+    "eod": {
+        "date": "2026-12-23",
+        "ran_at": "2026-12-23T21:45:02Z",
+        "compared": 2,
+        "mismatches": 0,
+        "orphans": 0,
+        "code": "OK",
+    },
+    "reconcile_block": False,
+    "latch_unprotected": None,
+    "pager_check": {"ny_date": "2026-12-23", "channels": {"telegram": "accepted", "pushover": "accepted"}},
+    "pages": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "check", "want", "code"),
+    [
+        (
+            {**EVIDENCE_CLEAN, "latch_unprotected": {"code": "UNPROTECTED", "at": "2026-12-23T15:10:00Z"}},
+            "R1",
+            "FAIL",
+            1,
+        ),
+        ({**EVIDENCE_CLEAN, "reconcile_block": True}, "R4", "FAIL", 1),
+        ({**EVIDENCE_CLEAN, "eod": {**EVIDENCE_CLEAN["eod"], "orphans": 2}}, "R3", "FAIL", 1),
+        (
+            {**EVIDENCE_CLEAN, "pager_check": {"ny_date": "2026-12-23", "channels": {"telegram": "refused"}}},
+            "R5",
+            "FAIL",
+            1,
+        ),
+        (EVIDENCE_CLEAN, "R5", "UNKNOWN", 3),  # no page's channel is recorded: R5 never passes yet
+        (EVIDENCE_CLEAN, "R4", "PASS", 3),
+        (EVIDENCE_CLEAN, "R1", "PASS", 3),
+        (EVIDENCE_CLEAN, "R2", "PASS", 3),
+        (EVIDENCE_CLEAN, "R3", "PASS", 3),
+        ("not json", "R1", "UNKNOWN", 3),
+    ],
+)
+def test_r1_to_r5_are_read_from_the_staged_evidence(
+    tmp_path: Path, repo_root: Path, evidence: Any, check: str, want: str, code: int
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", orders=protected_day(), evidence=evidence)
+    assert go(tmp_path, root) == code
+    assert result(tmp_path)["checks"][check] == want
+
+
+def test_r4_without_the_end_of_day_result_is_unknown_before_execution_47_and_fail_on_a_build_that_writes_it(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    stage(tmp_path / "in", orders=protected_day(), evidence={**EVIDENCE_CLEAN, "eod": None})
+    assert go(tmp_path, root) == 3 and result(tmp_path)["checks"]["R4"] == "UNKNOWN"
+    monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({D48}))
+    shutil.rmtree(tmp_path / "out")
+    assert go(tmp_path, root) == 1 and result(tmp_path)["checks"]["R4"] == "FAIL"
 
 
 def test_fail_an_exit_with_another_reason(tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,7 +806,7 @@ def test_an_early_insufficient_still_lists_and_fails_on_its_refusals(
     root2 = registry(tmp_path / "b", repo_root)
     stage(tmp_path / "b" / "in", orders=refused(["MAX_POSITIONS"]), cplan=REFUSED_PLAN, lab=False)
     args = ["--data", str(tmp_path / "b" / "in"), "--out", str(tmp_path / "b" / "out"), "--root", str(root2)]
-    monkeypatch.setattr(armed_job, "robustness_unstaged", all_pass)
+    monkeypatch.setattr(armed_job, "robustness_staged", all_pass)
     assert job_main([*args, "armed", "--date", D.isoformat()], now=NOW) == 3
 
 
