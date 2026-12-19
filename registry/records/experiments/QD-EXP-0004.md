@@ -73,13 +73,14 @@ live account's rules); none of it is claimed here.
    typed here). Armed means an arming that counts covers that window: issued at or before `first_entry`, expiring
    after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
    is `not_armed`: recorded, not scored, and not a pass.
-   **Owner's arms.** An arming counts only when it is the owner's. Each owner arm row of the api's audit log of the
-   day (staged each evening with action, time, actor kind, reason, and an arm record's `issued_at` and `env` only)
+   **Owner's arms.** An arming counts only when it is the owner's. Each owner arm row of the api's audit log from the
+   previous session's close to this session's close, by the staged calendar in New York time (so an arm issued the
+   evening before is read; staged each evening with action, time, actor kind, reason, and an arm record's `issued_at` and `env` only)
    must be matched by an arm in execution's journal under `env: paper` with the identical `issued_at`: the api writes
    the arm's `issued_at` to the second and execution journals the record unchanged, while the row's own time carries
    microseconds. A row staged without `issued_at` is matched on its own time cut to the second; a row whose staged
    `env` is not paper is never matched. Each journal arm matches at most one row. Only matched arms, with execution's disarms, can make the session
-   armed: a paper arm in the journal that no owner row matches does not count. An owner arm row on the session's day
+   armed: a paper arm in the journal that no owner row matches does not count. An owner arm row of that span
    at or before `last_entry` with no match (execution refused it, or took it under another `env`) makes the session
    `fail`, never `not_armed`. When the audit rows were not staged, every paper arm in the journal is read, nothing is
    matched, and the session is at best `insufficient` (an input is missing).

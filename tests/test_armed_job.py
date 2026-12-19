@@ -909,6 +909,18 @@ MORNING = "2026-12-23T14:00:00Z"  # 09:00 New York, to the second, as the api wr
         ),
         # a paper arm in the journal with no owner arm in the api's rows does not count: not_armed
         ([paper_arm(MORNING, "2026-12-23T21:30:00Z")], [], 8),
+        # the owner armed the evening before (19:30 New York, staged from the previous close): taken, a pass
+        (
+            [paper_arm("2026-12-23T00:30:00Z", "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T00:30:00.412000Z")],
+            0,
+        ),
+        # the evening-before arm refused (execution took none): it fails the session like a morning one
+        (
+            [paper_arm(MORNING, "2026-12-23T21:30:00Z")],
+            [audit_row("arm", "2026-12-23T00:30:00.412000Z"), audit_row("arm", "2026-12-23T14:00:00.734512Z")],
+            1,
+        ),
     ],
 )
 def test_every_owner_arm_before_the_last_entry_must_be_taken_on_paper(
