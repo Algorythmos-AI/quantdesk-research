@@ -10,9 +10,12 @@ for R6 and `sources` for the files read).
 Output: <out>/armed/options_clone/<day>.json, written once. It names differences by chain number, bar and status, and
 refusals by their codes: never a symbol, price, figure or account.
 
-Exit: 0 pass, 1 fail, 3 insufficient, 8 not_armed (each writes the result); 6 not a full session (nothing written);
-2 refused (a record not ACCEPTED, the figures' hash not written, before the first session, already scored or a later
-day scored); 4 an input missing or unreadable."""
+Exit: 0 pass, 1 fail, 3 insufficient, 8 not_armed (each writes the result); 7 closed: the first full session from
+`superseded_from` on, while the record `superseded_by` names is ACCEPTED, writes the closing report with no verdict;
+6 not a full session (nothing written); 2 refused (a record not ACCEPTED, the figures' hash not written, before the
+first session, already scored, a later day scored, or the experiment already closed); 4 an input missing or
+unreadable, or an earlier armed day with no result (sessions are scored in order: an earlier day staged with a paper
+arming must have its result first)."""
 
 from __future__ import annotations
 
@@ -26,13 +29,16 @@ from typing import Any
 from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
 from quantdesk_research.rehearsal.armed import (
     EXPERIMENT,
+    LATCH_BUILDS,
     NY,
     ArmedError,
     Diff,
+    armed_at,
     arming,
     cascade,
     exit_bar,
     exit_status,
+    explained_at,
     gate,
     r6,
     refusal_status,
@@ -51,8 +57,14 @@ ENGINE = "options_clone"
 # The clone's entry window, `day.first_entry` and `day.last_entry` of config/options_clone.yaml at the clone commit
 # research pins (4f2ccbf): read from that pin, never chosen here.
 FIRST_ENTRY, LAST_ENTRY = dt.time(10, 0), dt.time(14, 30)
-A_PASS, A_FAIL, A_REFUSED, A_INSUFFICIENT, A_ERROR, A_NOT_A_SESSION, A_NOT_ARMED = 0, 1, 2, 3, 4, 6, 8
-EXIT_OF = {"pass": A_PASS, "fail": A_FAIL, "insufficient": A_INSUFFICIENT, "not_armed": A_NOT_ARMED}
+A_PASS, A_FAIL, A_REFUSED, A_INSUFFICIENT, A_ERROR, A_NOT_A_SESSION, A_CLOSED, A_NOT_ARMED = 0, 1, 2, 3, 4, 6, 7, 8
+EXIT_OF = {
+    "pass": A_PASS,
+    "fail": A_FAIL,
+    "insufficient": A_INSUFFICIENT,
+    "not_armed": A_NOT_ARMED,
+    "closed": A_CLOSED,
+}
 REQUIRED = (
     "manifest.json",
     "calendar.json",
@@ -111,6 +123,15 @@ def score(
     rec = next(r for r in records if r.id == EXPERIMENT)
     if day < dt.date.fromisoformat(str(rec.meta["first_session"])):
         raise JobRefused(A_REFUSED, f"{day.isoformat()} is before the first armed session")
+    since = rec.meta.get("superseded_from")
+    closing = since is not None and day >= dt.date.fromisoformat(str(since))
+    if closing:
+        successor = next((r for r in records if r.id == rec.meta.get("superseded_by")), None)
+        if successor is None or successor.status != "ACCEPTED":
+            raise JobRefused(
+                A_REFUSED,
+                f"{EXPERIMENT} names {rec.meta.get('superseded_by')} as its successor, not ACCEPTED: no close",
+            )
     missing = [n for n in REQUIRED if not (base / n).is_file()]
     if missing:
         raise JobRefused(A_ERROR, "input missing: " + ", ".join(missing))
@@ -135,6 +156,8 @@ def score(
         raise JobRefused(A_ERROR, f"the staged inputs cannot be read ({type(e).__name__})") from None
     if cal.kind(day) != "full":
         raise JobRefused(A_NOT_A_SESSION, f"{day.isoformat()} is not a full session ({cal.kind(day)})")
+    if closing:
+        return {"experiment": EXPERIMENT, "day": day.isoformat(), "experiment_state": "closed", "verdict": "closed"}
     try:
         armed = arming(control, day, FIRST_ENTRY, LAST_ENTRY)
     except ArmedError as e:
@@ -146,6 +169,8 @@ def score(
     checks["R6"], r6_fields = r6(manifest.get("figures"), sha)
     notes: list[str] = []
     explained = explained_refusals(records)
+    version = manifest.get("execution_version")
+    version = version if isinstance(version, str) and version else None
     accepted = {r.id for r in records if r.status == "ACCEPTED"}
     codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
     codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
@@ -203,7 +228,14 @@ def score(
             o = rejected[-1]
             full = o.get("reason_codes")
             got = [str(c) for c in full] if isinstance(full, list) else [str(o.get("reason_code"))]
-            st = refusal_status(got, explained, complete=isinstance(full, list))
+            at = _ts(o.get("ts"))
+            here = explained_at(
+                explained,
+                armed_now=at is None or armed_at(control, at),  # no time: read as inside the arming (fail closed)
+                execution_version=version,
+                latch_builds=LATCH_BUILDS,
+            )
+            st = refusal_status(got, here, complete=isinstance(full, list))
             if lab_filled is None:
                 st = "unexplained" if st == "unexplained" else "unknown"
             if lab_filled is not False or st == "unexplained":
@@ -251,7 +283,9 @@ def _exit(
     notes: list[str],
 ) -> tuple[str, dt.datetime | None]:
     """One key's exits: QuantDesk's time from the broker's fill of the closing order (the protect leg for
-    `broker-stop`), its plan's `exit_at` only where none is journaled (noted); the paper desk's from its poll."""
+    `broker-stop`), `unknown` where none is journaled (never the plan's `exit_at`); the paper desk's from its poll.
+    A `flatten` reads the contract's expiry date from the plan: expiring that day it is `expiry_cutoff`, else
+    `flat_deadline`; with no expiry staged, both readings must agree or the comparison is `unknown`."""
     qr = str(qd.get("exit_reason") or "") or None
     ids = [str(qd.get("protect_id"))] if qr == "broker-stop" else [str(i) for i in qd.get("exit_ids") or []]
     fills = [o for i in ids for o in by_intent.get(i, []) if o.get("event") in ("fill", "partial_fill")]
@@ -261,14 +295,54 @@ def _exit(
         if qt is None:
             return "unknown", None  # a fill without the broker's time
     elif qr is not None:
-        qt = _ts(qd.get("exit_at"))
-        notes.append(f"{k[1]}: QuantDesk's exit time from its plan, no broker fill time journaled")
+        notes.append(f"{k[1]}: no broker fill time journaled for QuantDesk's exit: unknown")
+        return "unknown", None
     sent = bool(ids) and not fills
     lr = str(lab.get("exit_reason") or "") or None
     lt = _ts(lab.get("exit_at"))
-    st, _ = exit_status((qr if qt else None, qt), (lr if lt else None, lt), codes, collared_unfilled=sent)
+    expiry = qd.get("expiry")
+    q, lab_exit = (qr if qt else None, qt), (lr if lt else None, lt)
+    if isinstance(expiry, str) and expiry:
+        st, _ = exit_status(q, lab_exit, codes, collared_unfilled=sent, expires_today=expiry == day.isoformat())
+    else:
+        readings = {exit_status(q, lab_exit, codes, collared_unfilled=sent, expires_today=e)[0] for e in (True, False)}
+        st = readings.pop() if len(readings) == 1 else "unknown"
     at = exit_bar(qt) if qt else (exit_bar(lt) if lt else None)
     return st, at
+
+
+def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any]) -> None:
+    """Sessions are scored in order (QD-EXP-0004 rule 3, as QD-EXP-0003 rule 4): every earlier day, from the first
+    session, staged with an arming under `env: paper` that touches it must have a readable result before `day` is
+    scored. A day QD-EXP-0003 scored (no paper arming) is not this experiment's."""
+    rec = next((r for r in records if getattr(r, "id", None) == EXPERIMENT), None)
+    try:
+        first = dt.date.fromisoformat(str(rec.meta["first_session"])) if rec is not None else None
+    except (KeyError, ValueError):
+        first = None
+    if first is None or not staged.is_dir():
+        return  # the gate refuses these
+    for d_dir in sorted(staged.iterdir()):
+        try:
+            d = dt.date.fromisoformat(d_dir.name)
+        except ValueError:
+            continue
+        if not (first <= d < day) or not d_dir.is_dir():
+            continue
+        try:
+            control = _lines(d_dir / "execution-control.jsonl")
+            touched = arming(control, d, dt.time(0, 0), dt.time(23, 59)) != "none"
+        except (OSError, ValueError, ArmedError):
+            raise JobRefused(A_ERROR, f"the staged arming of {d.isoformat()} cannot be read: score it first") from None
+        if not touched:
+            continue
+        p = results / f"{d.isoformat()}.json"
+        try:
+            ok = isinstance(json.loads(p.read_text(encoding="utf-8")).get("verdict"), str)
+        except (OSError, ValueError, AttributeError):
+            ok = False
+        if not ok:
+            raise JobRefused(A_ERROR, f"{d.isoformat()} was armed on paper and has no readable result: score it first")
 
 
 def write_once(path: Path, doc: Mapping[str, Any]) -> None:
@@ -297,6 +371,14 @@ def run(
         later = sorted(p.name for p in folder.glob("*.json") if p.name > target.name) if folder.is_dir() else []
         if later:
             raise JobRefused(A_REFUSED, f"a later session ({later[-1][:10]}) is already scored")
+        for p in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                state = json.loads(p.read_text(encoding="utf-8")).get("experiment_state")
+            except (OSError, ValueError, AttributeError):
+                state = None
+            if state == "closed":
+                raise JobRefused(A_REFUSED, f"{EXPERIMENT} is closed ({p.stem})")
+        _in_order(data / "rehearsal" / ENGINE, folder, day, records)
         rb = robustness if robustness is not None else robustness_unstaged  # looked up at call time
         doc = score(day, records, data / "rehearsal" / ENGINE / day.isoformat(), rb)
         write_once(target, doc)

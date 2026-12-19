@@ -65,6 +65,7 @@ def stage(
     lplan: dict[str, Any] | None = None,
     lab_plans: bool = True,
     figures: dict[str, Any] | None = None,
+    execution_version: str | None = "exec-48",
 ) -> Path:
     base = data / "rehearsal" / "options_clone" / D.isoformat()
     base.mkdir(parents=True)
@@ -120,12 +121,13 @@ def stage(
     for n, t in files.items():
         (base / n).write_text(t)
     counts = {n: sum(1 for x in t.splitlines() if x.strip()) for n, t in files.items()}
-    manifest = {
+    manifest: dict[str, Any] = {
         "day": D.isoformat(),
         "counts": counts,
         "lab": {"name": f"{D.isoformat()}.jsonl"},
         "figures": figures if figures is not None else {"sha256": SHA, "armings": [{"issued_at": "x", "equal": EQ}]},
         "sources": [],
+        "execution_version": execution_version,
     }
     (base / "manifest.json").write_text(json.dumps(manifest) + "\n")
     return base
@@ -200,6 +202,7 @@ def refused(codes: list[str] | None) -> list[Any]:
         "intent_id": "i1",
         "reason_code": "MAX_POSITIONS",
         "broker_filled_at": None,
+        "ts": "2026-12-23T15:04:20Z",
     }
     if codes is not None:
         row["reason_code"], row["reason_codes"] = codes[0], codes
@@ -213,7 +216,8 @@ REFUSED_PLAN = {**KEY, "state": "rejected", "filled": False, "exit_reason": "", 
     ("codes", "code", "verdict"),
     [
         (["MAX_POSITIONS"], 0, "pass"),  # the owner's limit: explained
-        (["MAX_POSITIONS", "LATCH_DAY"], 0, "pass"),
+        (["MAX_POSITIONS", "LATCH_DAY"], 0, "pass"),  # on a build with execution #48 (below)
+        (["NOT_ARMED"], 1, "fail"),  # bare NOT_ARMED inside the journal's paper arming: a refused restore
         (["DISARMED_LATCH", "LATCH_UNREADABLE"], 1, "fail"),  # an unreadable latch
         (["PAGE_LOST"], 1, "fail"),  # a fault of QuantDesk or its dependencies
         (None, 3, "insufficient"),  # no reason_codes: only the first (explained) code is known, the rest may be defects
@@ -228,6 +232,7 @@ def test_a_refused_entry_the_paper_desk_filled(
     verdict: str,
 ) -> None:
     root = registry(tmp_path, repo_root)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({"exec-48"}))
     stage(tmp_path / "in", orders=refused(codes), cplan=REFUSED_PLAN)
     assert go(tmp_path, root, all_pass, monkeypatch) == code
     doc = result(tmp_path)
@@ -267,3 +272,153 @@ def test_a_result_is_written_once(tmp_path: Path, repo_root: Path) -> None:
     stage(tmp_path / "in")
     assert go(tmp_path, root) == 3
     assert go(tmp_path, root) == 2
+
+
+@pytest.mark.parametrize(
+    ("version", "builds", "code"),
+    [
+        ("exec-48", frozenset({"exec-48"}), 0),  # a build with #48: a latch is the owner's rule
+        ("exec-old", frozenset({"exec-48"}), 1),  # a build without it: an unreadable latch looks the same
+        (None, frozenset({"exec-48"}), 1),  # execution's version not staged
+        ("exec-48", frozenset(), 1),  # #48's merge commit not yet known (today)
+    ],
+)
+def test_a_latch_refusal_is_explained_only_on_a_build_with_execution_48(
+    tmp_path: Path,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str | None,
+    builds: frozenset[str],
+    code: int,
+) -> None:
+    root = registry(tmp_path, repo_root)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", builds)
+    stage(
+        tmp_path / "in", orders=refused(["DISARMED_LATCH", "LATCH_DAY"]), cplan=REFUSED_PLAN, execution_version=version
+    )
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+
+
+def test_a_missing_broker_fill_time_is_unknown_never_the_clones_exit_at(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    orders = [{"event": "fill", "seq": 3, "intent_id": "i1", "broker_filled_at": "2026-12-23T15:04:30Z"}]
+    stage(tmp_path / "in", orders=orders)  # the exit leg i2 has no fill journaled; the plan's exit_at would match
+    assert go(tmp_path, root, all_pass, monkeypatch) == 3
+    assert [r["status"] for r in result(tmp_path)["runs"]] == ["unknown"]
+
+
+FLATTEN = {
+    **KEY,
+    "trade_id": "2026-12-23-O-1",
+    "state": "closed",
+    "filled": True,
+    "exit_reason": "flatten",
+    "exit_at": "2026-12-23T14:45:05-05:00",
+    "entry_id": "i1",
+    "exit_ids": ["i2"],
+    "protect_id": "",
+}
+FLAT_ORDERS = [
+    {"event": "fill", "seq": 3, "intent_id": "i1", "broker_filled_at": "2026-12-23T15:04:30Z"},
+    {"event": "fill", "seq": 9, "intent_id": "i2", "broker_filled_at": "2026-12-23T19:45:05Z"},
+]
+
+
+@pytest.mark.parametrize(
+    ("expiry", "code"),
+    [
+        ("2026-12-23", 1),  # expires today: expiry_cutoff, not registered here, so unexplained
+        ("2027-01-15", 0),  # a later expiry: flat_deadline, registered
+        (None, 3),  # expiry not staged and the two readings differ: unknown
+    ],
+)
+def test_a_flatten_reads_the_contracts_expiry_date(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch, expiry: str | None, code: int
+) -> None:
+    root = registry(tmp_path, repo_root)
+    monkeypatch.setattr(armed_job, "decision_changes", lambda records: {})  # expiry_cutoff not registered
+    late = {
+        **KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "filled_at": "2026-12-23T10:04:40-05:00",
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T15:55:00-05:00",
+        "broker_stop": "",
+    }
+    stage(tmp_path / "in", orders=FLAT_ORDERS, cplan={**FLATTEN, "expiry": expiry}, lplan=late)
+    assert go(tmp_path, root, all_pass, monkeypatch) == code
+
+
+def earlier(data: Path, day: dt.date, env: str = "paper") -> None:
+    base = data / "rehearsal" / "options_clone" / day.isoformat()
+    base.mkdir(parents=True)
+    arm = {**ARM, "env": env, "issued_at": f"{day}T14:00:00Z", "expires_at": f"{day}T21:30:00Z"}
+    (base / "execution-control.jsonl").write_text(json.dumps(arm) + "\n")
+
+
+def first_session(root: Path, day: dt.date) -> None:
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(p.read_text().replace('first_session: "2026-12-23"', f'first_session: "{day.isoformat()}"'))
+
+
+def test_strict_order_an_earlier_armed_day_without_a_result_refuses(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    first_session(root, D - dt.timedelta(days=2))
+    stage(tmp_path / "in")
+    earlier(tmp_path / "in", D - dt.timedelta(days=1))
+    assert go(tmp_path, root, all_pass, monkeypatch) == 4
+    assert not (tmp_path / "out" / "armed" / "options_clone" / f"{D.isoformat()}.json").exists()
+    prior = tmp_path / "out" / "armed" / "options_clone" / f"{(D - dt.timedelta(days=1)).isoformat()}.json"
+    prior.parent.mkdir(parents=True, exist_ok=True)
+    prior.write_text(json.dumps({"verdict": "pass"}) + "\n")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+
+
+def test_strict_order_ignores_an_earlier_day_not_armed_on_paper_or_before_the_first_session(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    first_session(root, D - dt.timedelta(days=1))
+    stage(tmp_path / "in")
+    earlier(tmp_path / "in", D - dt.timedelta(days=1), env="live")  # QD-EXP-0003's day, not this one's
+    earlier(tmp_path / "in", D - dt.timedelta(days=2))  # before the first session
+    assert go(tmp_path, root, all_pass, monkeypatch) == 0
+
+
+def test_superseded_writes_one_closing_report_with_no_verdict(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(
+        p.read_text()
+        .replace("superseded_by: null", "superseded_by: QD-DEC-0001")  # any ACCEPTED record will do here
+        .replace("superseded_from: null", f'superseded_from: "{D.isoformat()}"')
+    )
+    stage(tmp_path / "in")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 7
+    doc = result(tmp_path)
+    assert doc["experiment_state"] == "closed" and doc["verdict"] == "closed" and "runs" not in doc
+    nxt = D + dt.timedelta(days=1)
+    args = ["--data", str(tmp_path / "in"), "--out", str(tmp_path / "out"), "--root", str(root)]
+    assert job_main([*args, "armed", "--date", nxt.isoformat()], now=NOW + dt.timedelta(days=1)) == 2
+
+
+def test_superseded_by_a_record_not_accepted_does_not_close(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = registry(tmp_path, repo_root)
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(
+        p.read_text()
+        .replace("superseded_by: null", "superseded_by: QD-EXP-0099")
+        .replace("superseded_from: null", f'superseded_from: "{D.isoformat()}"')
+    )
+    stage(tmp_path / "in")
+    assert go(tmp_path, root, all_pass, monkeypatch) == 2
