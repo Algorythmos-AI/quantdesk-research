@@ -812,7 +812,7 @@ def test_a_lost_page_is_explained_only_by_its_registered_code() -> None:
     ("status", "switch", "code", "explained"),
     [("PROPOSED", "true", 1, 0), ("ACCEPTED", "true", 0, 1), ("ACCEPTED", "false", 0, 1)],
 )
-def test_a_skipped_entry_on_a_lost_page_counts_only_once_qd_dec_0005_is_accepted(
+def test_a_skipped_entry_on_a_lost_page_counts_only_once_qd_dec_0004_is_accepted(
     tmp_path: Path, repo_root: Path, status: str, switch: str, code: int, explained: int
 ) -> None:
     root = with_page_lost(accepted(tmp_path, repo_root, explain_with_decision_changes=switch), status)
@@ -943,12 +943,75 @@ def test_the_owner_s_unavailable_record_is_refused_when_a_window_covers_the_day_
     assert not (out / "rehearsal" / "options_clone" / "calendars" / "unavailable").exists()
 
 
-def test_a_calendar_conflict_is_recorded_by_the_owner_and_the_bad_window_set_aside(
+def test_a_closure_on_22_december_with_the_owner_back_on_5_january_does_not_stall(
     tmp_path: Path, repo_root: Path
 ) -> None:
-    """An unscheduled closure on 22 December, announced after 21 December's window was archived: 23 December's window
-    disagrees with it (exit 4, and every later day too); the owner's conflict record sets the old window aside (moved,
-    never deleted), records 23 December insufficient (calendar_conflict), and the next session scores."""
+    """21 December scored; an unscheduled closure on 22 December is announced afterwards; nothing more is run until 5
+    January, when market-data holds only from 27 December. The archive still calls 22 December a full session: it is
+    staged though the clone never ended it, scored insufficient (the clone's journal disagrees), and 23 December
+    scores."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    run = dt.date(2027, 1, 5)
+    d23 = dt.date(2026, 12, 23)
+    matched_day(data, d23, md_window(d23, run))
+    assert job_main(argv(data, out, root, d23), now=NOW) == 4  # 22 December first
+    d22 = dt.date(2026, 12, 22)
+    put(data, d22, [tail()], None, journal(d22, end=False, no_session={}), calendar=md_window(d22, run))
+    assert job_main(argv(data, out, root, d22), now=NOW) == 3
+    assert result(out, d22)["insufficient"] in ("calendar_disagrees", "clone_not_ended")
+    assert job_main(argv(data, out, root, d23), now=NOW) == 0
+
+
+def test_a_dispute_inside_the_archive_is_set_aside_by_the_owner_and_the_experiment_moves_on(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """21 December's window calls 24 December a half day; 22 and 23 December's windows, fetched after a change, call
+    it closed; each evening succeeded (24 December was not yet in its span). On 5 January (market-data from 27
+    December) 28 December is refused: the archive disagrees on 24 December. No fresh window covers it, so the owner's
+    conflict record sets every window party to the dispute aside and records 24 December insufficient; 25 December, no
+    longer covered, is recorded unavailable; 28 December scores."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    matched_day(data, DAY, md_window(DAY, DAY))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+
+    def closed_24(c: dict[str, Any]) -> dict[str, Any]:
+        c["sessions"] = [r for r in c["sessions"] if r["date"] != "2026-12-24"]
+        return c
+
+    for d in (dt.date(2026, 12, 22), dt.date(2026, 12, 23)):
+        matched_day(data, d, closed_24(md_window(d, d)))
+        assert job_main(argv(data, out, root, d), now=NOW) == 0
+    run = dt.date(2027, 1, 5)
+    d28 = dt.date(2026, 12, 28)
+    matched_day(data, d28, md_window(d28, run))
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, d28), now=NOW) == 4
+    assert "2026-12-24" in capsys.readouterr().err
+    d24 = dt.date(2026, 12, 24)
+    put_owner(data, d24, "conflict", md_window(d24, run))
+    assert job_main(argv(data, out, root, d24), now=NOW) == 3
+    assert result(out, d24)["insufficient"] == "calendar_conflict"
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    assert sorted(p.name.split(".json")[0] for p in (arch / "quarantine").iterdir()) == [
+        "2026-12-21",
+        "2026-12-22",
+        "2026-12-23",
+    ]
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, d28), now=NOW) == 2
+    assert "2026-12-25" in capsys.readouterr().err
+    put_owner(data, dt.date(2026, 12, 25), "unavailable")
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 25)), now=NOW) == 3
+    matched_day(data, d28, md_window(d28, run))
+    assert job_main(argv(data, out, root, d28), now=NOW) == 0
+
+
+def test_a_fresh_window_that_covers_the_disputed_day_decides_it(tmp_path: Path, repo_root: Path) -> None:
+    """An unscheduled closure on 22 December: 23 December's evening is refused (the archive calls 22 December full);
+    the owner's conflict record for 22 December with a fresh window that covers it keeps the fresh window, sets 21
+    December's aside, and 22 December is not a session (exit 6); 23 December then scores."""
     root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     matched_day(data, DAY, md_window(DAY, DAY))
     assert job_main(argv(data, out, root), now=NOW) == 0
@@ -957,18 +1020,16 @@ def test_a_calendar_conflict_is_recorded_by_the_owner_and_the_bad_window_set_asi
         c["sessions"] = [r for r in c["sessions"] if r["date"] != "2026-12-22"]
         return c
 
-    d3 = dt.date(2026, 12, 23)
-    matched_day(data, d3, closed_22(md_window(d3, d3)))
-    assert job_main(argv(data, out, root, d3), now=NOW) == 4
-    put_owner(data, d3, "conflict", closed_22(md_window(d3, d3)))
-    assert job_main(argv(data, out, root, d3), now=NOW) == 3
-    assert result(out, d3)["insufficient"] == "calendar_conflict"
+    d23 = dt.date(2026, 12, 23)
+    matched_day(data, d23, closed_22(md_window(d23, d23)))
+    assert job_main(argv(data, out, root, d23), now=NOW) == 4
+    d22 = dt.date(2026, 12, 22)
+    put_owner(data, d22, "conflict", closed_22(md_window(d22, d23)))
+    assert job_main(argv(data, out, root, d22), now=NOW) == 6
     arch = out / "rehearsal" / "options_clone" / "calendars"
     assert [p.name.split(".json")[0] for p in (arch / "quarantine").iterdir()] == ["2026-12-21"]
-    assert not (arch / "2026-12-21.json").exists()
-    d4 = dt.date(2026, 12, 28)
-    matched_day(data, d4, closed_22(md_window(d4, d4)))
-    assert job_main(argv(data, out, root, d4), now=NOW) == 0
+    matched_day(data, d23, closed_22(md_window(d23, d23)))
+    assert job_main(argv(data, out, root, d23), now=NOW) == 0
 
 
 def test_a_corrupt_archived_window_is_set_aside_by_the_owner_s_conflict_record(tmp_path: Path, repo_root: Path) -> None:
@@ -982,7 +1043,7 @@ def test_a_corrupt_archived_window_is_set_aside_by_the_owner_s_conflict_record(t
     assert job_main(argv(data, out, root, d2), now=NOW) == 4
     put_owner(data, d2, "conflict", md_window(d2, d2))
     assert job_main(argv(data, out, root, d2), now=NOW) == 3
-    assert (arch / "quarantine").is_dir() and len(list((arch / "quarantine").iterdir())) == 1
+    assert len(list((arch / "quarantine").iterdir())) == 1
 
 
 def test_the_owner_s_conflict_record_is_refused_when_nothing_conflicts(tmp_path: Path, repo_root: Path) -> None:
@@ -993,6 +1054,33 @@ def test_the_owner_s_conflict_record_is_refused_when_nothing_conflicts(tmp_path:
     put_owner(data, d2, "conflict", md_window(d2, d2))
     assert job_main(argv(data, out, root, d2), now=NOW) == 2
     assert not (out / "rehearsal" / "options_clone" / f"{d2}.json").exists()
+    assert not (out / "rehearsal" / "options_clone" / "calendars" / "quarantine").exists()
+
+
+def superseding(root: Path, status: str) -> Path:
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    if not p.exists():
+        p.write_text(
+            "---\nid: QD-EXP-0004\ntitle: Armed paper\nstatus: PROPOSED\ndate: '2026-12-19'\ndecision: QD-DEC-0001\n"
+            "hypotheses: []\n---\n\n## Question\n\nq\n\n## Session or sample selection (fixed before any result is "
+            "viewed)\n\ns\n\n## Measure and pass criterion (fixed before any result is viewed)\n\nm\n\n## Run record\n\nr\n"
+        )
+    p.write_text(re.sub(r"^status: \S+$", f"status: {status}", p.read_text(), count=1, flags=re.M))
+    return root
+
+
+@pytest.mark.parametrize(("status", "code"), [(None, 2), ("PROPOSED", 2), ("ACCEPTED", 7)])
+def test_supersession_needs_the_superseding_record_accepted(
+    tmp_path: Path, repo_root: Path, status: str | None, code: int
+) -> None:
+    root = accepted(tmp_path, repo_root, superseded_by="QD-EXP-0004", superseded_from='"2026-12-22"')
+    if status is not None:
+        superseding(root, status)
+    data, out = tmp_path / "in", tmp_path / "out"
+    for d in (DAY, dt.date(2026, 12, 22)):
+        matched_day(data, d, md_window(d, d))
+    assert job_main(argv(data, out, root), now=NOW) == 0
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 22)), now=NOW) == code
 
 
 def test_the_command_fails_loudly_on_missing_inputs_and_writes_nothing(
@@ -1127,7 +1215,9 @@ def test_the_command_scores_nothing_after_the_experiment_ended(tmp_path: Path, r
 
 
 def test_a_superseded_experiment_scores_nothing_from_the_superseding_session(tmp_path: Path, repo_root: Path) -> None:
-    root = accepted(tmp_path, repo_root, superseded_by="QD-EXP-0009", superseded_from='"2026-12-23"')
+    root = superseding(
+        accepted(tmp_path, repo_root, superseded_by="QD-EXP-0004", superseded_from='"2026-12-23"'), "ACCEPTED"
+    )
     data, out = tmp_path / "in", tmp_path / "out"
     for d in (dt.date(2026, 12, 21), dt.date(2026, 12, 22), dt.date(2026, 12, 23)):
         put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
@@ -1171,17 +1261,50 @@ def test_twenty_evenings_each_with_its_own_window_reach_a_decision(tmp_path: Pat
 
 
 def test_the_calendar_archive_is_append_only_and_a_disagreement_is_an_error(tmp_path: Path, repo_root: Path) -> None:
+    """A window that disagrees with the archive on a day with no result yet is an error, and a failing run archives
+    nothing: the archive holds only windows of evenings that succeeded."""
     root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
     assert job_main(argv(data, out, root), now=NOW) == 0
-    kept = (out / "rehearsal" / "options_clone" / "calendars" / f"{DAY}.json").read_bytes()
+    arch = out / "rehearsal" / "options_clone" / "calendars"
+    kept = (arch / f"{DAY}.json").read_bytes()
     d2 = dt.date(2026, 12, 22)
-    bad = calendar_doc(d2 + dt.timedelta(days=7), d2 - dt.timedelta(days=10))
-    bad["sessions"] = [r for r in bad["sessions"] if r["date"] != "2026-12-21"]  # calls 21 December closed
+    bad = calendar_doc(d2 + dt.timedelta(days=7), d2 - dt.timedelta(days=9))
+    for r in bad["sessions"]:
+        if r["date"] == "2026-12-22":
+            r["half_day"] = True  # 22 December, not yet scored, a half day here and a full session in the archive
     put(data, d2, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d2), calendar=bad)
     assert job_main(argv(data, out, root, d2), now=NOW) == 4
     assert not (out / "rehearsal" / "options_clone" / f"{d2}.json").exists()
-    assert (out / "rehearsal" / "options_clone" / "calendars" / f"{DAY}.json").read_bytes() == kept
+    assert (arch / f"{DAY}.json").read_bytes() == kept
+    assert sorted(p.name for p in arch.glob("*.json")) == [f"{DAY}.json"]  # nothing archived by the failing run
+
+
+def test_a_refused_evening_archives_nothing(tmp_path: Path, repo_root: Path) -> None:
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    d2 = dt.date(2026, 12, 22)
+    matched_day(data, d2, md_window(d2, d2))
+    assert job_main(argv(data, out, root, d2), now=NOW) == 4  # 21 December has no result
+    assert not (out / "rehearsal" / "options_clone" / "calendars").exists()
+
+
+def test_a_scored_day_is_never_judged_again(
+    tmp_path: Path, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A later window that says something else of a day that already has a result does not stop later evenings; the
+    difference is logged."""
+    root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
+    for d in (DAY, dt.date(2026, 12, 22)):
+        matched_day(data, d, md_window(d, d))
+        assert job_main(argv(data, out, root, d), now=NOW) == 0
+    d3 = dt.date(2026, 12, 23)
+    c3 = md_window(d3, d3)
+    c3["sessions"] = [r for r in c3["sessions"] if r["date"] != "2026-12-22"]
+    matched_day(data, d3, c3)
+    capsys.readouterr()
+    assert job_main(argv(data, out, root, d3), now=NOW) == 0
+    assert result(out, d3)["full_sessions"] == 3
+    assert "calendar_settled_day_differs" in capsys.readouterr().out
 
 
 def test_a_day_no_archived_calendar_covers_is_refused_and_named(

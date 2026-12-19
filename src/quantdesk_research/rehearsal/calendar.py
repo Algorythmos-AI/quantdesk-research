@@ -94,24 +94,28 @@ def read_calendar(doc: Any, day: dt.date) -> Calendar:
 
 
 def union(
-    calendars: Sequence[Calendar], start: dt.date, end: dt.date, unavailable: frozenset[dt.date] = frozenset()
+    calendars: Sequence[Calendar],
+    start: dt.date,
+    end: dt.date,
+    unavailable: frozenset[dt.date] = frozenset(),
+    settled: frozenset[dt.date] = frozenset(),
 ) -> Calendar:
-    """One calendar for [start, end] from the archived windows. A day a window covers takes its kind, and every window
-    that covers a day must say the same of it. A day no window covers is: a full session when the owner recorded that
-    its calendar is unavailable (`unavailable`; scored `insufficient`, never a pass); closed when it is a Saturday or
-    a Sunday (no US exchange session falls on one); otherwise a gap (CalendarGap names the first). An owner's
-    unavailable record on a day a window covers is a contradiction, an error."""
+    """One calendar for [start, end] from the archived windows. A day in `settled` (it has a written result) or in
+    `unavailable` (the owner's record) is a full session and is never judged again: it needs no window, and a window
+    that says otherwise of it does not stop anything. Any other day takes the kind of the windows that cover it, and
+    they must agree; with none it is closed on a Saturday or a Sunday (no US exchange session falls on one) and a gap
+    otherwise (CalendarGap names the first)."""
     full: set[dt.date] = set()
     half: set[dt.date] = set()
     d = start
     while d <= end:
+        if d in settled or d in unavailable:
+            full.add(d)
+            d += dt.timedelta(days=1)
+            continue
         kinds = {c.kind(d) for c in calendars if c.start <= d <= c.end}
-        if kinds and d in unavailable:
-            raise CalendarError(f"{d.isoformat()} is recorded unavailable, yet a staged calendar covers it")
         if not kinds:
-            if d in unavailable:
-                kinds = {"full"}
-            elif d.weekday() >= 5:
+            if d.weekday() >= 5:
                 kinds = {"closed"}
             else:
                 raise CalendarGap(d)
