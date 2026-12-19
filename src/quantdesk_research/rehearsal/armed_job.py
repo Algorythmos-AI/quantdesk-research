@@ -4,8 +4,9 @@ stages (infra #141) with the rules of `rehearsal.armed`, its result written once
 Inputs (under <data>/rehearsal/options_clone/<day>/, as the staging manifest counts them): lab.jsonl (the paper desk's
 decision lines), clone-decisions.jsonl, clone-journal.jsonl, execution-control.jsonl (arm and disarm records with
 `env`), execution-orders.jsonl (order events with `reason_codes` and `broker_filled_at`), clone-plans.jsonl,
-lab-plans.jsonl (absent when the paper desk's plans were not copied), calendar.json and manifest.json (its `figures`
-for R6 and `sources` for the files read).
+lab-plans.jsonl (absent when the paper desk's plans were not copied), api-audit.jsonl and api-snapshots.jsonl (the
+api's arm and disarm rows, and its snapshots of the day as a count per `env`, for R6; absent when postgres was not
+read), calendar.json and manifest.json (its `figures` for R6 and `sources` for the files read).
 
 Output: <out>/armed/options_clone/<day>.json, written once. It names differences by chain number, bar and status, and
 refusals by their codes: never a symbol, price, figure or account.
@@ -252,7 +253,11 @@ def score(
     if armed == "none" and fault != "fault":
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base))
-    checks["R6"], r6_fields = r6(manifest.get("figures"), sha)
+    try:
+        snapshots = _lines(base / "api-snapshots.jsonl") if (base / "api-snapshots.jsonl").is_file() else None
+    except (OSError, ValueError):
+        snapshots = None  # unreadable: R6 is UNKNOWN, never PASS
+    checks["R6"], r6_fields = r6(manifest.get("figures"), sha, snapshots=snapshots)
     notes: list[str] = []
     if audit is None:
         notes.append("the api's audit rows were not staged: no NOT_ARMED refusal is explained")
