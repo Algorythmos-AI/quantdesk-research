@@ -142,8 +142,9 @@ difference, explained only by the table below.
   its registered order (`flatten`, `day-loss`, `blind`, `stock-feed-stalled`, `chart`, `breakeven`, `premium`,
   `time`, `next-level`, `target`), or `broker-stop` when the stop resting at the broker filled. Its **exit time** is
   the broker's fill time of the order that closed the position (the exit leg, or the protect leg for `broker-stop`),
-  as execution's journal records it from the broker's fill; the clone's `exit_at` is used only where the journal
-  holds no broker fill time for it, and the report says so.
+  as execution's journal records it from the broker's fill. Where the journal holds no broker fill time for it, the
+  exit time is **unknown** and the exit comparison of that key is `unknown` (never the clone's `exit_at`, which is the
+  clone's own clock), and the report says so.
 - **The paper desk's exit**, by field name only, from `trading-lab-research@96b66c09`: its plan file
   `var/options/plans/plan_<trade_id>.json` (`src/wt/oms/options.py` lines 86 to 100, the `OptionPlan` fields at
   lines 35 to 69) gives `signal_bar`, `root`, `setup`, `side` (the key), `state`, `exit_reason` and `exit_at`; its
