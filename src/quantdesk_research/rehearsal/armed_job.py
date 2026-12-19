@@ -30,6 +30,7 @@ from typing import Any
 
 from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
 from quantdesk_research.rehearsal.armed import (
+    EVIDENCE_BUILDS,
     EXPERIMENT,
     LATCH_BUILDS,
     NY,
@@ -45,6 +46,7 @@ from quantdesk_research.rehearsal.armed import (
     owner_disarmed_before,
     r6,
     refusal_status,
+    robustness_checks,
     verdict,
 )
 from quantdesk_research.rehearsal.calendar import CalendarError, read_calendar
@@ -91,10 +93,36 @@ class JobRefused(Exception):
         self.code, self.why = code, why
 
 
-def robustness_unstaged(base: Path) -> dict[str, str]:
-    """R1 to R5 of infra design section 19.2: their inputs (execution's trade store, latches, reconcile, pager check,
-    end-of-day result and page ledger, execution PR 7b) are not staged yet, so each is UNKNOWN, never PASS."""
-    return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN")
+def robustness_staged(base: Path) -> dict[str, str]:
+    """R1 to R5 of infra design section 19.2, from execution's evidence as qd-rehearsal stages it
+    (execution-evidence.json: the end-of-day result, the reconcile block's presence, the unprotected latch, the 09:05
+    pager check and the day's page ledger, execution #47) with the day's order events and control rows. A file that is
+    missing or unreadable leaves its checks UNKNOWN, never PASS; R5 has no PASS yet (armed.robustness_checks)."""
+    try:
+        manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+        day = dt.date.fromisoformat(str(manifest["day"]))
+        orders = _lines(base / "execution-orders.jsonl")
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN")
+    try:
+        control = _lines(base / "execution-control.jsonl")
+    except (OSError, ValueError):
+        control = []
+    try:
+        ev = json.loads((base / "execution-evidence.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ev = None
+    if not isinstance(ev, dict):
+        ev = None
+    version = manifest.get("execution_version") if isinstance(manifest, dict) else None
+    checks, _ = robustness_checks(
+        [o for o in orders if isinstance(o, dict)],
+        ev,
+        control,
+        day,
+        evidence_build=version is not None and version in EVIDENCE_BUILDS,
+    )
+    return checks
 
 
 def _lines(path: Path) -> list[Any]:
@@ -136,7 +164,7 @@ def score(
     day: dt.date,
     records: Sequence[Any],
     base: Path,
-    robustness: Robustness = robustness_unstaged,
+    robustness: Robustness = robustness_staged,
 ) -> dict[str, Any]:
     """The session's result document. Raises JobRefused for what is refused before any result."""
     try:
@@ -556,7 +584,7 @@ def run(
             if state == "closed":
                 raise JobRefused(A_REFUSED, f"{EXPERIMENT} is closed ({p.stem})")
         _in_order(data / "rehearsal" / ENGINE, folder, day, records)
-        rb = robustness if robustness is not None else robustness_unstaged  # looked up at call time
+        rb = robustness if robustness is not None else robustness_staged  # looked up at call time
         doc = score(day, records, data / "rehearsal" / ENGINE / day.isoformat(), rb)
         write_once(target, doc)
     except JobRefused as e:
