@@ -6,6 +6,7 @@ QD-DEC-0005's table, the exit bar and the exit table, the cascade, and the one v
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -200,8 +201,12 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
     return last is not None and last.get("action") == "disarm" and last.get("actor_kind") == "owner"
 
 
-# Execution builds (its health's `version`: a release or a commit sha) that include quantdesk-execution #48, the build
-# that emits LATCH_UNREADABLE beside DISARMED_LATCH. Empty until #48 merges; its merge commit is added then.
+# Execution builds that include quantdesk-execution #48 (merged as 455a27be5427bfe58bc02c8213913642393f6121), the
+# build that refuses an unreadable latch as LATCH_UNREADABLE, never as a loss latch. A build is named by the image
+# digest its running container was started from (`sha256:<hex>`, staged by infra #141): health's `version` is the
+# package version, the same on every build, and a commit never names what ran. Empty until the owner, at acceptance,
+# adds the digest of execution's main image of the release that carries 455a27b (execution #49); until then no latch
+# code is explained and a LATCH disarm is a fault.
 LATCH_BUILDS: frozenset[str] = frozenset()
 
 
@@ -399,7 +404,7 @@ def _leg_of(o: Mapping[str, Any]) -> str | None:
     return m["leg"] if m is not None and m["intent"] == str(o.get("intent_id")) else None
 
 
-def _order(o: Mapping[str, Any]) -> tuple[dt.datetime, int]:
+def _event_order(o: Mapping[str, Any]) -> tuple[dt.datetime, int]:
     t = _utc(o.get("ts")) or dt.datetime.max.replace(tzinfo=dt.UTC)
     seq = o.get("seq")
     return t, seq if isinstance(seq, int) else 0
@@ -415,7 +420,7 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
     missing: dict[str, dt.datetime] = {}
-    for o in sorted(orders, key=_order):
+    for o in sorted(orders, key=_event_order):
         iid, e, t = str(o.get("intent_id")), o.get("event"), _utc(o.get("ts"))
         if o.get("engine") not in (None, CLONE) or t is None:
             continue
@@ -448,7 +453,7 @@ def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
     does not hold (the end-of-day orphans); never two working stops of one trade at once; nothing left working at the
     day's end but the stop of a trade still open. A leg whose state no status shows is UNKNOWN."""
     by_cid: dict[str, list[Mapping[str, Any]]] = {}
-    for o in sorted(orders, key=_order):
+    for o in sorted(orders, key=_event_order):
         cid = o.get("client_order_id")
         if cid and o.get("engine") in (None, CLONE):
             by_cid.setdefault(str(cid), []).append(o)
@@ -481,7 +486,7 @@ def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
     far = dt.datetime.max.replace(tzinfo=dt.UTC)
     for ss in spans.values():
         ss.sort(key=lambda s: s[0])
-        if any(b[0] < (a[1] or far) for a, b in zip(ss, ss[1:], strict=False)):
+        if any(b[0] < (a[1] or far) for a, b in itertools.pairwise(ss)):
             fail = True  # two working stops of one trade at once
     eod = ev.get("eod")
     orphans = eod.get("orphans") if isinstance(eod, Mapping) else None
@@ -516,7 +521,7 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, *, evidence
 
 
 def _r5(ev: Mapping[str, Any], day: dt.date) -> str:
-    """Expected pages were received. FAIL when the day's 09:05 check did not pass on every channel (or is not the day's).
+    """Expected pages were received. FAIL when the day's 09:05 check did not pass on every channel or is not the day's.
     Otherwise UNKNOWN: execution #47's page ledger cannot say which channel accepted a page (`channel` null, core's
     Pager has no delivery hook), the api relay's records are not staged, a page's PAPER word is not in the ledger, and
     whether the phone rang is the owner's tick. R5 cannot PASS until those exist."""
