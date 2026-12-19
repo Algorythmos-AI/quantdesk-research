@@ -129,21 +129,64 @@ def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
     return any(a <= t < b for a, b in _spans(records))
 
 
+# Execution's disarm reason (core's DisarmReason) that can be the owner's own loss limit; every other one is a fault.
+LOSS_LATCH = "LATCH"
+
+
+def disarms(records: Sequence[Any], cutoff: dt.datetime, *, latch_loss: bool) -> str:
+    """`fault` when execution disarmed itself on the session's New York day at or before `cutoff` (the last entry
+    time) for anything but a loss latch, `none` otherwise. Execution's disarms persist until the owner clears them, so
+    one before the window holds through it. Every disarm in execution's journal is execution's own (gateway.disarm,
+    actor execution; a code it does not know is written as OWNER): the owner's disarm through the api is never there.
+    A LATCH disarm is a loss latch only when `latch_loss` (the build tells an unreadable latch apart, #48, and no
+    refusal of the day says LATCH_UNREADABLE). A disarm with no reason_code is a fault."""
+    day = cutoff.astimezone(NY).date()
+    for r in records:
+        if not isinstance(r, Mapping) or r.get("type") != "disarm":
+            continue
+        t = _utc(r.get("ts"))
+        if t is None:
+            raise ArmedError("execution's control records cannot be read")
+        if t.astimezone(NY).date() != day or t > cutoff:
+            continue
+        if not (r.get("reason_code") == LOSS_LATCH and latch_loss):
+            return "fault"
+    return "none"
+
+
+def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
+    """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
+    disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False."""
+    if audit is None:
+        return False
+    last: Mapping[str, Any] | None = None
+    last_t: dt.datetime | None = None
+    for r in audit:
+        if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
+            return False
+        at = _utc(r.get("ts"))
+        if at is None:
+            return False
+        if at <= t and (last_t is None or at >= last_t):
+            last, last_t = r, at
+    return last is not None and last.get("action") == "disarm" and last.get("actor_kind") == "owner"
+
+
 # Execution builds (its health's `version`: a release or a commit sha) that include quantdesk-execution #48, the build
 # that emits LATCH_UNREADABLE beside DISARMED_LATCH. Empty until #48 merges; its merge commit is added then.
 LATCH_BUILDS: frozenset[str] = frozenset()
 
 
 def explained_at(
-    explained: frozenset[str], *, armed_now: bool, execution_version: str | None, latch_builds: frozenset[str]
+    explained: frozenset[str], *, owner_disarmed: bool, execution_version: str | None, latch_builds: frozenset[str]
 ) -> frozenset[str]:
     """QD-DEC-0005's explained codes as they stand for one refusal. A code is explained only when every place execution
-    can emit it is an owner-set limit or rule, so: NOT_ARMED is unexplained while the journal's paper arming covers the
-    refusal (a restore refused after a restart leaves a bare NOT_ARMED inside an arming); DISARMED_LATCH and LATCH_*
+    can emit it is an owner-set limit or rule, so: NOT_ARMED is explained only after the owner's own disarm (the api's
+    audit rows; a restore refused after a restart leaves a bare NOT_ARMED with none); DISARMED_LATCH and LATCH_*
     are unexplained unless the staged execution build is one that includes #48, since an older build cannot say a latch
     it could not read."""
     out = set(explained)
-    if armed_now:
+    if not owner_disarmed:
         out.discard("NOT_ARMED")
     if execution_version is None or execution_version not in latch_builds:
         out = {c for c in out if c != "DISARMED_LATCH" and not c.startswith("LATCH_")}
@@ -186,21 +229,34 @@ def exit_status(
     expires_today: bool = False,
 ) -> tuple[str, str | None]:
     """Compare one key's exits: `same`, or a difference `explained` by the code of the record's table (only while an
-    ACCEPTED record registers it, i.e. it is in `codes`), or `unexplained`. A side with no reason has no exit filled by
-    the session's end."""
+    ACCEPTED record registers it, i.e. it is in `codes`), `unexplained`, or `unknown`. A side with no reason has no
+    exit filled by the session's end. A time that is None (QuantDesk's broker fill time, which execution journals
+    only from #47) makes `unknown` only a comparison that needs the bar: two reasons that cannot pair are
+    `unexplained` with no time at all."""
     (qr, qt), (lr, lt) = qd, lab
     if qr is None and lr is None:
         return "same", None
-    if qr is not None and qr == lr and qt is not None and lt is not None and same_exit_bar(qr, qt, lt):
-        return "same", None
+    timed = qt is not None and lt is not None
 
     def by(code: str) -> tuple[str, str | None]:
         return ("explained", code) if code in codes else ("unexplained", None)
 
-    if qr == BROKER_STOP and lr in RESTING_STOP_PAIRS and qt is not None and lt is not None:
-        return by("option_resting_stop") if same_exit_bar(qr, qt, lt) else ("unexplained", None)
-    if qr == "flatten" and qt is not None and (lr is None or (lt is not None and exit_bar(qt) < exit_bar(lt))):
+    if qr is not None and qr == lr:
+        if not timed:
+            return "unknown", None
+        if same_exit_bar(qr, qt, lt):  # type: ignore[arg-type]
+            return "same", None
+    if qr == BROKER_STOP and lr in RESTING_STOP_PAIRS:
+        if not timed:
+            return "unknown", None
+        return by("option_resting_stop") if same_exit_bar(qr, qt, lt) else ("unexplained", None)  # type: ignore[arg-type]
+    if qr == "flatten" and lr is None:
         return by("expiry_cutoff" if expires_today else "flat_deadline")
+    if qr == "flatten":
+        if not timed:
+            return "unknown", None
+        if exit_bar(qt) < exit_bar(lt):  # type: ignore[arg-type]
+            return by("expiry_cutoff" if expires_today else "flat_deadline")
     if qr is None and lr is not None and collared_unfilled:
         return by("collared_exit")
     return "unexplained", None
@@ -265,10 +321,15 @@ def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.dat
     return runs
 
 
-def verdict(armed: str, checks: Mapping[str, str], runs: Iterable[str], *, inputs_missing: bool) -> str:
-    """The one verdict of a full session: `not_armed` with no arming that counts; `fail` on a FAIL or REVIEW check or
-    an unexplained run; `insufficient` on an UNKNOWN check, a run whose status is unknown, a missing input, or an
+def verdict(
+    armed: str, checks: Mapping[str, str], runs: Iterable[str], *, inputs_missing: bool, fault_disarm: bool
+) -> str:
+    """The one verdict of a full session: `fail` when execution disarmed itself for a fault in or before the window
+    (never `not_armed`: the disarm is what cut the arming); `not_armed` with no arming that counts; `fail` on a FAIL
+    or REVIEW check or an unexplained run; `insufficient` on an UNKNOWN check, a run whose status is unknown, a missing input, or an
     arming over part of the entry window; `pass` otherwise."""
+    if fault_disarm:
+        return "fail"
     if armed == "none":
         return "not_armed"
     # Fail closed: R1 to R6 must each be there and read exactly PASS, FAIL or UNKNOWN (REVIEW is read as FAIL, as the

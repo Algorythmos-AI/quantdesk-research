@@ -16,11 +16,13 @@ from quantdesk_research.rehearsal.armed import (
     Diff,
     armed_at,
     arming,
+    disarms,
     cascade,
     exit_bar,
     exit_status,
     explained_at,
     gate,
+    owner_disarmed_before,
     r6,
     refusal_status,
     same_exit_bar,
@@ -229,6 +231,13 @@ def test_the_window_is_one_bar_from_the_paper_desks_poll() -> None:
             ("unexplained", None),
         ),  # not before the paper exit
         ((None, None), ("time", "10:06"), {"collared_exit"}, ("unexplained", None)),  # no journal proof
+        # no broker fill time (execution journals it only from #47): the reasons are still compared
+        (("time", None), ("target", "10:06"), set(), ("unexplained", None)),  # a reason mismatch fails with no time
+        (("time", None), ("time", "10:06"), set(), ("unknown", None)),  # same reason: only the bar needs the time
+        (("broker-stop", None), ("premium", "10:08"), {"option_resting_stop"}, ("unknown", None)),  # needs the bar
+        (("flatten", None), ("time", "10:20"), {"flat_deadline"}, ("unknown", None)),  # needs the bar
+        (("flatten", None), (None, None), {"flat_deadline"}, ("explained", "flat_deadline")),  # no bar to compare
+        (("time", None), (None, None), set(), ("unexplained", None)),
     ],
 )
 def test_the_exit_table(qd: tuple[Any, Any], lab: tuple[Any, Any], codes: set[str], want: tuple[str, Any]) -> None:
@@ -332,7 +341,13 @@ OK = {f"R{i}": "PASS" for i in range(1, 7)}
     ],
 )
 def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], missing: bool, want: str) -> None:
-    assert verdict(armed, checks, runs, inputs_missing=missing) == want
+    assert verdict(armed, checks, runs, inputs_missing=missing, fault_disarm=False) == want
+
+
+@pytest.mark.parametrize("armed", ["none", "partial", "armed"])
+def test_a_fault_disarm_fails_and_is_never_not_armed(armed: str) -> None:
+    """A disarm cuts the journal's arming, so a fault disarm in the window would otherwise read as not_armed."""
+    assert verdict(armed, OK, ["explained"], inputs_missing=False, fault_disarm=True) == "fail"
 
 
 # ---- explained for one refusal ---------------------------------------------------------------------------------------
@@ -340,14 +355,21 @@ def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], m
 LATCHY = frozenset({"MAX_POSITIONS", "NOT_ARMED", "DISARMED_LATCH", "LATCH_DAY"})
 
 
-def test_not_armed_inside_a_paper_arming_is_unexplained() -> None:
-    """A restore refused after a restart leaves a bare NOT_ARMED while the journal's arm covers the window."""
+def test_not_armed_is_explained_only_after_an_owner_disarm() -> None:
+    """A restore refused after a restart leaves a bare NOT_ARMED with no owner disarm: unexplained. After the owner's
+    own disarm (the api's audit log) it is his decision: explained."""
     recs = [arm("09:55", "15:00")]
     assert armed_at(recs, ny("11:00")) and not armed_at(recs, ny("15:30"))
-    inside = explained_at(LATCHY, armed_now=True, execution_version="v1", latch_builds=frozenset({"v1"}))
-    outside = explained_at(LATCHY, armed_now=False, execution_version="v1", latch_builds=frozenset({"v1"}))
-    assert refusal_status(["NOT_ARMED"], inside, complete=True) == "unexplained"
-    assert refusal_status(["NOT_ARMED"], outside, complete=True) == "explained"
+    audit = [audit_row("arm", "09:55"), audit_row("disarm", "11:00", reason="OWNER")]
+    assert owner_disarmed_before(audit, ny("11:30")) and not owner_disarmed_before(audit, ny("10:30"))
+    assert not owner_disarmed_before(None, ny("11:30"))  # the audit rows not staged: not explained
+    assert not owner_disarmed_before([audit_row("disarm", "11:00", actor="execution", reason="LATCH")], ny("11:30"))
+    rearmed = [*audit, audit_row("arm", "11:10")]
+    assert not owner_disarmed_before(rearmed, ny("11:30"))
+    after = explained_at(LATCHY, owner_disarmed=True, execution_version="v1", latch_builds=frozenset({"v1"}))
+    none = explained_at(LATCHY, owner_disarmed=False, execution_version="v1", latch_builds=frozenset({"v1"}))
+    assert refusal_status(["NOT_ARMED"], after, complete=True) == "explained"
+    assert refusal_status(["NOT_ARMED"], none, complete=True) == "unexplained"
 
 
 def test_a_disarm_ends_the_arming_for_not_armed() -> None:
@@ -367,7 +389,7 @@ def test_a_disarm_ends_the_arming_for_not_armed() -> None:
 def test_latch_codes_are_explained_only_on_a_build_with_48(
     version: str | None, builds: frozenset[str], want: str
 ) -> None:
-    ex = explained_at(LATCHY, armed_now=False, execution_version=version, latch_builds=builds)
+    ex = explained_at(LATCHY, owner_disarmed=True, execution_version=version, latch_builds=builds)
     assert refusal_status(["DISARMED_LATCH", "LATCH_DAY"], ex, complete=True) == want
     assert refusal_status(["MAX_POSITIONS"], ex, complete=True) == "explained"
 
@@ -376,3 +398,38 @@ def test_no_build_is_known_to_include_48_yet() -> None:
     from quantdesk_research.rehearsal.armed import LATCH_BUILDS
 
     assert frozenset() == LATCH_BUILDS
+
+
+# ---- disarms ---------------------------------------------------------------------------------------------------------
+
+
+def audit_row(action: str, at: str, actor: str = "owner", reason: str | None = None) -> dict[str, Any]:
+    """The api's audit row as qd-rehearsal stages it: action, ts, actor kind and a disarm's reason only."""
+    return {"action": action, "ts": utc(at), "actor_kind": actor, "reason": reason if action == "disarm" else None}
+
+
+def jdisarm(at: str, reason: str) -> dict[str, Any]:
+    """Execution's own disarm as staged (gateway.disarm: control@1 type, ts, reason_code; actor always execution, an
+    unknown code written as OWNER). The owner's disarm through the api is never in execution's journal: execution only
+    sees the arming gone (gateway._read_arm), so it lives in the api's audit rows."""
+    return {"type": "disarm", "ts": utc(at), "reason_code": reason}
+
+
+@pytest.mark.parametrize(
+    ("rows", "latch_loss", "want"),
+    [
+        ([], False, "none"),
+        ([jdisarm("11:00", "LATCH")], True, "none"),  # a loss latch, told apart from an unreadable one
+        ([jdisarm("11:00", "LATCH")], False, "fault"),  # a latch that could be an unreadable file
+        ([jdisarm("11:00", "OWNER")], True, "fault"),  # execution's fallback for a code it does not know
+        ([{"type": "disarm", "ts": utc("11:00")}], True, "fault"),  # no reason_code
+        ([jdisarm("11:00", "JOURNAL_FAILURE")], True, "fault"),
+        ([jdisarm("09:20", "RECONCILE_MISMATCH")], True, "fault"),  # before the window: it holds until cleared
+        ([jdisarm("14:45", "CLOCK_SKEW")], True, "none"),  # after the window: not this session's entries
+        ([{"type": "disarm", "ts": "2026-12-22T15:00:00Z", "reason_code": "CLOCK_SKEW"}], True, "none"),  # a day before
+        ([jdisarm("11:00", "CONTRACT_MISMATCH"), jdisarm("11:01", "LATCH")], True, "fault"),
+    ],
+)
+def test_a_fault_disarm_during_or_before_the_window_fails(rows: list[Any], latch_loss: bool, want: str) -> None:
+    recs = [arm("09:00", "16:30"), *rows]
+    assert disarms(recs, ny(LAST.strftime("%H:%M")), latch_loss=latch_loss) == want
