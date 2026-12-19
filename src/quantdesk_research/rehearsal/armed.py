@@ -172,8 +172,12 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
     return last is not None and last.get("action") == "disarm" and last.get("actor_kind") == "owner"
 
 
-# Execution builds (its health's `version`: a release or a commit sha) that include quantdesk-execution #48, the build
-# that emits LATCH_UNREADABLE beside DISARMED_LATCH. Empty until #48 merges; its merge commit is added then.
+# Execution builds that include quantdesk-execution #48 (merged as 455a27be5427bfe58bc02c8213913642393f6121), the
+# build that refuses an unreadable latch as LATCH_UNREADABLE, never as a loss latch. A build is named by the image
+# digest its running container was started from (`sha256:<hex>`, staged by infra #141): health's `version` is the
+# package version, the same on every build, and a commit never names what ran. Empty until the owner, at acceptance,
+# adds the digest of execution's main image of the release that carries 455a27b (execution #49); until then no latch
+# code is explained and a LATCH disarm is a fault.
 LATCH_BUILDS: frozenset[str] = frozenset()
 
 

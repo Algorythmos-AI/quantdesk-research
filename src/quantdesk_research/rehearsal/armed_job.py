@@ -78,6 +78,7 @@ REQUIRED = (
 # Every leg of a trade is journaled under the entry's intent id; core's client_order_id(intent, kind, seq) names the
 # leg by its suffix (core ids.py LEGS), as the console's legOf reads it. A guard refusal has no client_order_id.
 LEG = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 WORST = ("explained", "unknown", "unexplained")
 FAULT_CODE = "page_lost_fail_closed"  # QD-DEC-0004's code explains nothing on armed paper (QD-DEC-0005's principle)
 Robustness = Callable[[Path], dict[str, str]]
@@ -180,8 +181,10 @@ def score(
     if closing:
         return {"experiment": EXPERIMENT, "day": day.isoformat(), "experiment_state": "closed", "verdict": "closed"}
     audit = _lines(base / "api-audit.jsonl") if (base / "api-audit.jsonl").is_file() else None
+    # execution's build as infra #141 stages it: its running container's image digest. Anything else (a package
+    # version, a commit) never names the build that ran, so it is unknown and no latch code is explained.
     version = manifest.get("execution_version")
-    version = version if isinstance(version, str) and version else None
+    version = version if isinstance(version, str) and IMAGE_DIGEST.fullmatch(version) else None
     explained = explained_refusals(records)
     by_intent: dict[str, list[Mapping[str, Any]]] = {}
     for o in orders:

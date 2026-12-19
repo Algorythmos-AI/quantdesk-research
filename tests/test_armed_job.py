@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from quantdesk_research.jobs.cli import main as job_main
-from quantdesk_research.rehearsal import armed_job
+from quantdesk_research.rehearsal import armed, armed_job
 from tests.test_rehearsal import calendar_doc, journal, lab_entry, line, qd_signal, tail
 
 D = dt.date(2026, 12, 23)
@@ -35,6 +35,9 @@ KEY = {"root": "AAA", "signal_bar": "10:04", "setup": "s1", "side": "call"}
 # An intent id as core's ids.py makes it (INTENT_ID_RE); every leg of the trade is journaled under it and named by
 # client_order_id(intent, kind, seq) = f"{intent}-{LEGS[kind]}{seq}".
 I1 = "qd-options_clone-20261223-0123456789abcdef"
+# execution's version as infra #141 stages it: the running container's image digest
+D48 = "sha256:" + "4" * 64  # a build carrying execution #48 (455a27b)
+D_OLD = "sha256:" + "0" * 64  # a build without it
 
 
 def ev(event: str, seq: int, leg: str | None, ts: str, filled_at: str | None = None, **kw: Any) -> dict[str, Any]:
@@ -98,7 +101,7 @@ def stage(
     lplan: dict[str, Any] | None = None,
     lab_plans: bool = True,
     figures: dict[str, Any] | None = None,
-    execution_version: str | None = "exec-48",
+    execution_version: str | None = D48,
     audit: list[Any] | str | None = "owner-arm",
     lab: bool = True,
 ) -> Path:
@@ -271,7 +274,7 @@ def test_a_refused_entry_the_paper_desk_filled(
     verdict: str,
 ) -> None:
     root = registry(tmp_path, repo_root)
-    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({"exec-48"}))
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({D48}))
     stage(tmp_path / "in", orders=refused(codes), cplan=REFUSED_PLAN)
     assert go(tmp_path, root, all_pass, monkeypatch) == code
     doc = result(tmp_path)
@@ -316,10 +319,12 @@ def test_a_result_is_written_once(tmp_path: Path, repo_root: Path) -> None:
 @pytest.mark.parametrize(
     ("version", "builds", "code"),
     [
-        ("exec-48", frozenset({"exec-48"}), 0),  # a build with #48: a latch is the owner's rule
-        ("exec-old", frozenset({"exec-48"}), 1),  # a build without it: an unreadable latch looks the same
-        (None, frozenset({"exec-48"}), 1),  # execution's version not staged
-        ("exec-48", frozenset(), 1),  # #48's merge commit not yet known (today)
+        (D48, frozenset({D48}), 0),  # a build with #48: a latch is the owner's rule
+        ("0.1.0", frozenset({"0.1.0"}), 1),  # health's package version: the same on every build, never a build
+        ("455a27be5427bfe58bc02c8213913642393f6121", frozenset({"455a27be5427bfe58bc02c8213913642393f6121"}), 1),
+        (D_OLD, frozenset({D48}), 1),  # a build without it: an unreadable latch looks the same
+        (None, frozenset({D48}), 1),  # execution's version not staged
+        (D48, frozenset(), 1),  # #48's merge commit not yet known (today)
     ],
 )
 def test_a_latch_refusal_is_explained_only_on_a_build_with_execution_48(
@@ -527,10 +532,10 @@ def jdisarm(at_utc: str, reason: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("reason", "builds", "code", "verdict"),
     [
-        ("JOURNAL_FAILURE", frozenset({"exec-48"}), 1, "fail"),
-        ("RECONCILE_MISMATCH", frozenset({"exec-48"}), 1, "fail"),
+        ("JOURNAL_FAILURE", frozenset({D48}), 1, "fail"),
+        ("RECONCILE_MISMATCH", frozenset({D48}), 1, "fail"),
         ("LATCH", frozenset(), 1, "fail"),  # a build that cannot tell an unreadable latch apart
-        ("LATCH", frozenset({"exec-48"}), 8, "not_armed"),  # a loss latch: the owner's limit held the day
+        ("LATCH", frozenset({D48}), 8, "not_armed"),  # a loss latch: the owner's limit held the day
     ],
 )
 def test_a_fault_disarm_in_the_window_fails_never_not_armed(
@@ -553,7 +558,7 @@ def test_a_latch_disarm_with_an_unreadable_latch_refusal_is_a_fault(
     tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = registry(tmp_path, repo_root)
-    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({"exec-48"}))
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({D48}))
     orders = traded()
     orders.append(
         {
@@ -841,3 +846,9 @@ def test_a_rejection_of_a_protect_exit_or_flatten_leg_is_unexplained_whatever_it
     stage(tmp_path / "in", orders=rows)
     assert go(tmp_path, root, all_pass, monkeypatch) == 1
     assert [r["status"] for r in result(tmp_path)["refusals"]] == ["unexplained"]
+
+
+def test_latch_builds_hold_only_image_digests() -> None:
+    """The owner adds, at acceptance, the digest of execution's main image of the release that carries #48 (455a27b);
+    a commit or a package version never names the running build, so it is never a latch build."""
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", b) for b in armed.LATCH_BUILDS)
