@@ -553,6 +553,8 @@ CLEAN_EV: dict[str, Any] = {"latch_unprotected": None, "pages": [], "deliveries"
         ),
         ({"LATCH_DAY"}, {**CLEAN_EV, "pages": "unreadable"}, True, False),
         ({"LATCH_DAY"}, None, True, False),  # no evidence staged
+        ({"LATCH_DAY"}, {**CLEAN_EV, "deliveries": None}, True, False),  # the delivery latches not staged
+        ({"LATCH_DAY"}, {**CLEAN_EV, "deliveries": {"serve": None, "job": None}}, True, False),  # gateway's absent
     ],
 )
 def test_a_latch_disarm_is_a_loss_only_when_execution_named_a_loss_latch_and_nothing_standing(
