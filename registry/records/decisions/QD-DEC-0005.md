@@ -125,11 +125,11 @@ therefore a failed session even though QD-DEC-0004 makes entries stop correctly;
 behind it is what the session reports. The owner reviews this list at acceptance.
 
 **Latches.** A loss latch whose file cannot be read must not pass for a real one. Execution refuses an unreadable
-latch with its own code `LATCH_UNREADABLE` (worker B's execution change), and every later refusal while it stands
+latch with its own code `LATCH_UNREADABLE` (quantdesk-execution #48), and every later refusal while it stands
 carries both `DISARMED_LATCH` and `LATCH_UNREADABLE` until the owner re-arms (the disarm record's reason stays
 `LATCH`). `LATCH_UNREADABLE` is not in the list, so the all-codes rule fails those sessions with no special case.
 Until the deployed execution emits `LATCH_UNREADABLE`, an unreadable latch cannot be told from a real one: `LATCH_*`
-and `DISARMED_LATCH` are explained only on an execution build that emits it (the PR is named here when it opens). Codes are taken from execution at
+and `DISARMED_LATCH` are explained only on an execution build that emits it (quantdesk-execution #48). Codes are taken from execution at
 `origin/integration` (`gateway.py`, `risk/guard.py`, `risk/latches.py`, `risk/margin.py`, core `safety.py` at
 02c738d) and execution #43, #44 and #45.
 
