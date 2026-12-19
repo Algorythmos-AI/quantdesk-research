@@ -11,12 +11,16 @@ consecutive_sessions: 5
 min_matched_entries: 5
 fail_after_failed_sessions: 3
 fail_after_full_sessions: 20
+explain_with_decision_changes: true
+superseded_by: null
+superseded_from: null
 ---
 
 ## Figures for the owner
 
 Every figure below is the owner's, fixed by accepting this record and never changed after the first session's lines
-exist (AGENTS.md rule 10). They are in the front matter as well.
+exist (AGENTS.md rule 10). They are in the front matter as well, and the scorer reads them from there; it refuses to
+score while this record's status is not `ACCEPTED`.
 
 | Figure | Value | Source |
 |---|---|---|
@@ -24,6 +28,8 @@ exist (AGENTS.md rule 10). They are in the front matter as well.
 | Matched paper-desk entries the streak must hold | 5 | the owner's decision, 2026-12-19 |
 | Failed sessions that end the experiment as `fail` | 3 | proposed by the audit of 2026-12-19; the owner confirms |
 | Full sessions after which, with no pass, it ends as `fail` | 20 | proposed by the audit of 2026-12-19; the owner confirms |
+| The departure from QD-DEC-0001 rule 2 (`explain_with_decision_changes`) | `true` | proposed; the owner strikes it by setting `false` |
+| The superseding record and its first session (`superseded_by`, `superseded_from`) | `null` | filled by the owner only (below) |
 
 ## Question
 
@@ -53,18 +59,25 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
 ## Session or sample selection (fixed before any result is viewed)
 
 1. **Unit:** one full New York regular session (09:30 to 16:00 America/New_York), from Monday 2026-12-21 on.
-2. **The calendar** is the clone's own for the day: market-data's calendar as the clone's session job reads it and
-   checks against the broker's. The clone's `armed` journal row records `half_day`; on a closed day the session job
-   writes `no_session` and no `armed` row. When the clone's journal holds neither for a weekday, the independent
-   authority is the exchange calendar market-data serves at `/calendar` (the one the host's `qd-session-today`
-   reads); the scoring does not read it, so such a weekday is scored `insufficient` and is never skipped. The owner
-   may read `/calendar` to explain it, not to change the verdict.
+2. **The calendar** is the exchange calendar market-data serves at `/calendar` (the one the host's
+   `qd-session-today` reads), fetched by the owner's evening command for the range from 2026-12-21 to seven days
+   after the scored session and staged with the other inputs unmodified. It decides which days are full sessions,
+   half days and closed days: a weekday with no row is closed, a row with `half_day` true is a half day. The staged
+   calendar must cover that range, report `quality.ok` true, and hold a row after the scored session (a calendar cut
+   short before it is not read); otherwise nothing is scored. The clone's own journal is a cross-check only: when
+   its `armed` row's `half_day`, or a `no_session` row, disagrees with the calendar for a full session, that session
+   is `insufficient`, never skipped.
 3. **Half days and closed days neither count nor break the streak.** A half day (for example Thursday 2026-12-24,
    close 13:00) and a closed day (for example Friday 2026-12-25 and Friday 2027-01-01) are skipped: they are not
    sessions of this experiment, and the sessions either side of them are consecutive.
-4. Every full session from the first one is in the sample. A session is never dropped, replaced or kept for what
-   either desk did on it. A full session is scored `pass`, `fail` or `insufficient` (below); a full session with no
-   result (the evening command was not run) counts as `insufficient`.
+4. Every full session from the first one is in the sample, scored in order. A session is never dropped, replaced or
+   kept for what either desk did on it. A full session is scored `pass`, `fail` or `insufficient` (below). Results
+   are append-only: a session is not scored while an earlier full session has no result (the command names the
+   session to score first), nor once a later session has a result; an earlier result that cannot be read stops the
+   scoring as an error. A full session whose paper-desk file does not exist is recorded by an explicit owner action
+   of the evening command (`--no-paper-file`, logged with the host user and the UTC time in the staging manifest)
+   as `insufficient` (`lab_missing`); it is refused for a day that is not a full session by the staged calendar, or
+   when a paper-desk file for that day is staged.
 
 ## Inputs per session
 
@@ -76,7 +89,11 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
   `expires_at` and `ts`.
 - **Paper-desk side:** the paper desk's decision file of the same session (`var/options/decisions/<session>.jsonl`,
   the shape in `docs/replay-extraction.md` §1.1), brought in by the owner the same evening with one documented
-  command. The file is read as written; nothing in it is edited.
+  command. The file is read as written; nothing in it is edited. The paper desk's lines carry no date: the command
+  takes the file only when its name is `<session>.jsonl`, and records that name in the staging manifest.
+- **Staging manifest:** the evening command writes, with the inputs, the count of non-blank lines of each input it
+  staged; the scorer refuses inputs whose counts differ. An empty arm-and-disarm file is read only when the manifest
+  says 0.
 
 ## Definitions (fixed before any result is viewed)
 
@@ -146,8 +163,9 @@ decision-change code labels a decision-field difference and never excuses it. Th
 question is whether the live clone reaches the paper desk's entries except where QuantDesk decides differently on
 purpose, and the decision changes registered in QD-DEC-0001 are exactly those purposes. A difference explained here
 is still counted per code in every session report, and explained entries never count toward the pass (below). The
-owner accepts or strikes this departure with this record; if it is struck, the table above is void and every
-unmatched paper-desk entry is unexplained.
+owner accepts or strikes this departure with this record, by the front-matter field `explain_with_decision_changes`
+(`true` accepts it, `false` strikes it); if it is struck, the table above is void, every unmatched paper-desk entry
+is unexplained, and drift's report registers execution's codes only.
 
 ## Measure and pass criterion (fixed before any result is viewed)
 
@@ -166,7 +184,9 @@ Per full session:
     `issued_at` until the earlier of its `expires_at` and the first `disarm` record after it, and that span
     overlaps 09:30 to 16:00 New York of the session. Such a session is not a disarmed rehearsal;
   - the clone's `armed` row disagrees with them, or cannot be read on it: its `armed` field is `null` or missing, or
-    `true`, or a clone decision line has `action` `entered`.
+    `true`, or a clone decision line has `action` `entered`;
+  - the clone's journal disagrees with the staged calendar about the session (rule 2 of the selection);
+  - the owner recorded that the paper-desk file does not exist (`lab_missing`, rule 4 of the selection).
 
 **The streak** is the run of consecutive full sessions scored `pass` ending at the latest full session (sessions as
 counted in rule 3 of the selection). A `fail` or an `insufficient` session sets it back to zero sessions and zero
@@ -187,12 +207,20 @@ them; otherwise it is later.
 
 After it passes or fails, no further session is scored under this id; a new run is a new record.
 
+**Superseded (`closed`).** When the owner accepts a later record that arms the gateway on the owner's paper account
+(the armed paper-account record that supersedes this one), the owner writes its id and its first session into this
+record's `superseded_by` and `superseded_from`, before that session. From that session on, this experiment is
+`closed`: no verdict, neither pass nor fail. Sessions from `superseded_from` on are not scored under this id at all
+(not `insufficient`), and the 20-session limit counts only sessions before it. A pass or a fail reached before
+`superseded_from` stands. While both fields are `null` nothing changes. There is one gateway and one account at a
+time; no second gateway is run for this experiment.
+
 **Each session report** gives, in counts and codes only (no symbol, no price): paper-desk entries, matched,
 explained per code, unexplained, QuantDesk-only would-be entries, the **whole-day codes** (a code that explains
 every paper-desk entry of a session with at least one entry and none matched: a day-long block such as a stopped
 halt feed, a skewed clock or refused event files, reported apart so it is never read as agreement), the verdict, the
 streak after it (its sessions and matched entries), the number of failed sessions so far, and the experiment's state
-(`running`, `passed` or `failed`). Every failed session is reported with its unexplained count.
+(`running`, `passed`, `failed` or `closed`). Every failed session is reported with its unexplained count.
 
 ## Run record
 
