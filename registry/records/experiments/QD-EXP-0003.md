@@ -66,8 +66,8 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
    days after the later of the scored session and that start, and stages it unmodified with the other inputs. A
    window is read only when it ends after the scored session, is covered by market-data's calendar, reports
    `quality.ok` true and has a row after the scored session (a calendar cut short is not read); otherwise nothing is
-   scored. Research keeps the window of every evening that succeeded (a result written, or not a session) in an
-   append-only archive, one per evening, never replaced; an evening that fails archives nothing. Which days from
+   scored. Research keeps the window of every evening that succeeded (once its result is written, or the day is not
+   a session) in an append-only archive, one per evening, never replaced; an evening that fails archives nothing. Which days from
    2026-12-21 to the scored session are full sessions, half days and closed days is read from the union of the
    archive and the evening's window: a weekday with no row is closed, a row with `half_day` true is a half day. A
    session that already has a result is settled: it needs no window and is never judged again (a window that says
@@ -88,9 +88,10 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
      an error on every later day, naming the day. This is how a later change of the calendar (an unscheduled
      closure) shows. The owner's explicit command (`--calendar-conflict <day>`, logged the same way, for the day
      named) stages that evening's fresh window alone. Research moves to a quarantine folder, never deleting it, every
-     archived window that cannot be read or disagrees with the fresh one on a day with no result. When the archived
-     windows disagree on the day itself and the fresh window no longer covers it, no side can be chosen: every window
-     that covers the day is moved too. Research archives the fresh window and records the day `insufficient`
+     archived window that cannot be read or disagrees with the fresh one on a day with no result. When the fresh
+     window no longer covers the day and the readable windows disagree on it (or none is left to cover it), no side
+     can be chosen: nothing more is moved (those windows still hold the other days of their span), and the day's
+     result settles it. Research archives the fresh window and records the day `insufficient`
      (`calendar_conflict`), or not a session if the fresh window says so. Results already written are never
      changed. The command is refused when nothing conflicts.
    - The clone's own journal is a cross-check only: when its `armed` row's `half_day`, or a `no_session` row,
