@@ -7,6 +7,7 @@ decision: QD-DEC-0001
 hypotheses: []
 engine: options_clone
 consecutive_sessions: 5
+min_compared_entries: 5
 first_session: "2026-12-21"
 ---
 
@@ -125,13 +126,25 @@ Per full session:
   - execution was armed at any moment of the session: the `armed` row records `armed: true`, or a clone decision line
     has `action` `entered`. Such a session is not a disarmed rehearsal.
 
-The experiment **passes** on the 5th consecutive full session scored `pass` (sessions as counted in rule 3 of the
-selection). A `fail` or an `insufficient` session sets the count back to zero; the experiment goes on from the next
-full session. The earliest possible pass is the close of Tuesday 2026-12-29 (21, 22, 23, 28 and 29 December).
-N = 5 is the owner's figure from the brief of 2026-12-19; the owner confirms it by accepting this record.
+The **streak** is the run of consecutive full sessions scored `pass` ending at the latest scored session (sessions as
+counted in rule 3 of the selection). A `fail` or an `insufficient` session sets it back to zero sessions and zero
+entries; the experiment goes on from the next full session. A **compared entry** is a paper-desk entry that is matched
+or explained; the streak's compared entries are summed over its sessions. A session in which the paper desk took no
+entry scores `pass` and keeps the streak, but adds no compared entry.
+
+The experiment **passes** at the first session at which the streak holds at least 5 sessions **and** at least 5
+compared entries. While the streak stays unbroken past 5 sessions with fewer than 5 compared entries, the count goes
+on, session by session, until both hold or the streak breaks. The earliest possible pass is the close of Tuesday
+2026-12-29 (21, 22, 23, 28 and 29 December), and only if those sessions hold at least 5 compared entries between
+them; otherwise it is later.
+
+Both figures are the owner's: 5 sessions from the brief of 2026-12-19, and 5 compared entries from the owner's
+decision of the same day (front matter `consecutive_sessions` and `min_compared_entries`). The owner confirms them by
+accepting this record.
 
 Each session report gives, in counts and codes only (no symbol, no price): paper-desk entries, matched, explained per
-code, unexplained, QuantDesk-only would-be entries, the verdict, and the streak after it.
+code, unexplained, QuantDesk-only would-be entries, the verdict, and the streak after it (its sessions and its compared
+entries).
 
 ## Run record
 
