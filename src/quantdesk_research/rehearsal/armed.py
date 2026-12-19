@@ -63,12 +63,8 @@ def _utc(v: Any) -> dt.datetime | None:
     return t if t.tzinfo is not None else None
 
 
-def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entry: dt.time) -> str:
-    """`armed` when armings under `env: paper` cover the entry window (issued at or before `first_entry`, lasting past
-    `last_entry`, no disarm between), `partial` when they cover part of it, `none` otherwise. An arm with no `env` (an
-    older core) or another `env` is not an arming here. A record that cannot be read refuses."""
-    a0 = dt.datetime.combine(day, first_entry, NY)
-    b0 = dt.datetime.combine(day, last_entry, NY)
+def _spans(records: Sequence[Any]) -> list[list[dt.datetime]]:
+    """The merged spans armed under `env: paper`, each cut at the first disarm after its arm."""
     arms: list[tuple[dt.datetime, dt.datetime, Any]] = []
     disarms: list[dt.datetime] = []
     for r in records:
@@ -91,6 +87,16 @@ def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entr
             merged[-1][1] = max(merged[-1][1], b)
         elif b > a:
             merged.append([a, b])
+    return merged
+
+
+def arming(records: Sequence[Any], day: dt.date, first_entry: dt.time, last_entry: dt.time) -> str:
+    """`armed` when armings under `env: paper` cover the entry window (issued at or before `first_entry`, lasting past
+    `last_entry`, no disarm between), `partial` when they cover part of it, `none` otherwise. An arm with no `env` (an
+    older core) or another `env` is not an arming here. A record that cannot be read refuses."""
+    a0 = dt.datetime.combine(day, first_entry, NY)
+    b0 = dt.datetime.combine(day, last_entry, NY)
+    merged = _spans(records)
     if any(a <= a0 and b > b0 for a, b in merged):
         return "armed"
     if any(a <= b0 and b > a0 for a, b in merged):
@@ -116,6 +122,32 @@ def r6(figures: Any, sha256: str) -> tuple[str, list[str]]:
             return "UNKNOWN", []
         bad |= {f for f in FIGURE_FIELDS if equal[f] is False}
     return ("FAIL", sorted(bad)) if bad else ("PASS", [])
+
+
+def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
+    """Whether the journal's armings under `env: paper` cover the instant `t`."""
+    return any(a <= t < b for a, b in _spans(records))
+
+
+# Execution builds (its health's `version`: a release or a commit sha) that include quantdesk-execution #48, the build
+# that emits LATCH_UNREADABLE beside DISARMED_LATCH. Empty until #48 merges; its merge commit is added then.
+LATCH_BUILDS: frozenset[str] = frozenset()
+
+
+def explained_at(
+    explained: frozenset[str], *, armed_now: bool, execution_version: str | None, latch_builds: frozenset[str]
+) -> frozenset[str]:
+    """QD-DEC-0005's explained codes as they stand for one refusal. A code is explained only when every place execution
+    can emit it is an owner-set limit or rule, so: NOT_ARMED is unexplained while the journal's paper arming covers the
+    refusal (a restore refused after a restart leaves a bare NOT_ARMED inside an arming); DISARMED_LATCH and LATCH_*
+    are unexplained unless the staged execution build is one that includes #48, since an older build cannot say a latch
+    it could not read."""
+    out = set(explained)
+    if armed_now:
+        out.discard("NOT_ARMED")
+    if execution_version is None or execution_version not in latch_builds:
+        out = {c for c in out if c != "DISARMED_LATCH" and not c.startswith("LATCH_")}
+    return frozenset(out)
 
 
 def refusal_status(codes: Sequence[str], explained: frozenset[str], *, complete: bool) -> str:

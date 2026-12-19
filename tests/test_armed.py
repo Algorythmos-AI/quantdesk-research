@@ -14,10 +14,12 @@ from quantdesk_research.rehearsal.armed import (
     WINDOW_BARS,
     ArmedError,
     Diff,
+    armed_at,
     arming,
     cascade,
     exit_bar,
     exit_status,
+    explained_at,
     gate,
     r6,
     refusal_status,
@@ -331,3 +333,46 @@ OK = {f"R{i}": "PASS" for i in range(1, 7)}
 )
 def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], missing: bool, want: str) -> None:
     assert verdict(armed, checks, runs, inputs_missing=missing) == want
+
+
+# ---- explained for one refusal ---------------------------------------------------------------------------------------
+
+LATCHY = frozenset({"MAX_POSITIONS", "NOT_ARMED", "DISARMED_LATCH", "LATCH_DAY"})
+
+
+def test_not_armed_inside_a_paper_arming_is_unexplained() -> None:
+    """A restore refused after a restart leaves a bare NOT_ARMED while the journal's arm covers the window."""
+    recs = [arm("09:55", "15:00")]
+    assert armed_at(recs, ny("11:00")) and not armed_at(recs, ny("15:30"))
+    inside = explained_at(LATCHY, armed_now=True, execution_version="v1", latch_builds=frozenset({"v1"}))
+    outside = explained_at(LATCHY, armed_now=False, execution_version="v1", latch_builds=frozenset({"v1"}))
+    assert refusal_status(["NOT_ARMED"], inside, complete=True) == "unexplained"
+    assert refusal_status(["NOT_ARMED"], outside, complete=True) == "explained"
+
+
+def test_a_disarm_ends_the_arming_for_not_armed() -> None:
+    recs = [arm("09:55", "15:00"), {"type": "disarm", "ts": ny("11:00").isoformat()}]
+    assert armed_at(recs, ny("10:30")) and not armed_at(recs, ny("11:30"))
+
+
+@pytest.mark.parametrize(
+    ("version", "builds", "want"),
+    [
+        ("abc", frozenset({"abc"}), "explained"),  # a build with #48
+        ("old", frozenset({"abc"}), "unexplained"),  # a build without it
+        (None, frozenset({"abc"}), "unexplained"),  # execution's version not staged
+        ("abc", frozenset(), "unexplained"),  # #48's merge commit not yet known
+    ],
+)
+def test_latch_codes_are_explained_only_on_a_build_with_48(
+    version: str | None, builds: frozenset[str], want: str
+) -> None:
+    ex = explained_at(LATCHY, armed_now=False, execution_version=version, latch_builds=builds)
+    assert refusal_status(["DISARMED_LATCH", "LATCH_DAY"], ex, complete=True) == want
+    assert refusal_status(["MAX_POSITIONS"], ex, complete=True) == "explained"
+
+
+def test_no_build_is_known_to_include_48_yet() -> None:
+    from quantdesk_research.rehearsal.armed import LATCH_BUILDS
+
+    assert frozenset() == LATCH_BUILDS
