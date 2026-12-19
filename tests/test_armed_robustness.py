@@ -12,8 +12,8 @@ from quantdesk_research.rehearsal.armed import robustness_checks
 
 D = dt.date(2026, 12, 23)
 NY = ZoneInfo("America/New_York")
-# the previous session's close to the end of the session's New York day
-SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=NY), dt.datetime(2026, 12, 24, 0, 0, tzinfo=NY))
+# the previous session's close to the session's close
+SPAN = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=NY), dt.datetime(2026, 12, 23, 16, 0, tzinfo=NY))
 CEIL = 30  # a test value only: the real ceiling is the owner's, null in the record until he accepts it
 I1 = "qd-options_clone-20261223-0123456789abcdef"
 
