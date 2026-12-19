@@ -1286,6 +1286,27 @@ def test_a_superseded_experiment_scores_nothing_from_the_superseding_session(tmp
     assert not (out / "rehearsal" / "options_clone" / f"{d}.json").exists()
 
 
+def test_close_only_writes_the_closing_report_and_nothing_else(tmp_path: Path, repo_root: Path) -> None:
+    """qd-rehearsal's call on a paper-armed day: `--close-only` writes QD-EXP-0003's closing report on a day from
+    `superseded_from` on, and refuses (exit 2, nothing written, nothing archived) on any day before it."""
+    root = superseding(
+        accepted(tmp_path, repo_root, superseded_by="QD-EXP-0004", superseded_from='"2026-12-23"'), "ACCEPTED"
+    )
+    data, out = tmp_path / "in", tmp_path / "out"
+    for d in (dt.date(2026, 12, 21), dt.date(2026, 12, 22), dt.date(2026, 12, 23)):
+        put(data, d, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal(d))
+    assert job_main(argv(data, out, root, dt.date(2026, 12, 21)), now=NOW) == 0
+    early = dt.date(2026, 12, 22)
+    assert job_main([*argv(data, out, root, early), "--close-only"], now=NOW) == 2
+    assert not (out / "rehearsal" / "options_clone" / f"{early}.json").exists()
+    assert not (out / "rehearsal" / "options_clone" / "calendars" / f"{early}.json").exists()
+    assert job_main(argv(data, out, root, early), now=NOW) == 0
+    d = dt.date(2026, 12, 23)
+    assert job_main([*argv(data, out, root, d), "--close-only"], now=NOW) == 7
+    assert result(out, d)["experiment_state"] == "closed"
+    assert job_main([*argv(data, out, root, d), "--close-only"], now=NOW) == 2  # written once
+
+
 def test_the_command_refuses_a_day_before_the_first_session(tmp_path: Path, repo_root: Path) -> None:
     root, data, out = accepted(tmp_path, repo_root), tmp_path / "in", tmp_path / "out"
     early = dt.date(2026, 12, 18)

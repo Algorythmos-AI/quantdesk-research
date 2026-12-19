@@ -529,6 +529,9 @@ def _rehearse(
                 "successor_not_accepted",
                 f"{EXPERIMENT} names {fig.superseded_by} as its successor, which {state}: {EXPERIMENT} does not close.",
             )
+    if getattr(args, "close_only", False) and (fig.superseded_from is None or day < fig.superseded_from):
+        # qd-rehearsal's call on a paper-armed day: only the closing report, never a scored session
+        raise _Refused(R_REFUSED, "not_closing", f"{EXPERIMENT} does not close on {day.isoformat()}: nothing written.")
     rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
     base = args.data / rel
     try:
@@ -796,6 +799,11 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         p.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     hp = sub.add_parser("rehearsal", help="QD-EXP-0003: score one session of the disarmed rehearsal")
     hp.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
+    hp.add_argument(
+        "--close-only",
+        action="store_true",
+        help="write QD-EXP-0003's closing report on a day from superseded_from on; refuse (2) any other day",
+    )
     ap4 = sub.add_parser("armed", help="QD-EXP-0004: score one armed paper session of the Options Clone")
     ap4.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     rp = sub.add_parser("replay")
