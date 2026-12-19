@@ -32,6 +32,11 @@ page stops entries) and QD-DEC-0005 (execution verifies the broker account befor
 level is exactly 2). D-032 (infra `docs/decisions/D-032-paper-account.md`) is the owner's decision to trade the paper
 account.
 
+**It supersedes QD-EXP-0003 from 2026-12-23.** An armed session is not a disarmed rehearsal: from the first armed
+session QD-EXP-0003 scores nothing more. When the owner accepts this record, QD-EXP-0003's front matter is set to
+`superseded_by: QD-EXP-0004` and `superseded_from: "2026-12-23"` in the same commit, so QD-EXP-0003 writes its
+closing report on 2026-12-23 instead of scoring armed days as `insufficient`.
+
 ## Question
 
 On the owner's own paper account, with execution armed and every order sent to the broker, does the desk run each
@@ -92,10 +97,18 @@ too, because an armed desk is compared on what it did.
 **C. Exits compared in both directions.** For every key where both desks entered and both entries filled, the two
 exits are compared by exit reason and exit bar. An exit present on one side and missing on the other at the
 session's end (one desk still holds the position, the other is flat), or a different reason, or a different bar, is
-a difference, explained only as in B. The table of exit fields to reasons on each side, and of reasons to
-`QD-DEC` codes (for example `flat_deadline`, `eod_flatten_bid_minus_2c`, `collared_exit`, `option_resting_stop`,
-`expiry_cutoff`), is **to be written into this record before it is accepted**, from the two desks' trade records; until
-it is, this record cannot be accepted.
+a difference, explained only as in B.
+
+- QuantDesk's exit reason is the plan's `exit_reason`, as the clone's `decide.exit_reason` returns it in its
+  registered order: `flatten`, `day-loss`, `blind`, `stock-feed-stalled`, `chart`, `breakeven`, `premium`, `time`,
+  `next-level`, `target`. A stop that rested at the broker and filled is read from execution's journal, from the
+  protect leg's fill.
+- **Not yet fixed: the paper desk's side.** Research holds no shape for the paper desk's exit records: its decision
+  file carries entries only. Before this record can be accepted, two things must be written into it: the paper desk's
+  exit fields and reasons, read from its trade records at `trading-lab-research@96b66c09` by name and line, as
+  QD-DEC-0001's references are; and the table of reason pairs to `QD-DEC` codes (for example `flat_deadline`,
+  `eod_flatten_bid_minus_2c`, `collared_exit`, `option_resting_stop`, `expiry_cutoff`). Until both are written, this
+  record cannot be accepted, and no exit is scored.
 
 **Verdict.**
 
@@ -109,8 +122,9 @@ it is, this record cannot be accepted.
 section 19.3); the following sessions are `not_armed` until he arms again. Three `fail` sessions in a row are put to
 the owner in the report's first line.
 
-**Reported, never a criterion.** Fills and fill prices on both sides, slippage, stops hit, exits by reason, and P&L
-per trade and per session for both desks, marked "paper, rehearsal evidence only". A P&L difference is never a
+**Reported, never a criterion.** Fills on both sides, slippage in basis points, stops hit, exits by reason, and P&L
+per trade and per session for both desks, marked "paper, rehearsal evidence only". No price, symbol or account
+number appears (AGENTS.md rule 9). A P&L difference is never a
 difference under B or C and never changes a verdict.
 
 **Power.** No pass threshold is set for the record as a whole; it is not a test of an edge. Each session's verdict
