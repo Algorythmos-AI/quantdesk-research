@@ -162,25 +162,53 @@ def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
 LOSS_LATCH = "LATCH"
 
 
-def disarms(records: Sequence[Any], cutoff: dt.datetime, *, latch_loss: bool) -> str:
-    """`fault` when execution disarmed itself on the session's New York day at or before `cutoff` (the last entry
-    time) for anything but a loss latch, `none` otherwise. Execution's disarms persist until the owner clears them, so
-    one before the window holds through it. Every disarm in execution's journal is execution's own (gateway.disarm,
+def disarms(records: Sequence[Any], day: dt.date, *, latch_loss: bool) -> str:
+    """`fault` when execution disarmed itself at any time of the session's New York day for anything but a loss
+    latch (`latch_loss`), `none` otherwise. Every disarm in execution's journal is execution's own (gateway.disarm,
     actor execution; a code it does not know is written as OWNER): the owner's disarm through the api is never there.
-    A LATCH disarm is a loss latch only when `latch_loss` (the build tells an unreadable latch apart, #48, and no
-    refusal of the day says LATCH_UNREADABLE). A disarm with no reason_code is a fault."""
-    day = cutoff.astimezone(NY).date()
+    A disarm with no reason_code is a fault."""
     for r in records:
         if not isinstance(r, Mapping) or r.get("type") != "disarm":
             continue
         t = _utc(r.get("ts"))
         if t is None:
             raise ArmedError("execution's control records cannot be read")
-        if t.astimezone(NY).date() != day or t > cutoff:
+        if t.astimezone(NY).date() != day:
             continue
         if not (r.get("reason_code") == LOSS_LATCH and latch_loss):
             return "fault"
     return "none"
+
+
+# The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
+# limits, and the standing latches (faults of execution itself) with an unreadable latch.
+LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
+FAULT_LATCHES: frozenset[str] = frozenset({"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"})
+
+
+def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool) -> bool:
+    """Whether the day's LATCH disarm can be the owner's loss limit. Execution's disarm record does not name the latch;
+    its refusals do. So only when: the build tells an unreadable latch apart (`build_ok`, LATCH_BUILDS); a refusal of
+    the day names a loss latch; none names a standing or unreadable latch; and the staged evidence was read and shows
+    no standing latch (no `unprotected` latch file, no LATCH_UNPROTECTED or LATCH_STOP_SLIPPAGE page in the ledger or
+    the delivery latches). Anything else, a missing or unreadable input included, is a fault."""
+    codes = set(refusal_codes)
+    if not build_ok or not codes & LOSS_LATCHES or codes & FAULT_LATCHES:
+        return False
+    if not isinstance(evidence, Mapping) or evidence.get("latch_unprotected") is not None:
+        return False
+    pages = evidence.get("pages")
+    if not isinstance(pages, list):
+        return False
+    paged = {str(p.get("code")) for p in pages if isinstance(p, Mapping)}
+    d = evidence.get("deliveries")
+    if isinstance(d, Mapping):
+        for rows in d.values():
+            if isinstance(rows, str):
+                return False
+            if isinstance(rows, list):
+                paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
+    return not paged & FAULT_LATCHES
 
 
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
@@ -299,7 +327,8 @@ def exit_status(
 class Diff:
     """One difference: its root, its time (the signal bar's end for an entry or fill, the exit bar's end for an exit),
     its kind, its own status by rules B and C, the time of its key's signal bar, whether it carries a refusal code of
-    its own, execution's journal seq (QuantDesk's side) and the rest of its key (setup, side) for ties."""
+    its own, execution's journal seq (QuantDesk's side), the rest of its key (setup, side) for ties, and whether it is
+    one-sided (an entry, exit or open position that exists on one side only)."""
 
     root: str
     time: dt.datetime
@@ -309,6 +338,7 @@ class Diff:
     coded: bool = False
     seq: int | None = None
     key: tuple[str, ...] = ()
+    one_sided: bool = False  # an entry, exit or open position on one side only (record step 3): the only foldable kind
 
 
 @dataclass
@@ -327,7 +357,9 @@ def _order(d: Diff) -> tuple[Any, ...]:
 
 def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.datetime]]) -> list[Run]:
     """Rule B always wins. Per root, ordered by time, then execution's seq (none last), then key: a difference with a
-    refusal code of its own is never attributed. A derived one (no code of its own) is attributed to the run of the
+    refusal code of its own is never attributed, nor is an `unknown` or `unexplained` one, nor a fill difference or
+    any other that is not one-sided: each keeps its own status. A derived one (one-sided, no code of its own) is
+    attributed to the run of the
     difference D1 just before it when its key is D1's own (same bar, setup and side) or has a later signal bar of the
     root (never an earlier key, never another setup or side at the same bar), its time is
     at or after D1's, and no entry decision of the root lies strictly between the two times. Anything else starts a
@@ -343,6 +375,9 @@ def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.dat
             if (
                 prev is not None
                 and not d.coded
+                and d.one_sided
+                and d.kind in ("entry", "exit", "open")
+                and d.status == "explained"  # an unknown or unexplained difference keeps its own status
                 and ((d.key_time, d.key) == (prev.key_time, prev.key) or d.key_time > prev.key_time)
                 and d.time >= prev.time
                 and not any(prev.time < e < d.time for e in decided)
@@ -412,10 +447,22 @@ def _event_order(o: Mapping[str, Any]) -> tuple[dt.datetime, int]:
 
 def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str, list[int]]:
     """Every fill had a stop resting at the broker within the gateway's own bound: the `unprotected` latch (it trips at
-    that bound) is not in force, every `protect_missing` was re-rested, and every filled entry has its `protected`
-    row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row)."""
+    that bound, counted in polls; no bound in seconds exists to compare the times with) is not in force and was not
+    paged that day (the ledger and the delivery latches, so a removed latch file cannot hide a trip), every
+    `protect_missing` was re-rested, and every filled entry has its `protected` row (a trade without one is UNKNOWN,
+    never passed: execution #47 can lose a row). A page ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
     if isinstance(latch, Mapping):
+        return "FAIL", []
+    # the latch's page, so a latch file removed before the evening cannot hide a trip (the ledger, and core's
+    # delivery latches whether or not a channel took it)
+    pages = ev.get("pages")
+    paged = {str(p.get("code")) for p in pages if isinstance(p, Mapping)} if isinstance(pages, list) else set()
+    d = ev.get("deliveries")
+    for rows in d.values() if isinstance(d, Mapping) else ():
+        if isinstance(rows, list):
+            paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
+    if "LATCH_UNPROTECTED" in paged:
         return "FAIL", []
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
@@ -434,7 +481,7 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> tuple[str
             del missing[iid]
     if missing:
         return "FAIL", []
-    if latch is not None or any(i not in protected for i in filled):
+    if latch is not None or not isinstance(pages, list) or any(i not in protected for i in filled):
         return "UNKNOWN", []
     secs = [max(0, round((protected[i] - filled[i]).total_seconds())) for i in sorted(filled)]
     return "PASS", secs
@@ -586,11 +633,8 @@ def _r5(
     elif latch is not None:
         unknown = True
     missing = {str(o.get("intent_id")) for o in orders if o.get("event") == "protect_missing"}
-    d = ev.get("deliveries")
     if sent is None:
-        # an unreadable record is UNKNOWN; an absent folder is UNKNOWN only when some page was due
-        unreadable = not isinstance(d, Mapping) or any(isinstance(d.get(p), str) for p in ("serve", "job"))
-        unknown = unknown or unreadable or bool(required or missing)
+        unknown = True  # every input must be read for a PASS: the gateway's delivery latches absent is UNKNOWN
     else:
         if required - sent:
             fail = True
@@ -602,7 +646,16 @@ def _r5(
             fail = True
     else:
         unknown = True
-    arms = [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"]
+    d0 = dt.datetime.combine(day, dt.time(0), NY)
+    d1 = d0 + dt.timedelta(days=1)
+    arms = []
+    for r in control:  # only the session day's arms: an arm whose span meets the New York day
+        if isinstance(r, Mapping) and r.get("type") == "arm":
+            a, b = _utc(r.get("issued_at")), _utc(r.get("expires_at"))
+            if a is None or b is None:
+                unknown = True
+            elif a < d1 and b > d0:
+                arms.append(r)
     if any(r.get("env") != "paper" for r in arms):
         fail = True
     elif not arms:
@@ -620,17 +673,17 @@ def robustness_checks(
     *,
     evidence_build: bool,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """R1 to R5 of the session and their details (R1's seconds from fill to resting stop). Without the staged
-    evidence (None) only a FAIL from the journal can be read; every other check is UNKNOWN."""
-    ev: Mapping[str, Any] = evidence if isinstance(evidence, Mapping) else {}
-    r1, secs = _r1(orders, ev) if evidence is not None else ("UNKNOWN", [])
+    """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, reported, never compared:
+    the gateway's bound is in polls). Every check is UNKNOWN unless the staged evidence says execution's journal hash
+    chain verified (`journal_chain_ok`): a broken or unverified chain, or no evidence staged, reads nothing."""
+    if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
+        return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
+    r1, secs = _r1(orders, evidence)
     out = {
         "R1": r1,
         "R2": _r2(orders),
-        "R3": _r3(orders, ev) if evidence is not None else "UNKNOWN",
-        "R4": _r4(ev, control, day, evidence_build=evidence_build),
-        "R5": _r5(ev, day, orders, control, evidence_build=evidence_build) if evidence is not None else "UNKNOWN",
+        "R3": _r3(orders, evidence),
+        "R4": _r4(evidence, control, day, evidence_build=evidence_build),
+        "R5": _r5(evidence, day, orders, control, evidence_build=evidence_build),
     }
-    if evidence is None and out["R4"] != "FAIL":
-        out["R4"] = "UNKNOWN"
     return out, {"r1_seconds": secs}
