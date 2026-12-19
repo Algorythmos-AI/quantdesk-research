@@ -309,11 +309,20 @@ def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: 
         "MAX_POSITIONS",
         "SIZE_ZERO",
         "LATCH_DAY",
-        "PAGE_LOST",
-        "PREDECESSOR_PAGE_UNCLAIMED",
-        "CALENDAR_STALE",
+        "DISARMED_LATCH",
+        "OUTSIDE_ENTRY_WINDOW",
     } <= listed
+    # one principle: a fault of QuantDesk or of anything it depends on is never explained, paper being treated as live
     defects = {
+        "PAGE_LOST",
+        "PAGER_UNAVAILABLE",
+        "PREDECESSOR_PAGE_UNCLAIMED",
+        "ENTITLEMENT_LOST",
+        "DISARMED_ENTITLEMENT_LOST",
+        "BROKER_CLOCK_STALE",
+        "CALENDAR_STALE",
+        "CALENDAR_NOT_COVERED",
+        "LATCH_UNREADABLE",
         "INTENT_INVALID",
         "ENV_MISMATCH",
         "ACCOUNT_MISMATCH",
