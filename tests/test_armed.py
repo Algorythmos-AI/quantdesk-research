@@ -280,6 +280,21 @@ def test_never_attributed_to_an_earlier_key() -> None:
     assert [r.status for r in cascade([d1, d2], entry_decisions={"A": []})] == ["explained", "unexplained"]
 
 
+def test_a_different_setup_or_side_at_the_same_bar_is_never_attributed() -> None:
+    """The auditor's case: a derived difference at the same signal bar, another setup, is its own run."""
+    d1 = Diff("A", ny("10:04"), "entry", "explained", ny("10:04"), coded=True, key=("s1", "call"))
+    d2 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s2", "call"))
+    d3 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "put"))
+    runs = cascade([d1, d2, d3], entry_decisions={"A": []})
+    assert [r.status for r in runs] == ["explained", "unexplained", "unexplained"]
+
+
+def test_the_same_key_is_attributed() -> None:
+    d1 = Diff("A", ny("10:04"), "entry", "unexplained", ny("10:04"), key=("s1", "call"))
+    d2 = Diff("A", ny("10:20"), "exit", "explained", ny("10:04"), key=("s1", "call"))
+    assert [(r.status, len(r.attributed)) for r in cascade([d1, d2], entry_decisions={"A": []})] == [("unexplained", 1)]
+
+
 def test_ties_order_by_seq_then_key() -> None:
     a = d("A", "10:04", "entry", "unexplained", "10:04", coded=True, seq=9)
     b = d("A", "10:04", "entry", "explained", "10:04", coded=True, seq=3)
@@ -290,19 +305,28 @@ def test_ties_order_by_seq_then_key() -> None:
 # ---- verdict -------------------------------------------------------------------------------------------------------
 
 
+OK = {f"R{i}": "PASS" for i in range(1, 7)}
+
+
 @pytest.mark.parametrize(
     ("armed", "checks", "runs", "missing", "want"),
     [
         ("none", {}, [], False, "not_armed"),
-        ("armed", {"R6": "PASS"}, ["explained"], False, "pass"),
-        ("armed", {"R6": "FAIL"}, [], False, "fail"),
-        ("armed", {"R2": "REVIEW"}, [], False, "fail"),
-        ("armed", {"R6": "PASS"}, ["unexplained"], False, "fail"),
-        ("armed", {"R1": "UNKNOWN", "R6": "PASS"}, ["explained"], False, "insufficient"),
-        ("armed", {"R6": "PASS"}, ["unknown"], False, "insufficient"),
-        ("armed", {"R6": "PASS"}, [], True, "insufficient"),
-        ("partial", {"R6": "PASS"}, [], False, "insufficient"),
-        ("partial", {"R6": "FAIL"}, [], False, "fail"),
+        ("armed", OK, ["explained"], False, "pass"),
+        ("armed", {"R6": "PASS"}, ["explained"], False, "insufficient"),  # R1 to R5 missing: never a pass
+        ("armed", {**OK, "R3": "pass"}, [], False, "insufficient"),  # not exactly PASS
+        ("armed", {**OK, "R3": "ok"}, [], False, "insufficient"),
+        ("armed", {**OK, "R7": "FAIL"}, [], False, "pass"),  # only R1 to R6 are the checks
+        ("armed", {**OK, "R6": "FAIL"}, [], False, "fail"),
+        ("armed", {**OK, "R2": "REVIEW"}, [], False, "fail"),  # the record reads REVIEW as FAIL
+        ("armed", OK, ["unexplained"], False, "fail"),
+        ("armed", {**OK, "R1": "UNKNOWN"}, ["explained"], False, "insufficient"),
+        ("armed", OK, ["unknown"], False, "insufficient"),
+        ("armed", OK, ["maybe"], False, "insufficient"),  # a run status not in the list
+        ("armed", OK, [], True, "insufficient"),
+        ("partial", OK, [], False, "insufficient"),
+        ("partial", {**OK, "R6": "FAIL"}, [], False, "fail"),
+        ("covered", OK, [], False, "insufficient"),  # an arming value not in the list
     ],
 )
 def test_one_verdict_list(armed: str, checks: dict[str, str], runs: list[str], missing: bool, want: str) -> None:

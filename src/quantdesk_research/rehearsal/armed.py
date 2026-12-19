@@ -34,6 +34,7 @@ WINDOW_BARS = max(1, math.ceil(PAPER_POLL_S / BAR.total_seconds()))
 BROKER_STOP = "broker-stop"
 RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
 VERDICTS = ("pass", "fail", "insufficient", "not_armed")
+CHECKS = ("R1", "R2", "R3", "R4", "R5", "R6")
 
 
 class ArmedError(ValueError):
@@ -206,7 +207,8 @@ def _order(d: Diff) -> tuple[Any, ...]:
 def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.datetime]]) -> list[Run]:
     """Rule B always wins. Per root, ordered by time, then execution's seq (none last), then key: a difference with a
     refusal code of its own is never attributed. A derived one (no code of its own) is attributed to the run of the
-    difference D1 just before it when its key is D1's or a later one of the root (never an earlier key), its time is
+    difference D1 just before it when its key is D1's own (same bar, setup and side) or has a later signal bar of the
+    root (never an earlier key, never another setup or side at the same bar), its time is
     at or after D1's, and no entry decision of the root lies strictly between the two times. Anything else starts a
     run with its own status. Nothing crosses roots."""
     roots: dict[str, list[Diff]] = {}
@@ -220,7 +222,7 @@ def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.dat
             if (
                 prev is not None
                 and not d.coded
-                and d.key_time >= prev.key_time
+                and ((d.key_time, d.key) == (prev.key_time, prev.key) or d.key_time > prev.key_time)
                 and d.time >= prev.time
                 and not any(prev.time < e < d.time for e in decided)
             ):
@@ -237,9 +239,15 @@ def verdict(armed: str, checks: Mapping[str, str], runs: Iterable[str], *, input
     arming over part of the entry window; `pass` otherwise."""
     if armed == "none":
         return "not_armed"
-    statuses = list(runs)
-    if any(v in ("FAIL", "REVIEW") for v in checks.values()) or "unexplained" in statuses:
+    # Fail closed: R1 to R6 must each be there and read exactly PASS, FAIL or UNKNOWN (REVIEW is read as FAIL, as the
+    # record says); anything else, or a check missing, is UNKNOWN. A run status outside the list is unknown.
+    got = {k: checks.get(k) for k in CHECKS}
+    got = {
+        k: "FAIL" if v == "REVIEW" else (v if v in ("PASS", "FAIL", "UNKNOWN") else "UNKNOWN") for k, v in got.items()
+    }
+    statuses = [s if s in ("explained", "unexplained", "unknown") else "unknown" for s in runs]
+    if "FAIL" in got.values() or "unexplained" in statuses:
         return "fail"
-    if any(v == "UNKNOWN" for v in checks.values()) or "unknown" in statuses or inputs_missing or armed != "armed":
+    if "UNKNOWN" in got.values() or "unknown" in statuses or inputs_missing or armed != "armed":
         return "insufficient"
     return "pass"
