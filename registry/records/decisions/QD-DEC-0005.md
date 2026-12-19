@@ -42,22 +42,6 @@ explained_refusals:
   why: "the engine's own latch"
 - code: DISARMED_LATCH
   why: "a loss latch disarmed trading (`gateway.py`, `DisarmReason.LATCH`)"
-- code: PAGE_LOST
-  why: "a priority-5 page could be neither sent nor spooled: entries off (QD-DEC-0004; `gateway.py` `entries_off`)"
-- code: PAGER_UNAVAILABLE
-  why: "the pager cannot be reached: entries off until it answers"
-- code: PREDECESSOR_PAGE_UNCLAIMED
-  why: "a priority-5 page an earlier instance raised is not yet claimed: entries off (execution #43, #44, #45)"
-- code: ENTITLEMENT_LOST
-  why: "the market-data entitlement is lost: entries off"
-- code: DISARMED_ENTITLEMENT_LOST
-  why: "the same, as a disarm"
-- code: BROKER_CLOCK_STALE
-  why: "the broker's clock is not being read: entries off"
-- code: CALENDAR_STALE
-  why: "the exchange calendar was not fetched today: arming refused (execution #45)"
-- code: CALENDAR_NOT_COVERED
-  why: "the exchange calendar does not cover the session (`risk/guard.py`)"
 - code: OUTSIDE_ENTRY_WINDOW
   why: "after the flat-before-close cut (QD-DEC-0001 `flat_deadline`)"
 - code: EXPIRY_NO_OPENINGS
@@ -129,8 +113,23 @@ QD-DEC-0005.
 
 Armed on paper (QD-EXP-0004), the gateway may refuse an entry the paper desk took. A refusal is an **explained**
 difference only while this record is ACCEPTED and **every** code of the refusal is in the front matter's
-`explained_refusals`, matched by its exact upper-case name. These are the owner's safety limits and pauses, and the
-rules QD-DEC-0001 registers, which the paper desk does not have. Codes are taken from execution at
+`explained_refusals`, matched by its exact upper-case name.
+
+**The principle (one rule for every code).** A refusal is explained only when it comes from a limit or rule the
+owner set, or registered, that the paper desk lacks by design: his arming and disarming, his kill, his size and
+position limits, the loss latches, and the rules QD-DEC-0001 registers. A refusal caused by a fault in QuantDesk or in
+anything it depends on (the pager, a lost page, market-data's entitlement, the broker's clock, the exchange calendar,
+a journal, a reconcile, an account check) is **unexplained** and fails the session, whatever its cause, because the
+paper sessions treat paper as live and exist to find exactly those faults. A page lost or a pager down on paper is
+therefore a failed session even though QD-DEC-0004 makes entries stop correctly; the stop is right, and the fault
+behind it is what the session reports. The owner reviews this list at acceptance.
+
+**Latches.** A loss latch whose file cannot be read must not pass for a real one. Execution refuses an unreadable
+latch with its own code `LATCH_UNREADABLE` (worker B's execution change), and every later refusal while it stands
+carries both `DISARMED_LATCH` and `LATCH_UNREADABLE` until the owner re-arms (the disarm record's reason stays
+`LATCH`). `LATCH_UNREADABLE` is not in the list, so the all-codes rule fails those sessions with no special case.
+Until the deployed execution emits `LATCH_UNREADABLE`, an unreadable latch cannot be told from a real one: `LATCH_*`
+and `DISARMED_LATCH` are explained only on an execution build that emits it (the PR is named here when it opens). Codes are taken from execution at
 `origin/integration` (`gateway.py`, `risk/guard.py`, `risk/latches.py`, `risk/margin.py`, core `safety.py` at
 02c738d) and execution #43, #44 and #45.
 
@@ -155,14 +154,6 @@ rules QD-DEC-0001 registers, which the paper desk does not have. Codes are taken
 | `LATCH_STOP_SLIPPAGE` | the stop-slippage latch |
 | `LATCH_ENGINE` | the engine's own latch |
 | `DISARMED_LATCH` | a loss latch disarmed trading (`gateway.py`, `DisarmReason.LATCH`) |
-| `PAGE_LOST` | a priority-5 page could be neither sent nor spooled: entries off (QD-DEC-0004; `gateway.py` `entries_off`) |
-| `PAGER_UNAVAILABLE` | the pager cannot be reached: entries off until it answers |
-| `PREDECESSOR_PAGE_UNCLAIMED` | a priority-5 page an earlier instance raised is not yet claimed: entries off (execution #43, #44, #45) |
-| `ENTITLEMENT_LOST` | the market-data entitlement is lost: entries off |
-| `DISARMED_ENTITLEMENT_LOST` | the same, as a disarm |
-| `BROKER_CLOCK_STALE` | the broker's clock is not being read: entries off |
-| `CALENDAR_STALE` | the exchange calendar was not fetched today: arming refused (execution #45) |
-| `CALENDAR_NOT_COVERED` | the exchange calendar does not cover the session (`risk/guard.py`) |
 | `OUTSIDE_ENTRY_WINDOW` | after the flat-before-close cut (QD-DEC-0001 `flat_deadline`) |
 | `EXPIRY_NO_OPENINGS` | no opening on an expiring contract late in its day (QD-DEC-0001 `expiry_cutoff`) |
 | `MARKET_WIDE_HALT` | a market-wide halt (QD-DEC-0001 `halt_pause`) |
@@ -182,4 +173,7 @@ Every other code is a defect and stays **unexplained** (the session fails), amon
 `DISARMED_JOURNAL_FAILURE`, `DISARMED_RECONCILE_MISMATCH`, `DISARMED_CLOCK_SKEW`, `DISARMED_CONTRACT_MISMATCH`,
 `DISARMED_ARM_SOURCE_UNREACHABLE`, `KILL_UNREADABLE`, `LEASE_NOT_HELD`, `RECONCILE_UNCLEAN`, `BROKER_VIEW_STALE`,
 `ENGINE_HEARTBEAT_LOST`, `OUTCOME_UNKNOWN`, `MARKET_CLOSED`, the `ENTRY_*` shape codes, `MARGIN_UNREADABLE`,
-`LATCH_UNPROTECTED`, `QUOTE_FEED_NOT_ALLOWED`, `SEND_FAILED`, a broker's 4xx refusal, and any code not listed.
+`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, `SEND_FAILED`, the faults of QuantDesk's
+dependencies `PAGE_LOST`, `PAGER_UNAVAILABLE`, `PREDECESSOR_PAGE_UNCLAIMED`, `ENTITLEMENT_LOST`,
+`DISARMED_ENTITLEMENT_LOST`, `BROKER_CLOCK_STALE`, `CALENDAR_STALE` and `CALENDAR_NOT_COVERED`, a broker's 4xx refusal,
+and any code not listed.

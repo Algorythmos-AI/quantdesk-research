@@ -184,12 +184,15 @@ def _refusals(rec: Record) -> list[Issue]:
 
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+FIGURES_REQUIRED = frozenset({"QD-EXP-0004"})  # records that name the owner's private figures file
 
 
 def _figures_hash(rec: Record) -> list[Issue]:
     """`paper_figures_sha256` names the owner's private figures file: null until he writes it, 64 lower-case hex
     digits after, and never null on an ACCEPTED record."""
     if "paper_figures_sha256" not in rec.meta:
+        if rec.id in FIGURES_REQUIRED:
+            return [Issue("bad-paper-figures-sha256", rec.id, "the key is required")]
         return []
     v = rec.meta["paper_figures_sha256"]
     if v is None:
