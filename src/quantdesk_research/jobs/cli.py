@@ -8,6 +8,15 @@ Input layout (all under --data, read only):
   decisions/live/<engine>/<YYYY-MM-DD>.jsonl        live decisions                            (drift)
   decisions/paper/<engine>/<YYYY-MM-DD>.jsonl       the paper production's decisions          (drift)
   trades/<engine>/<YYYY-MM-DD>.jsonl                closed round trips                        (attribution)
+  rehearsal/options_clone/<YYYY-MM-DD>/             QD-EXP-0003, put there by the owner's evening command:
+      lab.jsonl                                     the paper desk's decision lines of the session
+      clone-decisions.jsonl                         the clone's decision lines (absent when it wrote none)
+      clone-journal.jsonl                           the clone's journal                       (rehearsal)
+
+`rehearsal` writes drift's two inputs for options_clone (decisions/live, decisions/paper) under --data, then the
+drift report and the session result (rehearsal/options_clone/<YYYY-MM-DD>.json, written once) under --out. Its exit
+code is the verdict: 0 pass (or not a full session: nothing scored), 1 fail, 3 insufficient or an input missing
+(missing: nothing written, and the message names the file), 2 a result already written or a day before the first.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -35,6 +44,19 @@ from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
 from quantdesk_research.registry import decision_changes, execution_differences, load_records
+from quantdesk_research.rehearsal import (
+    ENGINE as REHEARSAL_ENGINE,
+)
+from quantdesk_research.rehearsal import (
+    FIRST_SESSION,
+    RehearsalError,
+    full_sessions,
+    rehearsal_doc,
+    score_session,
+    session_facts,
+    streak,
+    write_rehearsal,
+)
 from quantdesk_research.replay import EngineError, ReplayInputError, RunRefused, TraceError, check_run, replay_engine
 from quantdesk_research.replay.harness import REQUIRED_SESSIONS
 from quantdesk_research.reports import (
@@ -223,6 +245,129 @@ def _replay(args: argparse.Namespace, now: dt.datetime, registered: dict[str, st
     return EXIT_OK if result.verdict == "pass" else 1
 
 
+def _say(text: str) -> None:
+    """A plain sentence on stderr for the owner who ran the command: no input text, no symbol."""
+    sys.stderr.write(f"qd-research rehearsal: {text}\n")
+    sys.stderr.flush()
+
+
+def _lines(path: Path) -> list[Any]:
+    """Every line of a JSON-lines file; a line that does not parse is kept as None, so the shape check refuses it."""
+    out: list[Any] = []
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    out.append(None)
+    return out
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _earlier(out: Path, day: dt.date) -> tuple[str, int] | None:
+    p = out / "rehearsal" / REHEARSAL_ENGINE / f"{day.isoformat()}.json"
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return str(doc["verdict"]), int(doc["compared_entries"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None  # no readable result: the session counts as not passed
+
+
+def _rehearsal(args: argparse.Namespace, now: dt.datetime, registered: dict[str, str], changes: dict[str, str]) -> int:
+    day: dt.date = args.date or now.astimezone(NY).date()
+    if day < FIRST_SESSION:
+        log("rehearsal_before_first_session", day=day.isoformat(), first=FIRST_SESSION.isoformat())
+        _say(f"{day.isoformat()} is before the rehearsal's first session ({FIRST_SESSION.isoformat()}).")
+        return EXIT_USAGE
+    rel = Path("rehearsal") / REHEARSAL_ENGINE / day.isoformat()
+    base = args.data / rel
+    missing = [n for n in ("lab.jsonl", "clone-journal.jsonl") if not (base / n).is_file()]
+    if missing:
+        log("input_missing", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), files=missing)
+        for n in missing:
+            _say(f"input missing: {rel / n} under --data. Nothing was scored or written.")
+        return EXIT_MISSING
+    target = args.out / "rehearsal" / REHEARSAL_ENGINE / f"{day.isoformat()}.json"
+    try:
+        journal = _lines(base / "clone-journal.jsonl")
+        facts = session_facts(journal, day)
+        if facts.no_session or facts.half_day:
+            log("not_a_full_session", day=day.isoformat(), half_day=facts.half_day, closed=facts.no_session)
+            _say(f"{day.isoformat()} is not a full session (closed or a half day): nothing to score.")
+            return EXIT_OK
+        if target.exists():
+            log("report_exists", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            _say(f"the result of {day.isoformat()} is already written; a result is written once.")
+            return EXIT_USAGE
+        lab = _lines(base / "lab.jsonl")
+        clone_path = base / "clone-decisions.jsonl"
+        clone = _lines(clone_path) if clone_path.is_file() else None
+        r = score_session(day, lab, clone, journal, changes)
+        if r.verdict != "insufficient":
+            live_path = args.data / "decisions" / "live" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
+            paper_path = args.data / "decisions" / "paper" / REHEARSAL_ENGINE / f"{day.isoformat()}.jsonl"
+            _write_jsonl(live_path, r.live_rows)
+            _write_jsonl(paper_path, r.paper_rows)
+            # QD-EXP-0003: a registered decision change explains a difference here (the record's departure from rule 2)
+            ddays = compare_decisions(
+                _decisions(live_path, REHEARSAL_ENGINE),
+                _decisions(paper_path, REHEARSAL_ENGINE),
+                {**registered, **changes},
+            )
+            write_report(
+                args.out / "drift" / REHEARSAL_ENGINE / f"{day.isoformat()}.json",
+                drift_report(REHEARSAL_ENGINE, [d for d in ddays if d.day == day], now),
+            )
+        days = full_sessions(journal, FIRST_SESSION, day)
+        results: dict[dt.date, tuple[str, int]] = {}
+        for d in days[:-1]:
+            got = _earlier(args.out, d)
+            if got is not None:
+                results[d] = got
+        results[day] = (r.verdict, r.compared)
+        sessions, compared, passed = streak(days, results)
+        write_rehearsal(target, rehearsal_doc(r, sessions, compared, passed, now))
+    except (OSError, DriftError, ValueError) as e:
+        if isinstance(e, RehearsalError):
+            log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            return EXIT_REPORT
+        log("input_unreadable", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat(), error=type(e).__name__)
+        _say(f"an input or an output could not be read or written ({type(e).__name__}). Nothing was scored.")
+        return EXIT_UNREADABLE
+    except ReportError:
+        log("report_invalid", kind="drift", engine=REHEARSAL_ENGINE, day=day.isoformat())
+        return EXIT_REPORT
+    log(
+        "rehearsal_scored",
+        day=day.isoformat(),
+        verdict=r.verdict,
+        insufficient=r.insufficient,
+        paper_entries=r.paper_entries,
+        matched=r.matched,
+        explained=r.explained,
+        explained_by=r.explained_by,
+        unexplained=r.unexplained,
+        quantdesk_only=r.quantdesk_only,
+        streak_sessions=sessions,
+        streak_compared_entries=compared,
+        experiment_passed=passed,
+    )
+    why = f" ({r.insufficient})" if r.insufficient else ""
+    _say(
+        f"{day.isoformat()}: {r.verdict}{why}; paper-desk entries {r.paper_entries}, matched {r.matched}, explained "
+        f"{r.explained}, unexplained {r.unexplained}, QuantDesk only {r.quantdesk_only}; streak {sessions} sessions, "
+        f"{compared} compared entries; experiment passed: {'yes' if passed else 'no'}."
+    )
+    return {"pass": EXIT_OK, "fail": 1}.get(r.verdict, EXIT_MISSING)
+
+
 def _cut_date(text: str) -> dt.date:
     """Only the canonical YYYY-MM-DD: `date.fromisoformat` also reads `20261219`, which no manifest carries."""
     day = dt.date.fromisoformat(text)
@@ -240,6 +385,8 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     for name in ("tca", "drift", "attribution"):
         p = sub.add_parser(name)
         p.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
+    hp = sub.add_parser("rehearsal", help="QD-EXP-0003: score one session of the disarmed rehearsal")
+    hp.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     rp = sub.add_parser("replay")
     rp.add_argument("--engine", choices=ENGINES, required=True)
     rp.add_argument("--decider", required=True, help="module:factory returning a SessionDecider")
@@ -261,6 +408,8 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         # Without the registered codes every difference would read as unexplained: refuse rather than report on it.
         log("registry_unreadable", issues=len(record_issues), registered=len(registered))
         return EXIT_UNREADABLE
+    if args.cmd == "rehearsal":
+        return _rehearsal(args, stamp, registered, decision_changes(records))
     if args.cmd == "replay":
         return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()

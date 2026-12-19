@@ -19,6 +19,7 @@ Data class: RESTRICTED. Nothing from the paper-trading monolith's research recor
 | `src/quantdesk_research/tca` | Slippage vs decision, vs arrival, spread paid, fill rate, time to fill: per engine, per day. |
 | `src/quantdesk_research/attribution` | Net P&L into entry, exit, slippage and fees. |
 | `src/quantdesk_research/drift` | Live decisions against the same engine's paper production decisions: counts and codes. |
+| `src/quantdesk_research/rehearsal` | QD-EXP-0003, the disarmed rehearsal: the paper desk's and the clone's decision lines of one session into drift's two inputs, the session verdict (`pass`, `fail`, `insufficient`) and the streak. Run by `qd-research rehearsal --date <day>`, which the owner's evening command in quantdesk-infra starts once the inputs are staged under `--data/rehearsal/options_clone/<day>/`. |
 | `src/quantdesk_research/reports` and `schemas/report.schema.json` | Report documents (numbers and codes only), validated before they are written. `quantdesk-api` ingests them. |
 | `jobs.yaml` | The nightly `tca` and `drift` jobs at 17:30 New York. |
 
