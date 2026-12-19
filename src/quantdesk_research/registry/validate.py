@@ -204,6 +204,36 @@ def _figures_hash(rec: Record) -> list[Issue]:
     return []
 
 
+WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period, its live_from closes it (D-032)
+
+
+def _date_of(v: object) -> dt.date | None:
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, str):
+        try:
+            return dt.date.fromisoformat(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _live_from(rec: Record) -> list[Issue]:
+    """`live_from` is the first live session after the owner's swap: null while the paper period lasts (open-ended),
+    then a date after the record's first session. Paper rows can never be read as live evidence inside the window."""
+    if rec.id != WINDOW_RECORD:
+        return []
+    if "live_from" not in rec.meta:
+        return [Issue("bad-live-from", rec.id, "the key is required")]
+    v = rec.meta["live_from"]
+    if v is None:
+        return []
+    day, first = _date_of(v), _date_of(rec.meta.get("first_session"))
+    if isinstance(v, bool) or day is None or first is None or day <= first:
+        return [Issue("bad-live-from", rec.id, "not a date after first_session")]
+    return []
+
+
 def explained_refusals(records: Iterable[Record], decision_id: str = REFUSALS_RECORD) -> frozenset[str]:
     """The execution reason codes that make a gateway refusal an explained difference: only from the decision record
     when it is ACCEPTED (none otherwise), matched by exact upper-case name."""
@@ -269,6 +299,7 @@ def validate_repo(root: Path) -> list[Issue]:
         issues += _differences(r)
         issues += _refusals(r)
         issues += _figures_hash(r)
+        issues += _live_from(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]

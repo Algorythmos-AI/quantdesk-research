@@ -10,6 +10,7 @@ first_session: "2026-12-23"
 superseded_by: null
 superseded_from: null
 paper_figures_sha256: null
+live_from: null
 ---
 
 ## Figures for the owner
@@ -101,7 +102,11 @@ live account's rules); none of it is claimed here.
    while an earlier full session has no result, as in QD-EXP-0003 rule 4. From QD-EXP-0003's `superseded_from` on,
    every full session gets a result under this record (`not_armed` included), and a session is refused while the
    full session before it, by the staged calendar, has none.
-4. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
+4. **The paper window.** Every day from the earlier of QD-EXP-0003's `superseded_from` and this record's
+   `first_session`, up to the day before `live_from`, is the paper period: research reads no execution or decision row
+   of those days as live evidence (TCA, drift, attribution and every other reader), whatever the rows' labels say.
+   `live_from` stays `null` (the window open-ended) until the owner writes the first live session's date at the swap.
+5. From the swap to live (or a later ACCEPTED record named in `superseded_by`, from `superseded_from`), this record
    is `closed`: one closing report, no verdict, and nothing after it is scored under this id.
 
 ## Inputs per session (copies, staged by the owner's evening command; research never opens a live file)
@@ -237,7 +242,7 @@ difference, explained only by the table below.
 The report lists each run's first difference and the count attributed to it.
 
 **Verdict.** Every full session gets exactly one of these four, written once; there is no other verdict (the one
-closing report of selection rule 4 has none).
+closing report of selection rule 5 has none).
 
 - `not_armed`: execution was not armed under `env: paper` at any moment of the session's entry window, by its own
   records, did not disarm itself for a fault, and refused no owner's arm the api recorded for the window. Recorded, never scored, never a pass; no check is run.
