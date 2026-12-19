@@ -24,8 +24,6 @@ explained_refusals:
   why: "one symbol would exceed its share of the owner's `max_gross_usd`"
 - code: MARGIN_DEFICIT
   why: "the broker's buying power does not cover it (QD-DEC-0001 `buying_power_sizing`; `risk/margin.py`)"
-- code: ORDER_RATE
-  why: "the orders-per-minute limit"
 - code: ALREADY_HELD
   why: "QuantDesk never adds to a symbol it holds"
 - code: LATCH_DAY
@@ -137,7 +135,6 @@ Lines are integration's. The sites found and why each code is or is not explaine
 | `MAX_POSITIONS` | `risk/guard.py:166` | the owner's `max_positions` is reached |
 | `CONCENTRATION` | `risk/guard.py:186` | one symbol would exceed its share of the owner's `max_gross_usd` |
 | `MARGIN_DEFICIT` | `risk/margin.py:54`, from `risk/guard.py:190` | the broker's buying power does not cover it (QD-DEC-0001 `buying_power_sizing`) |
-| `ORDER_RATE` | `risk/guard.py:160` | the orders-per-minute limit |
 | `ALREADY_HELD` | `risk/guard.py:139` | QuantDesk never adds to a symbol it holds |
 | `LATCH_DAY` | `risk/guard.py:130` from `risk/latches.py:78` to 99; before #48 also an unreadable `day` file (`risk/latches.py:89`) | the day-loss latch, on a build with #48 only |
 | `LATCH_WEEK` | `risk/guard.py:130` from `risk/latches.py:78` to 99, an unreadable file included before #48 | the week-loss latch, on a build with #48 only |
@@ -164,6 +161,8 @@ Codes taken off the list because one of their sites is a fault:
   included (market-data `service.py:400` to 405).
 - `QUOTE_BEFORE_OPEN` (`risk/guard.py:101`): after the open, a quote from before it is a feed that has not delivered.
 - `QUOTE_FUTURE_DATED` (`risk/guard.py:97`): a clock or feed fault.
+- `ORDER_RATE` (`risk/guard.py:160`): not an owner-set limit. `max_orders_per_minute` is execution's own constant
+  (`risk/limits.py:30`), and a loop that sends too often reaches it.
 
 Every other code is a defect and stays **unexplained** (the session fails), among them `INTENT_INVALID`,
 `ENGINE_NOT_AUTHENTICATED`, `ENGINE_UNKNOWN`, `INTENT_NOT_TODAY`, `DUPLICATE_TERMS_DIFFER`, every `ACCOUNT_*` code
@@ -171,7 +170,7 @@ Every other code is a defect and stays **unexplained** (the session fails), amon
 `DISARMED_JOURNAL_FAILURE`, `DISARMED_RECONCILE_MISMATCH`, `DISARMED_CLOCK_SKEW`, `DISARMED_CONTRACT_MISMATCH`,
 `DISARMED_ARM_SOURCE_UNREACHABLE`, `KILL_UNREADABLE`, `LEASE_NOT_HELD`, `RECONCILE_UNCLEAN`, `BROKER_VIEW_STALE`,
 `ENGINE_HEARTBEAT_LOST`, `OUTCOME_UNKNOWN`, `MARKET_CLOSED`, the `ENTRY_*` shape codes, `MARGIN_UNREADABLE`,
-`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, the eight codes above, `SEND_FAILED`, the faults of QuantDesk's
+`LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, `QUOTE_FEED_NOT_ALLOWED`, the nine codes above, `SEND_FAILED`, the faults of QuantDesk's
 dependencies `PAGE_LOST`, `PAGER_UNAVAILABLE`, `PREDECESSOR_PAGE_UNCLAIMED`, `ENTITLEMENT_LOST`,
 `DISARMED_ENTITLEMENT_LOST`, `BROKER_CLOCK_STALE`, `CALENDAR_STALE` and `CALENDAR_NOT_COVERED`, a broker's 4xx refusal,
 and any code not listed.
