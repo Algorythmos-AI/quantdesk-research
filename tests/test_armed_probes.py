@@ -12,6 +12,7 @@ import pytest
 
 from quantdesk_research.registry import load_records
 from quantdesk_research.rehearsal import armed, armed_job
+from quantdesk_research.rehearsal.calendar import read_calendar
 from tests import test_armed_job as T
 from tests.test_rehearsal import calendar_doc
 
@@ -403,7 +404,7 @@ def test_the_span_reads_each_close_from_the_staged_calendar_and_refuses_without_
 
 def test_the_span_starts_at_a_half_day_s_own_close() -> None:
     cal_doc = calendar_doc(dt.date(2027, 1, 4), dt.date(2026, 12, 18))
-    cal = armed_job.read_calendar(cal_doc, dt.date(2026, 12, 28))
+    cal = read_calendar(cal_doc, dt.date(2026, 12, 28))
     got = armed_job.session_span(cal_doc, cal, dt.date(2026, 12, 28))
     assert got == (
         dt.datetime(2026, 12, 24, 13, 0, tzinfo=armed.NY),
