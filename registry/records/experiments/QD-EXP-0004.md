@@ -100,11 +100,12 @@ an execution `entry` intent for it. Each of these is a difference:
 
 Each is **explained** only by codes of a `QD-DEC` record that is ACCEPTED when the session is scored (QD-DEC-0001's
 execution differences and decision changes, QD-DEC-0004's `page_lost_fail_closed`, and any later accepted record),
-through a fixed table of clone fields to codes, as in QD-EXP-0003. A gateway refusal is explained only when its own
-reason code is one of those registered codes, by its exact name. Execution answers a refusal with upper-case reason
-codes (`Result("refused", [...])` in its `gateway.py`, for example `INTENT_INVALID`), and no accepted `QD-DEC` record
-registers any of them today: until a later accepted record does, every gateway refusal or unfilled entry at a key
-where the paper desk's entry filled is unexplained, and fails the session. Every other difference is **unexplained**. There is no switch that widens or narrows
+through a fixed table of clone fields to codes, as in QD-EXP-0003. A gateway refusal is explained only by QD-DEC-0005's
+`explained_refusals` (the owner's arming, kill, dollar limits and sizing caps, loss latches, entries-off pauses and
+the rules QD-DEC-0001 registers), read from that record only while it is ACCEPTED, and only when every reason code of
+the refusal is in it by its exact upper-case name. Any other code (a defect: an invalid intent, an account,
+environment, journal or reconcile mismatch, a broker refusal, an unknown code) leaves the refusal unexplained, and
+the session fails. An entry that did not fill with no refusal code is unexplained too. Every other difference is **unexplained**. There is no switch that widens or narrows
 this: the departure QD-EXP-0003 makes from QD-DEC-0001 rule 2 is this record's rule too, because an armed desk is
 compared on what it did.
 
