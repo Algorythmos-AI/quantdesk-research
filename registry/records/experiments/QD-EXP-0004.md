@@ -73,9 +73,11 @@ live account's rules); none of it is claimed here.
    after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
    is `not_armed`: recorded, not scored, and not a pass.
    **Owner's arms.** An arming counts only when it is the owner's. Each owner arm row of the api's audit log of the
-   day (staged each evening with action, time, actor kind and reason only) must be matched by an arm in execution's
-   journal under `env: paper` issued 0 to 60 seconds after the row (at or after it, never before, and at most 60
-   seconds later); each journal arm matches one row. Only matched arms, with execution's disarms, can make the session
+   day (staged each evening with action, time, actor kind, reason, and an arm record's `issued_at` and `env` only)
+   must be matched by an arm in execution's journal under `env: paper` with the identical `issued_at`: the api writes
+   the arm's `issued_at` to the second and execution journals the record unchanged, while the row's own time carries
+   microseconds. A row staged without `issued_at` is matched on its own time cut to the second; a row whose staged
+   `env` is not paper is never matched. Each journal arm matches at most one row. Only matched arms, with execution's disarms, can make the session
    armed: a paper arm in the journal that no owner row matches does not count. An owner arm row on the session's day
    at or before `last_entry` with no match (execution refused it, or took it under another `env`) makes the session
    `fail`, never `not_armed`. When the audit rows were not staged, every paper arm in the journal is read, nothing is
@@ -86,7 +88,7 @@ live account's rules); none of it is claimed here.
    `not_armed`. A `LATCH` disarm is a loss only on an execution build that tells an unreadable latch apart (execution
    #48) and when no refusal of the day says `LATCH_UNREADABLE`; otherwise it is a fault. The owner's own disarm
    through the api never reaches execution's journal (execution only sees the arming gone), so it is read from the
-   api's audit rows of the day, staged each evening with action, time, actor kind and reason only. A `NOT_ARMED`
+   api's audit rows of the day, staged each evening as above. A `NOT_ARMED`
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
    (a restore refused after a restart, or the rows not staged) it is unexplained. `DISARMED_OWNER` is never
    explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know.
@@ -148,7 +150,8 @@ The codes are read from execution's `order_event@1` `rejected` row, its `reason_
 QD-DEC-0005 names as defects included (`BROKER_VIEW_STALE`, `LATCH_UNPROTECTED`, `LATCH_UNREADABLE`, the faults of
 QuantDesk's dependencies), and fails the session. An entry that did not fill with no refusal code is unexplained too.
 Every `rejected` row of the day is read, of any intent (with a clone plan line or not) and any leg: a broker
-rejection of a protect, exit or flatten leg (`BROKER_REJECTED` and the like) is unexplained and fails the session,
+rejection (by the broker or the gateway) of a protect, exit or flatten leg is unexplained whatever its codes, since no
+owner limit may block an exit, and fails the session,
 as does any unexplained refusal, whatever the paper desk did. A refusal of an entry (no `client_order_id`, or the
 `-e` leg) of a planned key is that key's refusal; a key refused more than once counts its worst (unexplained, then
 unknown, then explained). An explained refusal explains only a missing entry: when QuantDesk filled the key after
