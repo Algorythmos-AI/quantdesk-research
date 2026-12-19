@@ -11,6 +11,7 @@ import pytest
 
 from quantdesk_research.registry import load_records
 from quantdesk_research.rehearsal.armed import (
+    WINDOW_BARS,
     ArmedError,
     Diff,
     arming,
@@ -166,6 +167,8 @@ EXPLAINED = frozenset({"NOT_ARMED", "MAX_POSITIONS", "LATCH_DAY"})
         ([], True, "unexplained"),  # no code: a fill that never came is unexplained
         (["MAX_POSITIONS"], False, "unknown"),  # only the first code is journaled: the rest may be defects
         (["BROKER_VIEW_STALE"], False, "unexplained"),  # one defect code is enough
+        (["DISARMED_LATCH", "LATCH_UNREADABLE"], True, "unexplained"),  # an unreadable latch is never a real one
+        (["PAGE_LOST"], True, "unexplained"),  # a fault of QuantDesk or its dependencies
     ],
 )
 def test_a_refusal_is_explained_only_when_every_code_is_in_the_table(
@@ -183,22 +186,22 @@ def test_the_exit_bar_holds_its_start_and_is_named_by_its_end() -> None:
     assert exit_bar(ny("10:06")) == ny("10:08")
 
 
+@pytest.mark.parametrize("reason", ["time", "target", "broker-stop"])
 @pytest.mark.parametrize(
-    ("reason", "qd", "lab", "same"),
+    ("qd", "lab", "same"),
     [
-        ("time", "10:06", "10:06", True),
-        ("time", "10:06", "10:08", True),  # the paper desk's poll time: one bar either way
-        ("time", "10:06", "10:04", True),
-        ("time", "10:06", "10:10", False),
-        ("target", "10:06", "10:02", False),
+        ("10:06", "10:06", True),
+        ("10:06", "10:08", True),  # the paper desk's poll saw it one bar later: N = 1
+        ("10:06", "10:10", False),  # two bars later
+        ("10:06", "10:04", False),  # the paper desk's time is never before the fill
     ],
 )
-def test_same_reason_exits_match_on_equal_or_adjacent_bars(reason: str, qd: str, lab: str, same: bool) -> None:
+def test_exits_are_in_one_asymmetric_window_for_every_reason(reason: str, qd: str, lab: str, same: bool) -> None:
     assert same_exit_bar(reason, ny(qd), ny(lab)) is same
 
 
-def test_broker_stop_pairs_are_never_compared_by_bar() -> None:
-    assert same_exit_bar("broker-stop", ny("10:06"), ny("12:00")) is True
+def test_the_window_is_one_bar_from_the_paper_desks_poll() -> None:
+    assert WINDOW_BARS == 1
 
 
 @pytest.mark.parametrize(
@@ -206,8 +209,14 @@ def test_broker_stop_pairs_are_never_compared_by_bar() -> None:
     [
         (("time", "10:06"), ("time", "10:08"), set(), ("same", None)),
         (("time", "10:06"), ("target", "10:06"), set(), ("unexplained", None)),
-        (("broker-stop", "10:06"), ("premium", "11:00"), {"option_resting_stop"}, ("explained", "option_resting_stop")),
-        (("broker-stop", "10:06"), ("premium", "11:00"), set(), ("unexplained", None)),  # the code not accepted
+        (("broker-stop", "10:06"), ("premium", "10:08"), {"option_resting_stop"}, ("explained", "option_resting_stop")),
+        (
+            ("broker-stop", "10:06"),
+            ("premium", "11:00"),
+            {"option_resting_stop"},
+            ("unexplained", None),
+        ),  # out of window
+        (("broker-stop", "10:06"), ("premium", "10:08"), set(), ("unexplained", None)),  # the code not accepted
         (("broker-stop", "10:06"), ("target", "10:06"), {"option_resting_stop"}, ("unexplained", None)),
         (("flatten", "10:06"), ("time", "10:20"), {"flat_deadline"}, ("explained", "flat_deadline")),
         (("flatten", "10:06"), (None, None), {"flat_deadline"}, ("explained", "flat_deadline")),
@@ -239,18 +248,43 @@ def test_flatten_on_expiry_day_is_explained_by_expiry_cutoff() -> None:
 # ---- cascade -------------------------------------------------------------------------------------------------------
 
 
-def test_the_cascade_attributes_within_a_root_until_an_entry_decision_intervenes() -> None:
-    d1 = Diff("A", ny("10:04"), "entry", "unexplained", key_time=ny("10:04"))
-    d2 = Diff("A", ny("10:20"), "exit", "unexplained", key_time=ny("10:04"))  # D1's own exit: attributed
-    d3 = Diff("A", ny("10:40"), "entry", "explained", key_time=ny("10:40"))  # no entry between: attributed
-    d4 = Diff("A", ny("11:30"), "exit", "explained", key_time=ny("11:00"))  # an entry decision at 11:00 between
-    d5 = Diff("B", ny("10:30"), "entry", "explained", key_time=ny("10:30"))  # another root: its own
+def d(root: str, t: str, kind: str, status: str, key: str, coded: bool = False, seq: int | None = None) -> Diff:
+    return Diff(root, ny(t), kind, status, ny(key), coded=coded, seq=seq)
+
+
+def test_the_cascade_attributes_derived_differences_within_a_root_until_an_entry_decision_intervenes() -> None:
+    d1 = d("A", "10:04", "entry", "unexplained", "10:04")
+    d2 = d("A", "10:20", "exit", "explained", "10:04")  # D1's own exit: attributed, takes D1's status
+    d3 = d("A", "10:40", "entry", "explained", "10:40")  # a later key, no entry between: attributed
+    d4 = d("A", "11:30", "exit", "explained", "11:00")  # an entry decision at 11:00 between
+    d5 = d("B", "10:30", "entry", "explained", "10:30")  # another root: its own
     runs = cascade([d1, d2, d3, d4, d5], entry_decisions={"A": [ny("10:04"), ny("10:40"), ny("11:00")], "B": []})
     assert [(r.first, len(r.attributed), r.status) for r in runs] == [
         (d1, 2, "unexplained"),
         (d4, 0, "explained"),
         (d5, 0, "explained"),
     ]
+
+
+def test_rule_b_wins_a_coded_difference_is_never_attributed() -> None:
+    """An explained refusal first, then a refusal with a defect code: the defect stands on its own and fails."""
+    d1 = d("A", "10:04", "entry", "explained", "10:04", coded=True)
+    d2 = d("A", "10:06", "entry", "unexplained", "10:06", coded=True)
+    runs = cascade([d1, d2], entry_decisions={"A": []})
+    assert [r.status for r in runs] == ["explained", "unexplained"]
+
+
+def test_never_attributed_to_an_earlier_key() -> None:
+    d1 = d("A", "10:20", "exit", "explained", "10:10")
+    d2 = d("A", "10:22", "exit", "unexplained", "10:04")  # its key is earlier than D1's
+    assert [r.status for r in cascade([d1, d2], entry_decisions={"A": []})] == ["explained", "unexplained"]
+
+
+def test_ties_order_by_seq_then_key() -> None:
+    a = d("A", "10:04", "entry", "unexplained", "10:04", coded=True, seq=9)
+    b = d("A", "10:04", "entry", "explained", "10:04", coded=True, seq=3)
+    runs = cascade([a, b], entry_decisions={"A": []})
+    assert [r.first for r in runs] == [b, a]
 
 
 # ---- verdict -------------------------------------------------------------------------------------------------------

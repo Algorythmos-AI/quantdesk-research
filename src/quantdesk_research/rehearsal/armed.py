@@ -6,6 +6,7 @@ QD-DEC-0005's table, the exit bar and the exit table, the cascade, and the one v
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,6 +26,11 @@ FIGURE_FIELDS = (
     "max_gross_usd",
 )
 BAR = dt.timedelta(minutes=2)
+# The paper desk's poll: `feeds.poll_s` = 10 s (trading-lab-research@96b66c09 config/options_clone.yaml line 44;
+# src/wt/live/runner_o.py lines 1499 and 1506). Its exit time is the poll that saw the fill, at most one poll late, so
+# the window is max(1, ceil(poll / bar)) bars.
+PAPER_POLL_S = 10
+WINDOW_BARS = max(1, math.ceil(PAPER_POLL_S / BAR.total_seconds()))
 BROKER_STOP = "broker-stop"
 RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
 VERDICTS = ("pass", "fail", "insufficient", "not_armed")
@@ -128,11 +134,11 @@ def exit_bar(t: dt.datetime) -> dt.datetime:
 
 
 def same_exit_bar(reason: str, qd_time: dt.datetime, lab_time: dt.datetime) -> bool:
-    """Two exits of the same reason are at the same bar when their bars are equal or adjacent (the paper desk's time is
-    a poll time); `broker-stop` pairs are not compared by bar."""
-    if reason == BROKER_STOP:
-        return True
-    return abs(exit_bar(qd_time) - exit_bar(lab_time)) <= BAR
+    """Two exits are in the window when 0 <= paper bar - QuantDesk bar <= WINDOW_BARS, for every reason (`reason` is
+    kept for the report; `broker-stop` is no exception): QuantDesk's time is the broker's, the paper desk's the poll
+    that saw the fill, never earlier."""
+    gap = exit_bar(lab_time) - exit_bar(qd_time)
+    return dt.timedelta(0) <= gap <= WINDOW_BARS * BAR
 
 
 Exit = tuple[str | None, dt.datetime | None]
@@ -158,8 +164,8 @@ def exit_status(
     def by(code: str) -> tuple[str, str | None]:
         return ("explained", code) if code in codes else ("unexplained", None)
 
-    if qr == BROKER_STOP and lr in RESTING_STOP_PAIRS:
-        return by("option_resting_stop")
+    if qr == BROKER_STOP and lr in RESTING_STOP_PAIRS and qt is not None and lt is not None:
+        return by("option_resting_stop") if same_exit_bar(qr, qt, lt) else ("unexplained", None)
     if qr == "flatten" and qt is not None and (lr is None or (lt is not None and exit_bar(qt) < exit_bar(lt))):
         return by("expiry_cutoff" if expires_today else "flat_deadline")
     if qr is None and lr is not None and collared_unfilled:
@@ -170,13 +176,17 @@ def exit_status(
 @dataclass(frozen=True)
 class Diff:
     """One difference: its root, its time (the signal bar's end for an entry or fill, the exit bar's end for an exit),
-    its kind, its own status, and the time of its key's signal bar."""
+    its kind, its own status by rules B and C, the time of its key's signal bar, whether it carries a refusal code of
+    its own, execution's journal seq (QuantDesk's side) and the rest of its key (setup, side) for ties."""
 
     root: str
     time: dt.datetime
     kind: str
     status: str
     key_time: dt.datetime
+    coded: bool = False
+    seq: int | None = None
+    key: tuple[str, ...] = ()
 
 
 @dataclass
@@ -189,10 +199,16 @@ class Run:
         return self.first.status
 
 
+def _order(d: Diff) -> tuple[Any, ...]:
+    return (d.time, d.seq is None, d.seq or 0, d.key_time, d.key)
+
+
 def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.datetime]]) -> list[Run]:
-    """Group differences per root, in time order. A difference is attributed to the run of the one just before it in
-    its root when it is later (or, for the exit of that one's own key, at the same time) and no entry decision of the
-    root lies strictly between the two; otherwise it starts a run of its own. Nothing crosses roots."""
+    """Rule B always wins. Per root, ordered by time, then execution's seq (none last), then key: a difference with a
+    refusal code of its own is never attributed. A derived one (no code of its own) is attributed to the run of the
+    difference D1 just before it when its key is D1's or a later one of the root (never an earlier key), its time is
+    at or after D1's, and no entry decision of the root lies strictly between the two times. Anything else starts a
+    run with its own status. Nothing crosses roots."""
     roots: dict[str, list[Diff]] = {}
     for d in diffs:
         roots.setdefault(d.root, []).append(d)
@@ -200,11 +216,14 @@ def cascade(diffs: Sequence[Diff], entry_decisions: Mapping[str, Sequence[dt.dat
     for root, ds in roots.items():
         decided = entry_decisions.get(root, ())
         prev: Diff | None = None
-        for d in sorted(ds, key=lambda x: x.time):
-            later = prev is not None and (
-                d.time > prev.time or (d.time == prev.time and d.kind == "exit" and d.key_time == prev.key_time)
-            )
-            if prev is not None and later and not any(prev.time < e < d.time for e in decided):
+        for d in sorted(ds, key=_order):
+            if (
+                prev is not None
+                and not d.coded
+                and d.key_time >= prev.key_time
+                and d.time >= prev.time
+                and not any(prev.time < e < d.time for e in decided)
+            ):
                 runs[-1].attributed.append(d)
             else:
                 runs.append(Run(d))
