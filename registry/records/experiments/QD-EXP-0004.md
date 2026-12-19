@@ -85,10 +85,19 @@ live account's rules); none of it is claimed here.
    `fail`, never `not_armed`. When the audit rows were not staged, every paper arm in the journal is read, nothing is
    matched, and the session is at best `insufficient` (an input is missing).
    **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
-   `DisarmReason`; a code it does not know is written as `OWNER`). One on the session's New York day at or before
-   `last_entry` (it holds until the owner clears it) for anything but a loss `LATCH` makes the session `fail`, never
-   `not_armed`. A `LATCH` disarm is a loss only on an execution build that tells an unreadable latch apart (execution
-   #48, merged as `455a27b`) and when no refusal of the day says `LATCH_UNREADABLE`; otherwise it is a fault. A build
+   `DisarmReason`; a code it does not know is written as `OWNER`). One at any time of the session's New York day
+   for anything but a loss `LATCH` makes the session `fail`, never `not_armed`. A `LATCH` disarm is a loss only when
+   all of these hold:
+   - the execution build tells an unreadable latch apart (execution #48, merged as `455a27b`);
+   - a refusal of the day names a loss latch (`LATCH_DAY`, `LATCH_WEEK`, `LATCH_ENGINE` or `LATCH_CORRELATED`);
+   - no refusal names a standing or unreadable latch (`LATCH_UNPROTECTED`, `LATCH_STOP_SLIPPAGE`,
+     `LATCH_UNREADABLE`);
+   - the staged evidence was read and shows no standing latch: no `unprotected` latch file, and no
+     `LATCH_UNPROTECTED` or `LATCH_STOP_SLIPPAGE` page in the ledger or the delivery latches.
+
+   Otherwise it is a fault. The disarm record itself does not name the latch. The owner's own disarm through the
+   api (from the audit rows below) is never a fault. It ends the arming, so a day the owner disarmed inside the
+   entry window reads `partial`. A build
    is named by the image digest (`sha256:...`) its running container was started from, as staged each evening, never
    by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
    research's `LATCH_BUILDS`, empty until **the owner, at acceptance, adds the digest of execution's main image of the
@@ -139,6 +148,21 @@ api's `snapshots` table, only a count of the New York day's snapshots per `env` 
 one snapshot is staged and every staged `env` is `paper`; an `env` of `live` is `FAIL`; no snapshot staged, none
 readable, or one with no `env` (an `@1` snapshot) is `UNKNOWN`, so the session is at best `insufficient`.
 
+R1 to R5 are read only when execution's journal hash chain is verified on the staged copy (core's `verify_chain`).
+The evening command stages that as `journal_chain_ok`. If the chain is broken or not verified, every one of
+R1 to R5 is `UNKNOWN`.
+
+R1's gateway bound is counted in polls (`unprotected_polls_latch`), not in seconds, so the fill-to-stop times are
+reported but never compared. R1 `PASS` needs all of these:
+- the `unprotected` latch is not in force;
+- that latch was not paged that day, in the ledger or the delivery latches, so a latch file removed before the
+  evening cannot hide a trip;
+- every `protect_missing` was re-rested;
+- every filled entry has its `protected` row;
+- the page ledger was read.
+
+Otherwise R1 is `UNKNOWN`, or `FAIL` when the latch tripped.
+
 R5 ("expected pages were received") is read from evidence that exists. Execution sends its pages itself through
 core's pager, not through the api's relay, so the record of which channel took a page is core's per-channel delivery
 latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening command stages, for the session's
@@ -154,8 +178,10 @@ R5 is `FAIL` when any of these holds:
   every page of a non-live env with that env's word, so this is how the `PAPER` word is read; no record holds the
   text.
 
-R5 is `PASS` only when every one of these was read and none holds, on an execution build in research's
-`EVIDENCE_BUILDS`. Otherwise it is `UNKNOWN`. Whether the phone rang stays the owner's note in the report; it is
+R5 is `PASS` only when every one of its inputs was read and none of these holds, on an execution build in
+research's `EVIDENCE_BUILDS`. Its inputs are the pager check, the gateway's delivery latches, the page ledger and
+the day's arms. Any input that is absent or unreadable makes R5 `UNKNOWN`, even with nothing to page. Only arms
+whose span meets the session's New York day are read. Whether the phone rang stays the owner's note in the report; it is
 not scored.
 
 **B. Entries compared in both directions**, with the key, the bar rule and the multi-signal rule of QD-EXP-0003. A
@@ -260,7 +286,9 @@ difference, explained only by the table below.
    exists on one side only) is **attributed** to the difference D1 just before it in the same chain when all hold:
    its key is D1's own key or a key of the same root whose signal bar is later than D1's key's (never an earlier
    key); its time is at or after D1's; and no **entry decision** (a key of that root at which either desk has an
-   entry) lies strictly between D1's time and its own. It then takes the status of its run's first difference and
+   entry) lies strictly between D1's time and its own; and its own status is `explained`. An `unknown` or
+   `unexplained` difference, a fill difference, and an exit both desks made are never attributed: each keeps its
+   own status. An attributed difference takes the status of its run's first difference and
    is not counted again.
 4. **Runs.** A difference not attributed starts a new run, with the status B or C gave it. Nothing is attributed
    across roots.
@@ -276,8 +304,9 @@ closing report of selection rule 5 has none).
   entry or exit difference is unexplained. The owner
   decided this on 2026-12-19: an unexplained entry or exit difference fails the session.
 - `insufficient`: no `FAIL` and no unexplained difference, but a check is `UNKNOWN` (for example R1, R3, R4 or R5
-  before execution PR 7b, which the owner allows on Wed 23), an input is missing, or an arming that counts covered
-  part of the entry window only.
+  before execution PR 7b, which the owner allows on Wed 23), any refusal or difference is `unknown` (wherever it
+  sits, a refusal of no planned key included), an input is missing, or an arming that counts covered part of the
+  entry window only.
 - `pass`: every check `PASS` and every difference explained.
 
 **Stop rule.** A `FAIL` on R1 or R3 means the owner disarms before the next session until the cause is known (design
