@@ -753,11 +753,13 @@ def test_the_command_refuses_unless_the_owner_accepted_the_record(
 ) -> None:
     data, out = tmp_path / "in", tmp_path / "out"
     put(data, DAY, [lab_entry("10:04"), tail()], [line("10:04", [qd_signal()])], journal())
-    assert job_main(argv(data, out, repo_root), now=NOW) == 2  # the real record: PROPOSED until the owner accepts it
+    assert job_main(argv(data, out, accepted(tmp_path, repo_root, "PROPOSED")), now=NOW) == 2
     assert "ACCEPTED" in capsys.readouterr().err
     assert job_main(argv(data, out, accepted(tmp_path, repo_root, "CLOSED")), now=NOW) == 2
     assert job_main(argv(data, out, accepted(tmp_path, repo_root, min_matched_entries="five")), now=NOW) == 2
     assert not (out / "rehearsal").exists()
+    assert job_main(argv(data, out, repo_root), now=NOW) == 0  # the real record: the owner accepted it on 2026-12-20
+    assert (out / "rehearsal").exists()
 
 
 def test_a_struck_departure_explains_nothing(tmp_path: Path, repo_root: Path) -> None:
