@@ -4,6 +4,7 @@ execution differences listed under their headings, and no forbidden phrase in an
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -183,6 +184,75 @@ def _refusals(rec: Record) -> list[Issue]:
     return issues
 
 
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+FIGURES_REQUIRED = frozenset({"QD-EXP-0004"})  # records that name the owner's private figures file
+
+
+def _figures_hash(rec: Record) -> list[Issue]:
+    """`paper_figures_sha256` names the owner's private figures file: null until he writes it, 64 lower-case hex
+    digits after, and never null on an ACCEPTED record."""
+    if "paper_figures_sha256" not in rec.meta:
+        if rec.id in FIGURES_REQUIRED:
+            return [Issue("bad-paper-figures-sha256", rec.id, "the key is required")]
+        return []
+    v = rec.meta["paper_figures_sha256"]
+    if v is None:
+        if rec.status == Status.ACCEPTED.value:
+            return [Issue("bad-paper-figures-sha256", rec.id, "accepted with no hash")]
+        return []
+    if not (isinstance(v, str) and SHA256_RE.match(v)):
+        return [Issue("bad-paper-figures-sha256", rec.id, "not 64 lower-case hex digits")]
+    return []
+
+
+WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period, its live_from closes it (D-032)
+
+
+def _date_of(v: object) -> dt.date | None:
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, str):
+        try:
+            return dt.date.fromisoformat(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _live_from(rec: Record) -> list[Issue]:
+    """`live_from` is the first live session after the owner's swap: null while the paper period lasts (open-ended),
+    then a date after the record's first session. Paper rows can never be read as live evidence inside the window."""
+    if rec.id != WINDOW_RECORD:
+        return []
+    if "live_from" not in rec.meta:
+        return [Issue("bad-live-from", rec.id, "the key is required")]
+    v = rec.meta["live_from"]
+    if v is None:
+        return []
+    day, first = _date_of(v), _date_of(rec.meta.get("first_session"))
+    if isinstance(v, bool) or day is None or first is None or day <= first:
+        return [Issue("bad-live-from", rec.id, "not a date after first_session")]
+    return []
+
+
+def _r1_ceiling(rec: Record) -> list[Issue]:
+    """`r1_protect_ceiling_s` is the owner's ceiling on a fill's seconds from its fill to its stop resting at the
+    broker (R1): null until he sets it at acceptance, then a positive number, and never null on an ACCEPTED record.
+    Research never picks it."""
+    if rec.id != WINDOW_RECORD:
+        return []
+    if "r1_protect_ceiling_s" not in rec.meta:
+        return [Issue("bad-r1-ceiling", rec.id, "the key is required")]
+    v = rec.meta["r1_protect_ceiling_s"]
+    if v is None:
+        if rec.status == Status.ACCEPTED.value:
+            return [Issue("bad-r1-ceiling", rec.id, "accepted with no ceiling")]
+        return []
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return [Issue("bad-r1-ceiling", rec.id, "not a positive number of seconds")]
+    return []
+
+
 def explained_refusals(records: Iterable[Record], decision_id: str = REFUSALS_RECORD) -> frozenset[str]:
     """The execution reason codes that make a gateway refusal an explained difference: only from the decision record
     when it is ACCEPTED (none otherwise), matched by exact upper-case name."""
@@ -247,6 +317,9 @@ def validate_repo(root: Path) -> list[Issue]:
                     issues.append(Issue("unknown-hypothesis", r.id))
         issues += _differences(r)
         issues += _refusals(r)
+        issues += _figures_hash(r)
+        issues += _live_from(r)
+        issues += _r1_ceiling(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]
