@@ -49,16 +49,17 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-EXP-0003",
         "QD-EXP-0004",
     }
-    # The owner accepted these three in writing on 2026-12-17; any other change of status must change this line too.
+    # The owner accepted QD-DEC-0001, QD-DEC-0003 and QD-EXP-0002 in writing on 2026-12-17, and QD-DEC-0004 and
+    # QD-EXP-0003 on 2026-12-20; any other change of status must change this line too.
     assert {r.id: r.status for r in recs} == {
         "QD-DEC-0001": "ACCEPTED",
         "QD-DEC-0002": "PROPOSED",
         "QD-DEC-0003": "ACCEPTED",
-        "QD-DEC-0004": "PROPOSED",
+        "QD-DEC-0004": "ACCEPTED",
         "QD-DEC-0005": "PROPOSED",
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
-        "QD-EXP-0003": "PROPOSED",
+        "QD-EXP-0003": "ACCEPTED",
         "QD-EXP-0004": "PROPOSED",
     }
 
