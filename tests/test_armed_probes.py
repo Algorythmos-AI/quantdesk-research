@@ -515,6 +515,7 @@ def test_a_second_filled_exit_leg_is_an_exit_with_no_counterpart(
 
 # ---- the verification audit's probe (2026-12-20): R5 reads execution's api disarms too ------------------------------
 
+SPAN23 = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY))
 LATCH_REJ = T.ev(
     "rejected",
     20,
@@ -574,5 +575,28 @@ def test_a_latch_disarm_in_both_the_journal_and_the_api_rows_is_one_disarm(
     )
     assert doc["checks"]["R5"] == "PASS"
     assert doc.get("disarm") is None  # the owner's loss latch, read once: never a fault
-    got = armed_job.api_execution_disarms([_api_latch()], [jd])
+    got = armed_job.api_execution_disarms([_api_latch()], [jd], SPAN23)
     assert got == []
+
+
+# ---- the re-check's probe (2026-12-20): an old record sent late is counted in the row's session ---------------------
+
+
+@pytest.mark.parametrize("issued_at", ["2026-12-22T15:00:00Z", "garbage", None])
+def test_an_api_disarm_row_whose_record_is_older_than_the_span_is_still_this_session_s_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issued_at: Any
+) -> None:
+    evb(monkeypatch)
+    row = {
+        "action": "disarm",
+        "ts": "2026-12-23T20:00:00.4Z",  # 15:00 New York today
+        "actor_kind": "execution",
+        "reason": "JOURNAL_FAILURE",
+        "issued_at": issued_at,  # the record: yesterday 10:00 New York
+        "env": None,
+    }
+    doc = run(tmp_path, audit=[OWNER_ARM, row], orders=T.protected_day(), evidence=CLEAN)
+    assert (doc["verdict"], doc.get("disarm")) == ("fail", "fault")
+    assert doc["checks"]["R5"] == "FAIL"  # its DISARMED_JOURNAL_FAILURE page is required as usual
+    got = armed_job.api_execution_disarms([row], [], SPAN23)
+    assert got == [{"type": "disarm", "ts": "2026-12-23T20:00:00.4Z", "reason_code": "JOURNAL_FAILURE"}]

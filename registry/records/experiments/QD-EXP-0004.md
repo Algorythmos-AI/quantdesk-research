@@ -118,7 +118,8 @@ live account's rules); none of it is claimed here.
    entry window reads `partial`. Every disarm row of the api's audit log ends the arming in the same way, whatever
    its actor. One written by execution's key is execution's own disarm, read as one in its journal is (a fault unless
    a loss latch, and R4 and R5 read it, its page required; one in both places, the same code at its record's own
-   time, is one disarm); a row of the span whose actor the evening command staged as `unknown` (arm or disarm) makes the
+   time, is one disarm; a row of the span whose record is older than the span, an old record sent late, is still
+   this session's, timed by the row); a row of the span whose actor the evening command staged as `unknown` (arm or disarm) makes the
    session at best `insufficient`. A build
    is named by the image digest (`sha256:...`) its running container was started from, as staged each evening, never
    by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
