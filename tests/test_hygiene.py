@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -87,3 +88,12 @@ def test_src_imports_no_network_library(repo_root: Path) -> None:
 
 def test_contracts_match_the_lock(repo_root: Path) -> None:
     assert check(repo_root) == []
+
+
+def test_every_vendored_core_file_is_held_by_the_root_lock(repo_root: Path) -> None:
+    """The root contracts.lock.json is the only lock: a file under schemas/core it does not list (an old copy, a
+    second lock) could drift from core_sha unseen."""
+    lock = json.loads((repo_root / "contracts.lock.json").read_text(encoding="utf-8"))
+    core = repo_root / "src" / "quantdesk_research" / "schemas" / "core"
+    on_disk = {p.relative_to(repo_root).as_posix() for p in core.rglob("*") if p.is_file()}
+    assert on_disk == set(lock["vendored"])
