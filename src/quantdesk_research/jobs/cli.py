@@ -42,11 +42,13 @@ when): `{"unavailable": true}` (nothing else staged) records a weekday no archiv
 does, as `insufficient` (`calendar_unavailable`) under calendars/unavailable/<day>.json; `{"conflict": true}` (the
 fresh calendar staged alone) moves to calendars/quarantine/ (never deleted) every archived window that cannot be
 read or disagrees with the fresh one on a day with no result. When the fresh one does not cover the day and the
-readable windows disagree on it (or none is left to cover it), no side can be chosen: nothing more is moved, and the
-result settles the day. It archives the fresh window and records the day `insufficient` (`calendar_conflict`), or
-exits 6 when the fresh calendar says it is not a full session. An ordinary evening archives its window only after its
-result (or closing report) is written. Both owner records are refused when the day fails any other check, before
-anything is moved or written.
+readable windows disagree on it (or none is left to cover it, a weekday whose windows were all set aside included),
+no side can be chosen: nothing more is moved, and the result settles the day. It archives the fresh window and records
+the day `insufficient` (`calendar_conflict`), or exits 6 when the fresh calendar says it is not a full session. An
+ordinary evening archives its window only after its result (or closing report) is written. Every archive change is
+written first as one pending record (calendars/pending-change), then the result, then the change is applied; the
+next run finishes a change whose result exists and drops one whose result does not. Both owner records are refused
+when the day fails any other check, before anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
@@ -449,6 +451,65 @@ def _archive(folder: Path, day: dt.date, raw: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+PENDING = "pending-change"  # not *.json: never read as a window
+
+
+def _pend(archive: Path, day: dt.date, raw: bytes, moves: list[str], stamp: str, result: str | None) -> None:
+    """Write the archive change of this evening as one pending record, atomically: the fresh window, the windows to
+    set aside, and the result it waits for (None: apply at once)."""
+    doc = {"day": day.isoformat(), "fresh": raw.decode("utf-8"), "moves": moves, "stamp": stamp, "result": result}
+    archive.mkdir(parents=True, exist_ok=True)
+    tmp = archive / f".pending-change.{os.getpid()}.tmp"
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, sort_keys=True))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, archive / PENDING)
+    except OSError as e:
+        raise _Refused(
+            R_ERROR, "calendar_archive", f"the archive change could not be written ({type(e).__name__})."
+        ) from None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _settle_pending(folder: Path, archive: Path) -> None:
+    """Finish or drop a pending archive change: applied when its result is written (or it waits for none), dropped
+    when the result is not there (the run that wrote it failed before its result)."""
+    path = archive / PENDING
+    if not path.exists():
+        return
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        day = dt.date.fromisoformat(doc["day"])
+        raw = str(doc["fresh"]).encode("utf-8")
+        moves = [str(m) for m in doc["moves"]]
+        stamp, result = str(doc["stamp"]), doc["result"]
+        if any("/" in m or m.startswith(".") for m in moves) or (result is not None and "/" in str(result)):
+            raise ValueError("a name with a path")
+    except (OSError, ValueError, KeyError, TypeError):
+        raise _Refused(R_ERROR, "calendar_archive", "the pending archive change cannot be read.") from None
+    if result is not None and not (folder / str(result)).is_file():
+        path.unlink()
+        log("calendar_change_dropped", day=day.isoformat())
+        return
+    try:
+        qdir = archive / "quarantine"
+        for m in moves:
+            if (archive / m).exists():
+                qdir.mkdir(parents=True, exist_ok=True)
+                os.replace(archive / m, qdir / f"{m}.{stamp}")  # moved aside, never deleted
+        _archive(archive, day, raw)
+        if moves:
+            log("calendar_quarantined", day=day.isoformat(), windows=moves)
+        path.unlink()
+    except OSError as e:
+        raise _Refused(
+            R_ERROR, "calendar_archive", f"the archive change could not be applied ({type(e).__name__})."
+        ) from None
+
+
 def _keep(archive: Path, day: dt.date, raw: bytes) -> None:
     try:
         _archive(archive, day, raw)
@@ -576,6 +637,7 @@ def _rehearse(
             raise _Refused(
                 R_ERROR, "input_unreadable", f"the staged inputs cannot be read ({type(e).__name__})."
             ) from None
+    _settle_pending(folder, archive)
     marks = _unavailable_days(archive)
     settled = _settled(folder, day)
     quarantine: list[Path] = []
@@ -604,6 +666,8 @@ def _rehearse(
             # aside. When the fresh window does not cover `day` and the readable windows left disagree on it (or, one
             # having been unreadable, none is left to cover it), `day` cannot be decided: nothing more is moved (the
             # windows still hold the other days of their span) and `day` is recorded insufficient, which settles it.
+            # A weekday no readable window covers is settled the same way, even with nothing to move (a day that once
+            # exited 6 and whose windows were set aside would otherwise be named as a gap on every evening).
             for p, c in kept:
                 if any(
                     c.kind(d) != staged.kind(d)
@@ -615,7 +679,7 @@ def _rehearse(
             disputed = (
                 day not in settled
                 and not staged.start <= day <= staged.end
-                and (len(day_kinds) > 1 or (not day_kinds and bool(quarantine)))
+                and (len(day_kinds) > 1 or (not day_kinds and (bool(quarantine) or day.weekday() < 5)))
             )
         if mode == "unavailable":
             if day.weekday() >= 5:
@@ -690,29 +754,25 @@ def _rehearse(
             (json.dumps({"day": day.isoformat(), **owner}, sort_keys=True) + "\n").encode(),
         )
     elif mode == "conflict":
-        qdir = archive / "quarantine"
-        qdir.mkdir(parents=True, exist_ok=True)
-        for p in quarantine:
-            os.replace(p, qdir / f"{p.name}.{stamp}")  # moved aside, never deleted
-        _archive(archive, day, raw)
-        log(
-            "calendar_quarantined",
-            day=day.isoformat(),
-            windows=[p.name for p in quarantine],
-            undecided=disputed,
-            **owner,
-        )
-        if kind != "full":
+        log("calendar_conflict_recorded", day=day.isoformat(), undecided=disputed, **owner)
+        if kind != "full":  # no result to wait for: the archive changes now
+            _pend(archive, day, raw, [p.name for p in quarantine], stamp, None)
+            _settle_pending(folder, archive)
             _say(f"{day.isoformat()}: the conflicting calendars are set aside; the day is not a full session ({kind}).")
             return R_NOT_A_SESSION
+    # The archive changes only after the result: the change is written as one pending record first (atomically), the
+    # result next, and the change is applied last. A run cut short in between is finished by the next run (the result
+    # is there) or dropped (it is not), so the archive never changes without its result.
+    if mode != "unavailable":
+        _pend(archive, day, raw, [p.name for p in quarantine], stamp, target.name)
     if closing:
         try:
             closed_code = _closed_report(target, day, before, now)
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            _settle_pending(folder, archive)
             return R_REPORT
-        if mode == "normal":
-            _keep(archive, day, raw)
+        _settle_pending(folder, archive)
         return closed_code
     if mode != "normal":
         code = f"calendar_{mode}"
@@ -723,7 +783,9 @@ def _rehearse(
             write_rehearsal(target, rehearsal_doc(r0, st0, now))
         except RehearsalError:
             log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
+            _settle_pending(folder, archive)
             return R_REPORT
+        _settle_pending(folder, archive)
         log("rehearsal_scored", day=day.isoformat(), verdict="insufficient", insufficient=code, **owner)
         _say(f"{day.isoformat()}: insufficient ({code}), recorded by the owner; the streak starts again.")
         return R_INSUFFICIENT
@@ -761,7 +823,7 @@ def _rehearse(
         results[day] = (r.verdict, r.matched)
         st = streak(days, results, fig)
         write_rehearsal(target, rehearsal_doc(r, st, now))
-        _keep(archive, day, raw)
+        _settle_pending(folder, archive)
     except RehearsalError:
         log("report_invalid", kind="rehearsal", engine=REHEARSAL_ENGINE, day=day.isoformat())
         return R_REPORT
