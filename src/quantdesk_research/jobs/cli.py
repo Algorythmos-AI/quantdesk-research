@@ -52,6 +52,13 @@ when the day fails any other check, before anything is moved or written.
 
 Output under --out (under /data in the container): <kind>/<engine>/<YYYY-MM-DD>.json, numbers and codes only.
 
+tca reads only the live account's rows (quantdesk_research.accounts, D-032): a day of paper rows writes no report and
+logs `not_live_evidence` (exit 3, no live input); a day mixing accounts cannot be read (4).
+tca, drift and attribution treat every day of the paper window [paper_from, live_from) as not live evidence,
+whatever its rows' labels say (QD-EXP-0004 rule 4): no report, `not_live_evidence`, exit 3. paper_from is the earlier
+of QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from is null (open-ended) until the swap. A
+registry that does not say the window readably refuses (4).
+
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
 QD-DEC-0001) cannot be read;
 5 a report did not match the schema; 2 a command line error, or a replay refused before it ran (its sessions do
@@ -75,6 +82,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantdesk_research.accounts import NotLiveEvidence, PaperWindow, paper_window, require_not_paper_day
 from quantdesk_research.attribution import RoundTrip, attribute
 from quantdesk_research.attribution.pnl import AttributionError
 from quantdesk_research.drift import DriftDecision, DriftError, compare_decisions
@@ -189,11 +197,15 @@ def _job(
     day: dt.date,
     now: dt.datetime,
     registered: dict[str, str],
+    window: PaperWindow,
 ) -> int:
     worst = EXIT_OK
     for engine in ENGINES:
         name = f"{day.isoformat()}"
         try:
+            require_not_paper_day(
+                day, window
+            )  # D-032: a paper-window day is never live evidence, whatever its rows say
             if kind == "tca":
                 ev_path = data / "events" / engine / f"{name}.jsonl"
                 in_path = data / "intents" / engine / f"{name}.jsonl"
@@ -221,6 +233,11 @@ def _job(
             log("report_written", kind=kind, engine=engine, day=name, **counts)
         except MissingInput:
             log("input_missing", kind=kind, engine=engine, day=name)
+            worst = max(worst, EXIT_MISSING)
+        except NotLiveEvidence:
+            # D-032: a day of paper rows has no live input. No report is written, so it never reads as a quiet live
+            # day, and the ref is never logged.
+            log("not_live_evidence", kind=kind, engine=engine, day=name)
             worst = max(worst, EXIT_MISSING)
         except (EventError, DriftError, AttributionError, ValueError, KeyError, TypeError, OSError) as e:
             log("input_unreadable", kind=kind, engine=engine, day=name, error=e.__class__.__name__)
@@ -901,4 +918,8 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
     if args.cmd == "replay":
         return _replay(args, stamp, registered, decision_changes(records))
     day = args.date or stamp.astimezone(NY).date()
-    return _job(args.cmd, args.data, args.out, day, stamp, registered)
+    window = paper_window(records)
+    if window is None:  # the paper window cannot be read: no day can be told live
+        log("registry_unreadable", issues=0, registered=len(registered), window="unreadable")
+        return EXIT_UNREADABLE
+    return _job(args.cmd, args.data, args.out, day, stamp, registered, window)
