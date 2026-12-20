@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0003
 title: Disarmed rehearsal of the Options Clone against the paper desk's entries, session by session
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-19"
 decision: QD-DEC-0001
 hypotheses: []
@@ -89,9 +89,11 @@ a position. The paper desk's entries are a subset of what the disarmed clone may
      closure) shows. The owner's explicit command (`--calendar-conflict <day>`, logged the same way, for the day
      named) stages that evening's fresh window alone. Research moves to a quarantine folder, never deleting it, every
      archived window that cannot be read or disagrees with the fresh one on a day with no result. When the fresh
-     window no longer covers the day and the readable windows disagree on it (or none is left to cover it), no side
-     can be chosen: nothing more is moved (those windows still hold the other days of their span), and the day's
-     result settles it. Research archives the fresh window and records the day `insufficient`
+     window no longer covers the day and the readable windows disagree on it (or none is left to cover it, a weekday
+     whose windows were all set aside included, even with nothing left to move), no side can be chosen: nothing more
+     is moved (those windows still hold the other days of their span), and the day's result settles it. The archive
+     changes only after the result: the change is written as one pending record, then the result, then the change
+     is applied; a run cut short is finished by the next run when the result exists and dropped when it does not. Research archives the fresh window and records the day `insufficient`
      (`calendar_conflict`), or not a session if the fresh window says so. Results already written are never
      changed. The command is refused when nothing conflicts.
    - The clone's own journal is a cross-check only: when its `armed` row's `half_day`, or a `no_session` row,

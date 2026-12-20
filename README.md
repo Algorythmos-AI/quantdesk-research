@@ -10,7 +10,7 @@ Data class: RESTRICTED. Nothing from the paper-trading monolith's research recor
 
 | Path | What |
 |---|---|
-| `registry/records/{decisions,experiments,hypotheses}` | The `QD-` records: `QD-DEC-0001` (execution differences from the paper desks), `QD-DEC-0002` (the evidence gate), `QD-DEC-0003` (what a golden replay reads when the backups hold less than the layout assumes), `QD-EXP-0001` and `QD-EXP-0002` (golden replay parity), `QD-EXP-0003` (the disarmed rehearsal of the Options Clone against the paper desk's entries). The owner accepts: `QD-DEC-0001`, `QD-DEC-0003` and `QD-EXP-0002` were accepted on 2026-12-17; `QD-DEC-0002`, `QD-EXP-0001` and `QD-EXP-0003` are PROPOSED. |
+| `registry/records/{decisions,experiments,hypotheses}` | The `QD-` records: `QD-DEC-0001` (execution differences from the paper desks), `QD-DEC-0002` (the evidence gate), `QD-DEC-0003` (what a golden replay reads when the backups hold less than the layout assumes), `QD-EXP-0001` and `QD-EXP-0002` (golden replay parity), `QD-EXP-0003` (the disarmed rehearsal of the Options Clone against the paper desk's entries). The owner accepts: `QD-DEC-0001`, `QD-DEC-0003` and `QD-EXP-0002` were accepted on 2026-12-17, `QD-DEC-0004` and `QD-EXP-0003` on 2026-12-20; `QD-DEC-0002` and `QD-EXP-0001` are PROPOSED. |
 | `registry/templates` | Templates for a decision, an experiment, a hypothesis and a gate. |
 | `registry/forbidden_patterns.txt` | Regexes and hashed word-windows a record must not match. No forbidden text is stored. |
 | `scripts/registry.py` | `validate`, `next <DEC\|EXP\|HYP>`, `shingles <file>`. |
