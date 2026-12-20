@@ -96,6 +96,25 @@ class JobRefused(Exception):
         self.code, self.why = code, why
 
 
+def api_execution_disarms(audit: Sequence[Any] | None, control: Sequence[Any]) -> list[dict[str, Any]]:
+    """The disarms execution sent the api by its own key (the audit rows with actor_kind `execution`) as control
+    records, each timed by its record's own `ts` (staged as the row's issued_at; the row's ts when none), less those
+    its journal already holds (the same code at the same time): every disarm the scorer counts, read once."""
+    have = {
+        (r.get("reason_code"), _ts(r.get("ts")))
+        for r in control
+        if isinstance(r, Mapping) and r.get("type") == "disarm" and _ts(r.get("ts")) is not None
+    }
+    out: list[dict[str, Any]] = []
+    for r in audit or []:
+        if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "execution":
+            t = r.get("issued_at") or r.get("ts")
+            if (r.get("reason"), _ts(t)) not in have:  # an untimed one is never matched: it is kept
+                out.append({"type": "disarm", "ts": t, "reason_code": r.get("reason")})
+                have.add((r.get("reason"), _ts(t)))
+    return out
+
+
 def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str, str]:
     """R1 to R5 of infra design section 19.2, from execution's evidence as qd-rehearsal stages it
     (execution-evidence.json: the end-of-day result, the reconcile block's presence, the unprotected latch, the 09:05
@@ -112,6 +131,11 @@ def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str,
         control = _lines(base / "execution-control.jsonl")
     except (OSError, ValueError):
         control = []
+    try:  # R4 and R5 read every disarm the scorer counts: execution's sent by its key to the api too
+        audit = _lines(base / "api-audit.jsonl") if (base / "api-audit.jsonl").is_file() else None
+    except (OSError, ValueError):
+        audit = None
+    control = [*control, *api_execution_disarms(audit, control)]
     ev = _evidence(base)
     version = manifest.get("execution_version") if isinstance(manifest, dict) else None
     checks, _ = robustness_checks(
@@ -343,11 +367,7 @@ def score(
         for r in audit or []
         if isinstance(r, Mapping) and r.get("action") == "disarm"
     ]
-    exec_disarms = [
-        {"type": "disarm", "ts": r.get("ts"), "reason_code": r.get("reason")}
-        for r in audit or []
-        if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "execution"
-    ]
+    exec_disarms = api_execution_disarms(audit, control)
     unknown_actor = any(
         isinstance(r, Mapping) and r.get("actor_kind") not in ("owner", "execution") for r in audit or []
     )
