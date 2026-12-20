@@ -511,3 +511,68 @@ def test_a_second_filled_exit_leg_is_an_exit_with_no_counterpart(
     doc = run(tmp_path, orders=o, evidence=CLEAN)
     assert doc["verdict"] == "fail"
     assert [r["kind"] for r in doc["runs"]] == ["exit"]
+
+
+# ---- the verification audit's probe (2026-12-20): R5 reads execution's api disarms too ------------------------------
+
+LATCH_REJ = T.ev(
+    "rejected",
+    20,
+    None,
+    "2026-12-23T19:59:00Z",
+    reason_code="LATCH_DAY",
+    reason_codes=["LATCH_DAY"],
+    intent_id="qd-options_clone-20261223-1111111111111111",
+)
+LATCH_PAGE = [
+    {
+        "code": "DISARMED_LATCH",
+        "channel": "telegram",
+        "accepted": True,
+        "ts": "2026-12-23T20:00:01Z",
+        "date": "2026-12-23",
+    }
+]
+
+
+def _api_latch(issued_at: Any = "2026-12-23T20:00:00Z") -> dict[str, Any]:
+    return {
+        "action": "disarm",
+        "ts": "2026-12-23T20:00:00.5Z",
+        "actor_kind": "execution",
+        "reason": "LATCH",
+        "issued_at": issued_at,
+        "env": None,
+    }
+
+
+@pytest.mark.parametrize("issued_at", ["2026-12-23T20:00:00Z", None])
+def test_a_latch_disarm_only_in_the_api_rows_still_needs_its_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issued_at: Any
+) -> None:
+    evb(monkeypatch)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
+    audit = [OWNER_ARM, _api_latch(issued_at)]
+    doc = run(tmp_path, audit=audit, orders=[*T.protected_day(), LATCH_REJ], evidence=CLEAN)
+    assert doc["checks"]["R5"] == "FAIL"
+    assert doc["verdict"] == "fail"
+
+
+def test_a_latch_disarm_in_both_the_journal_and_the_api_rows_is_one_disarm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
+    jd = {"type": "disarm", "ts": "2026-12-23T20:00:00Z", "reason_code": "LATCH"}
+    ev = {**CLEAN, "deliveries": {"serve": LATCH_PAGE, "job": None}}
+    doc = run(
+        tmp_path,
+        control=[T.ARM, jd],
+        audit=[OWNER_ARM, _api_latch()],
+        orders=[*T.protected_day(), LATCH_REJ],
+        evidence=ev,
+    )
+    assert doc["checks"]["R5"] == "PASS"
+    assert doc.get("disarm") is None  # the owner's loss latch, read once: never a fault
+    got = armed_job.api_execution_disarms([_api_latch()], [jd])
+    assert got == []
