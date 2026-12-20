@@ -67,9 +67,10 @@ live account's rules); none of it is claimed here.
    the union over the span; a day no archived window covers is refused and named). Half days and closed days are
    not scored. No session is chosen by its outcome. A half day, armed or not, gets no result and no verdict: the
    scorer logs it as `not_scored: half_day` and it never holds a later session back (rule 3). If the owner arms on a
-   half day, that arming is not scored under this record (this rule: only full sessions are); whatever happens after
-   the half day's close (13:00 New York), a disarm, an arm or a page, falls in the next full session's span (rule 2)
-   and is scored there.
+   half day, that arming is not scored under this record (this rule: only full sessions are). A day that is not
+   scored never ends a span: the next full session's span starts at the close of the previous full session, so the
+   whole half day and the evenings around it (for 28 Dec 2026: from 23 Dec 16:00 New York) are that session's, and
+   every disarm, arm, latch and page in them (rule 2) is scored there.
 2. A session counts only when execution was armed by the owner for it, under `env: paper`, by execution's own
    `control@1` arm and disarm records (the authority). Preconditions, checked from those records: execution runs
    core v0.4.0 or later, whose `control@1` arm carries `env`, and the arm record says `"env": "paper"`. An arm record
@@ -80,7 +81,7 @@ live account's rules); none of it is claimed here.
    after `last_entry`, with no disarm between. A full session with no arming that counts at any moment of the window
    is `not_armed`: recorded, not scored, and not a pass.
    **Owner's arms.** An arming counts only when it is the owner's. Each owner arm row of the api's audit log from the
-   previous session's close to this session's close, by the staged calendar in New York time (so an arm issued the
+   previous full session's close to this session's close, by the staged calendar in New York time (so an arm issued the
    evening before is read; staged each evening with action, time, actor kind, reason, and an arm record's `issued_at` and `env` only)
    must be matched by an arm in execution's journal under `env: paper` with the identical `issued_at`: the api writes
    the arm's `issued_at` to the second and execution journals the record unchanged, while the row's own time carries
@@ -99,7 +100,7 @@ live account's rules); none of it is claimed here.
    read, the session is at best `insufficient` (an input is missing), never `not_armed`.
    **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
    `DisarmReason`; a code it does not know is written as `OWNER`). Disarms are read over the same span as arms:
-   from the previous session's close to this session's close, in New York time, by the staged calendar (so the
+   from the previous full session's close to this session's close, in New York time, by the staged calendar (so the
    evening, weekend, holiday or half-day afternoon before the session is the session's; one after its close, the
    16:50 end-of-day reconcile's included, is the next session's, so no disarm counts for two sessions; R4 still
    reads that reconcile on its own day). One in that span for anything but a loss `LATCH` makes the session `fail`,
@@ -114,7 +115,9 @@ live account's rules); none of it is claimed here.
 
    Otherwise it is a fault. The disarm record itself does not name the latch. The owner's own disarm through the
    api (from the audit rows below) is never a fault. It ends the arming, so a day the owner disarmed inside the
-   entry window reads `partial`. A build
+   entry window reads `partial`. Every disarm row of the api's audit log ends the arming in the same way, whatever
+   its actor; a row of the span whose actor the evening command staged as `unknown` (arm or disarm) also makes the
+   session at best `insufficient`. A build
    is named by the image digest (`sha256:...`) its running container was started from, as staged each evening, never
    by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
    research's `LATCH_BUILDS`, empty until **the owner, at acceptance, adds the digest of execution's main image of the
@@ -183,6 +186,8 @@ needs every fill at or under the ceiling and all of these:
   evening cannot hide a trip;
 - every `protect_missing` was re-rested;
 - every filled entry has its `protected` row;
+- every entry fill, `protected` and `rerested` event has a readable time with its zone (one that does not is never
+  dropped: R1 is `UNKNOWN`; a `protect_missing` with no time is still a missing stop);
 - the page ledger was read.
 
 Otherwise R1 is `UNKNOWN`, or `FAIL` when the latch tripped.
@@ -190,7 +195,7 @@ Otherwise R1 is `UNKNOWN`, or `FAIL` when the latch tripped.
 R5 ("expected pages were received") is read from evidence that exists. Execution sends its pages itself through
 core's pager, not through the api's relay, so the record of which channel took a page is core's per-channel delivery
 latch in execution's own pager folders (`alerts` and `alerts-jobs`). The evening command stages, for the New York
-dates from the previous session's close to the session, only each latch's page code, channel, whether that channel
+dates from the previous full session's close to the session, only each latch's page code, channel, whether that channel
 sent it, when, and the date of its key; never a page's text. Core keeps a latch about two days, so a page of a long
 weekend's first evening can be gone by the session's evening: R5 then reads that disarm's page as not sent.
 R5 is `FAIL` when any of these holds:
@@ -261,7 +266,9 @@ compared on what it did.
 **C. Exits compared in both directions.** For every key where both desks entered and both entries filled, the two
 exits are compared by exit reason and exit bar. An exit present on one side and missing on the other at the
 session's end (one desk still holds the position, the other is flat), a different reason, or a different bar is a
-difference, explained only by the table below.
+difference, explained only by the table below. Every filled exit leg is matched: a trade on QuantDesk with more than
+one filled closing leg (`-p`, `-x` or `-f`; the paper desk's plan holds one exit) has an exit with no counterpart,
+an unexplained difference that fails the session.
 
 - **QuantDesk's exit** is the clone's plan for the key (its `signal_bar`, `root`, `setup` and `side` give the key):
   `exit_reason` and `exit_at`. `exit_reason` is the first rule of the clone's `decide.exit_reason` that applied, in
