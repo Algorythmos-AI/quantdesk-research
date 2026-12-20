@@ -116,7 +116,8 @@ live account's rules); none of it is claimed here.
    Otherwise it is a fault. The disarm record itself does not name the latch. The owner's own disarm through the
    api (from the audit rows below) is never a fault. It ends the arming, so a day the owner disarmed inside the
    entry window reads `partial`. Every disarm row of the api's audit log ends the arming in the same way, whatever
-   its actor; a row of the span whose actor the evening command staged as `unknown` (arm or disarm) also makes the
+   its actor. One written by execution's key is execution's own disarm, read as one in its journal is (a fault unless
+   a loss latch); a row of the span whose actor the evening command staged as `unknown` (arm or disarm) makes the
    session at best `insufficient`. A build
    is named by the image digest (`sha256:...`) its running container was started from, as staged each evening, never
    by health's `version` (the package version, the same on every build) nor by a commit. The builds that count are
