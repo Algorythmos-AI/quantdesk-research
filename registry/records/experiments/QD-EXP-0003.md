@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0003
 title: Disarmed rehearsal of the Options Clone against the paper desk's entries, session by session
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-19"
 decision: QD-DEC-0001
 hypotheses: []
