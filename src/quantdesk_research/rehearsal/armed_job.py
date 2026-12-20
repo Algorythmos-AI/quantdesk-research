@@ -96,10 +96,12 @@ class JobRefused(Exception):
         self.code, self.why = code, why
 
 
-def api_execution_disarms(audit: Sequence[Any] | None, control: Sequence[Any]) -> list[dict[str, Any]]:
+def api_execution_disarms(audit: Sequence[Any] | None, control: Sequence[Any], span: Span) -> list[dict[str, Any]]:
     """The disarms execution sent the api by its own key (the audit rows with actor_kind `execution`) as control
-    records, each timed by its record's own `ts` (staged as the row's issued_at; the row's ts when none), less those
-    its journal already holds (the same code at the same time): every disarm the scorer counts, read once."""
+    records, each timed by its record's own `ts` (staged as the row's issued_at), less those its journal already
+    holds (the same code at the same time): every disarm the scorer counts, read once. A row is staged in the session
+    whose span holds the row's own ts, so it is always counted there: when its record's time is missing or outside
+    that span (an old record sent late), it is timed by the row's ts, never dropped."""
     have = {
         (r.get("reason_code"), _ts(r.get("ts")))
         for r in control
@@ -108,7 +110,8 @@ def api_execution_disarms(audit: Sequence[Any] | None, control: Sequence[Any]) -
     out: list[dict[str, Any]] = []
     for r in audit or []:
         if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "execution":
-            t = r.get("issued_at") or r.get("ts")
+            rec_t = _ts(r.get("issued_at"))
+            t = r.get("issued_at") if rec_t is not None and in_span(rec_t, span) else r.get("ts")
             if (r.get("reason"), _ts(t)) not in have:  # an untimed one is never matched: it is kept
                 out.append({"type": "disarm", "ts": t, "reason_code": r.get("reason")})
                 have.add((r.get("reason"), _ts(t)))
@@ -135,7 +138,7 @@ def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str,
         audit = _lines(base / "api-audit.jsonl") if (base / "api-audit.jsonl").is_file() else None
     except (OSError, ValueError):
         audit = None
-    control = [*control, *api_execution_disarms(audit, control)]
+    control = [*control, *api_execution_disarms(audit, control, span)]
     ev = _evidence(base)
     version = manifest.get("execution_version") if isinstance(manifest, dict) else None
     checks, _ = robustness_checks(
@@ -367,7 +370,7 @@ def score(
         for r in audit or []
         if isinstance(r, Mapping) and r.get("action") == "disarm"
     ]
-    exec_disarms = api_execution_disarms(audit, control)
+    exec_disarms = api_execution_disarms(audit, control, span)
     unknown_actor = any(
         isinstance(r, Mapping) and r.get("actor_kind") not in ("owner", "execution") for r in audit or []
     )
