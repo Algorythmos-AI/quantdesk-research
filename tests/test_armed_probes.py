@@ -402,11 +402,112 @@ def test_the_span_reads_each_close_from_the_staged_calendar_and_refuses_without_
     assert not (tmp_path / OUT).exists()
 
 
-def test_the_span_starts_at_a_half_day_s_own_close() -> None:
+def test_the_span_starts_at_the_last_full_session_s_close_never_a_half_day_s() -> None:
     cal_doc = calendar_doc(dt.date(2027, 1, 4), dt.date(2026, 12, 18))
     cal = read_calendar(cal_doc, dt.date(2026, 12, 28))
     got = armed_job.session_span(cal_doc, cal, dt.date(2026, 12, 28))
     assert got == (
-        dt.datetime(2026, 12, 24, 13, 0, tzinfo=armed.NY),
+        dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY),  # fourth audit: a half day never ends a span
         dt.datetime(2026, 12, 28, 16, 0, tzinfo=armed.NY),
     )
+
+
+# ---- the fourth audit's probes (2026-12-20) -------------------------------------------------------------------------
+
+
+def _cal(day: dt.date) -> dict[str, Any]:
+    return calendar_doc(day + dt.timedelta(days=7), day - dt.timedelta(days=10))
+
+
+def test_a_half_day_never_ends_a_span_so_the_next_full_session_s_starts_at_the_last_full_close() -> None:
+    d28 = dt.date(2026, 12, 28)
+    s28 = armed_job.session_span(_cal(d28), read_calendar(_cal(d28), d28), d28)
+    assert s28[0] == dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY)
+    for t in ("2026-12-23T21:50:00Z", "2026-12-23T22:00:00Z", "2026-12-24T15:00:00Z", "2026-12-24T19:00:00Z"):
+        dis = [{"type": "disarm", "ts": t, "reason_code": "JOURNAL_FAILURE"}]
+        assert armed.disarms(dis, s28, latch_loss=False) == "fault", t
+
+
+def _stage_day(tmp: Path, mp: pytest.MonkeyPatch, day: dt.date, **kw: Any) -> Path:
+    mp.setattr(T, "D", day)
+    base = T.stage(tmp / "in", **kw)
+    for f in base.iterdir():
+        f.write_text(f.read_text().replace("2026-12-23", day.isoformat()).replace("20261223", day.strftime("%Y%m%d")))
+    (base / "calendar.json").write_text(json.dumps(_cal(day)) + "\n")
+    return base
+
+
+def _control(base: Path, rows: list[Any]) -> None:
+    (base / "execution-control.jsonl").write_text(T.jl(rows))
+    m = json.loads((base / "manifest.json").read_text())
+    m["counts"]["execution-control.jsonl"] = len(rows)
+    (base / "manifest.json").write_text(json.dumps(m))
+
+
+@pytest.mark.parametrize("what", ["fault_after_23_close", "rogue_arm_on_24"])
+def test_what_happens_on_the_half_day_s_span_counts_against_28_dec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    evb(monkeypatch)
+    root = T.registry(tmp_path, R)
+    recs = load_records(root)[0]
+    fault = {"type": "disarm", "ts": "2026-12-23T22:00:00Z", "reason_code": "JOURNAL_FAILURE"}  # 17:00 New York
+    rogue = {"type": "arm", "env": "paper", "issued_at": "2026-12-24T15:00:00Z", "expires_at": "2026-12-24T18:00:00Z"}
+    extra = fault if what == "fault_after_23_close" else rogue
+    b23 = _stage_day(tmp_path, monkeypatch, dt.date(2026, 12, 23), orders=T.protected_day(), evidence=CLEAN)
+    _control(b23, [T.ARM, extra])
+    assert armed_job.run(tmp_path / "in", tmp_path / "out", dt.date(2026, 12, 23), recs)[0] == 0  # after its close
+    _stage_day(tmp_path, monkeypatch, dt.date(2026, 12, 24), orders=T.protected_day(), evidence=CLEAN)
+    assert armed_job.run(tmp_path / "in", tmp_path / "out", dt.date(2026, 12, 24), recs)[0] == 6
+    b28 = _stage_day(tmp_path, monkeypatch, dt.date(2026, 12, 28), orders=T.protected_day(), evidence=CLEAN)
+    arm28 = json.loads((b28 / "execution-control.jsonl").read_text().splitlines()[0])
+    _control(b28, [extra, arm28])
+    code, line = armed_job.run(tmp_path / "in", tmp_path / "out", dt.date(2026, 12, 28), recs)
+    assert code == 1, line
+    doc = json.loads((tmp_path / "out" / "armed" / "options_clone" / "2026-12-28.json").read_text())
+    assert doc["disarm"] == ("fault" if what == "fault_after_23_close" else "arm_not_from_owner")
+
+
+@pytest.mark.parametrize("kind", ["unknown", "execution"])
+def test_an_api_disarm_row_of_any_actor_cuts_the_arming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    evb(monkeypatch)
+    dis = {
+        "action": "disarm",
+        "ts": "2026-12-23T16:00:00.5Z",
+        "actor_kind": kind,
+        "reason": "JOURNAL_FAILURE",
+        "issued_at": None,
+        "env": None,
+    }
+    doc = run(tmp_path, audit=[OWNER_ARM, dis], orders=T.protected_day(), evidence=CLEAN)
+    assert doc["armed"] == "partial"
+    # execution's own JOURNAL_FAILURE disarm is a fault; one by a key no one knows is at best insufficient
+    assert doc["verdict"] == ("fail" if kind == "execution" else "insufficient")
+
+
+def test_an_api_row_of_an_unknown_actor_after_the_window_still_makes_the_day_insufficient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    dis = {"action": "disarm", "ts": "2026-12-23T20:30:00Z", "actor_kind": "unknown", "reason": None}
+    doc = run(
+        tmp_path, audit=[OWNER_ARM, {**dis, "issued_at": None, "env": None}], orders=T.protected_day(), evidence=CLEAN
+    )
+    assert (doc["verdict"], doc["armed"]) == ("insufficient", "armed")
+
+
+def test_a_second_filled_exit_leg_is_an_exit_with_no_counterpart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evb(monkeypatch)
+    o = [
+        *T.protected_day(),
+        T.ev("sent", 20, "x2", "2026-12-23T15:31:05Z", order_type="limit"),
+        T.ev("broker_response", 21, "x2", "2026-12-23T15:31:05.4Z", broker_status="accepted"),
+        T.ev("fill", 22, "x2", "2026-12-23T15:31:11Z", "2026-12-23T15:31:10Z", broker_status="filled"),
+    ]
+    doc = run(tmp_path, orders=o, evidence=CLEAN)
+    assert doc["verdict"] == "fail"
+    assert [r["kind"] for r in doc["runs"]] == ["exit"]
