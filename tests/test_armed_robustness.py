@@ -384,3 +384,28 @@ def test_r1_to_r5_are_unknown_unless_execution_s_journal_chain_verified(chain: A
 )
 def test_r1_reads_the_unprotected_latch_s_page_so_a_removed_latch_file_cannot_hide_a_trip(ev: Any, want: str) -> None:
     assert checks(ev=ev)["R1"] == want
+
+
+def with_ts(event: str, leg: str | None, ts: Any, **kw: Any) -> list[dict[str, Any]]:
+    out = []
+    for o in day_orders():
+        if o["event"] == event and (leg is None or str(o["client_order_id"]).endswith(f"-{leg}")):
+            o = {**o, "ts": ts, **kw}
+        out.append(o)
+    return out
+
+
+@pytest.mark.parametrize(
+    ("orders", "want"),
+    [
+        # a fill whose own time is missing, unreadable or has no zone is never dropped: UNKNOWN (fourth audit)
+        (with_ts("fill", "e1", None), "UNKNOWN"),
+        (with_ts("fill", "e1", "garbage", broker_filled_at=None), "UNKNOWN"),
+        (with_ts("fill", "e1", "2026-12-23T15:04:31", broker_filled_at=None), "UNKNOWN"),
+        (with_ts("protected", None, None), "UNKNOWN"),
+        # a protect_missing with no time is still a missing stop
+        ([*day_orders(), row("protect_missing", 20, None, None)], "FAIL"),  # type: ignore[arg-type]
+    ],
+)
+def test_r1_never_drops_an_event_with_a_bad_time(orders: Any, want: str) -> None:
+    assert checks(orders)["R1"] == want

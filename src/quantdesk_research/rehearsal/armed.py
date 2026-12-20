@@ -490,9 +490,16 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
     missing: dict[str, dt.datetime] = {}
+    untimed = False  # an R1 event whose own time is missing, unreadable or has no zone: never dropped, UNKNOWN
     for o in sorted(orders, key=_event_order):
         iid, e, t = str(o.get("intent_id")), o.get("event"), _utc(o.get("ts"))
-        if o.get("engine") not in (None, CLONE) or t is None:
+        if o.get("engine") not in (None, CLONE):
+            continue
+        if t is None:
+            if e == "protect_missing":  # a missing stop with no time is still a missing stop
+                missing.setdefault(iid, dt.datetime.max.replace(tzinfo=dt.UTC))
+            relevant = e in ("protected", "rerested")
+            untimed = untimed or relevant or (e in ("fill", "partial_fill") and _leg_of(o) == "e")
             continue
         if e in ("fill", "partial_fill") and _leg_of(o) == "e" and iid not in filled:
             filled[iid] = _utc(o.get("broker_filled_at")) or t
@@ -509,7 +516,9 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any
     top = _ceiling(ceiling)
     if top is not None and any(g > top for g in gaps):
         return "FAIL", secs
-    if latch is not None or not isinstance(pages, list) or any(i not in protected for i in filled) or top is None:
+    if untimed or latch is not None or not isinstance(pages, list) or any(i not in protected for i in filled):
+        return "UNKNOWN", secs
+    if top is None:
         return "UNKNOWN", secs
     return "PASS", secs
 

@@ -178,13 +178,14 @@ def _rank(p: Mapping[str, Any]) -> tuple[int, str]:
 
 
 def session_span(doc: Any, cal: Calendar, day: dt.date) -> Span:
-    """The session's span (QD-EXP-0004 rule 2): from the previous session's close to this session's close, each read
+    """The session's span (QD-EXP-0004 rules 1, 2): from the previous full session's close (a half day is not scored,
+    so it never ends a span: 28 Dec 2026's span starts at 23 Dec 16:00) to this session's close, each read
     from its own row of the staged calendar (`close`, a New York time with its offset; a half day's is its own).
     Arms, disarms, latches and pages are all read over it, so an evening, weekend, holiday or half-day afternoon
     before the session is the session's and one after its close is the next session's. A close that is missing or
     not an aware time is a CalendarError, never a guess."""
     d = day - dt.timedelta(days=1)
-    while cal.kind(d) == "closed":
+    while cal.kind(d) != "full":  # a day not scored (half or closed) never ends a span
         d -= dt.timedelta(days=1)
 
     def close_of(x: dt.date) -> dt.datetime:
@@ -334,11 +335,22 @@ def score(
     matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
     # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
+    # Every api disarm row cuts the arming, whatever its actor (rule 2). One by execution's key is execution's own
+    # disarm, read as one in its journal is (a fault unless a loss latch); a row whose actor infra staged as unknown
+    # (arm or disarm) makes the session at best insufficient.
     owner_disarms = [
         {"type": "disarm", "ts": r.get("ts"), "reason_code": "OWNER_API"}
         for r in audit or []
-        if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "owner"
+        if isinstance(r, Mapping) and r.get("action") == "disarm"
     ]
+    exec_disarms = [
+        {"type": "disarm", "ts": r.get("ts"), "reason_code": r.get("reason")}
+        for r in audit or []
+        if isinstance(r, Mapping) and r.get("action") == "disarm" and r.get("actor_kind") == "execution"
+    ]
+    unknown_actor = any(
+        isinstance(r, Mapping) and r.get("actor_kind") not in ("owner", "execution") for r in audit or []
+    )
     refusal_codes = {c for o in orders if o.get("event") == "rejected" for c in _codes(o)[0]}
     try:
         armed = arming(
@@ -348,7 +360,7 @@ def score(
             LAST_ENTRY,
         )
         fault = disarms(
-            control,
+            [*control, *exec_disarms],
             span,
             latch_loss=latch_loss(
                 refusal_codes,
@@ -358,7 +370,7 @@ def score(
         )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
-    if armed == "none" and (audit is None or before):
+    if armed == "none" and (audit is None or before or unknown_actor):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
     if unplanned:
@@ -391,7 +403,7 @@ def score(
         return {
             **doc,
             "verdict": v,
-            "insufficient": "audit_missing" if audit is None else "arm_before_span",
+            "insufficient": "audit_missing" if audit is None else ("arm_before_span" if before else "unknown_actor"),
             "checks": checks,
             "r6_fields": r6_fields,
             "refusals": refusals,
@@ -401,7 +413,11 @@ def score(
     codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
     codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
     diffs: list[Diff] = []
-    missing_input = lplans is None or audit is None
+    missing_input = lplans is None or audit is None or unknown_actor
+    if unknown_actor:
+        notes.append(
+            "an api audit row of the span has an actor neither the owner's nor execution's: at best insufficient"
+        )
     if lplans is None:
         notes.append("the paper desk's plans were not staged: its fills and exits are unknown")
     facts = session_facts(journal, day)
@@ -458,6 +474,15 @@ def score(
         lab_filled: bool | None = (
             bool(lp.get("filled")) if lp is not None else (None if lplans is None or k in lab_keys else False)
         )
+        if qp is not None:  # every filled exit leg is matched: the paper desk's plan holds one exit
+            closing = {
+                str(o.get("client_order_id"))
+                for o in by_intent.get(str(qp["entry_id"]), [])
+                if o.get("event") in ("fill", "partial_fill") and _leg(o) in ("p", "x", "f")
+            }
+            if len(closing) > 1:
+                add(k, "exit", "unexplained")  # a filled exit with no counterpart
+                return
         if k in lab_keys and qp is None:
             sigs = [x.sig for x in seen.get(k, [])]
             st = "explained" if key_explanation(sigs, codes) is not None else "unexplained"
