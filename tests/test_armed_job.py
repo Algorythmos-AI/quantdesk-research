@@ -90,10 +90,12 @@ def protected_day() -> list[Any]:
 
 
 def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
-    """A copy of the registry with QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 accepted and the figures named (the real
-    records are never edited here)."""
+    """A copy of the registry with QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 accepted, the figures named by the tests'
+    own hash and ceiling, and QD-EXP-0003 not superseded, whatever the real records say (they are never edited here)."""
     root = tmp_path / "root"
     shutil.copytree(repo_root / "registry", root / "registry")
+    old = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"
+    old.write_text(re.sub(r"(?m)^(superseded_by|superseded_from): .*$", r"\1: null", old.read_text(), count=2))
     for rel in (
         "experiments/QD-EXP-0004.md",
         "decisions/QD-DEC-0004.md",
@@ -101,10 +103,10 @@ def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
     ):
         p = root / "registry" / "records" / rel
         text = re.sub(r"(?m)^status: PROPOSED$", "status: ACCEPTED", p.read_text(), count=1)
-        if sha is not None:
-            text = text.replace("paper_figures_sha256: null", f"paper_figures_sha256: '{sha}'")
+        named = "null" if sha is None else f"'{sha}'"
+        text = re.sub(r"(?m)^paper_figures_sha256: .*$", f"paper_figures_sha256: {named}", text, count=1)
         # a test value only: the real ceiling is the owner's, null in the record until he accepts it
-        text = text.replace("r1_protect_ceiling_s: null", "r1_protect_ceiling_s: 30")
+        text = re.sub(r"(?m)^r1_protect_ceiling_s: .*$", "r1_protect_ceiling_s: 30", text, count=1)
         p.write_text(text)
     return root
 
@@ -519,7 +521,10 @@ def test_insufficient_without_the_paper_desks_plans(
 
 def test_refused_until_the_records_are_accepted_and_the_hash_written(tmp_path: Path, repo_root: Path) -> None:
     stage(tmp_path / "in")
-    assert go(tmp_path, repo_root) == 2  # the real registry: QD-EXP-0004 PROPOSED
+    proposed = registry(tmp_path / "proposed", repo_root)
+    p = proposed / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
+    p.write_text(re.sub(r"(?m)^status: \w+$", "status: PROPOSED", p.read_text(), count=1))
+    assert go(tmp_path, proposed) == 2  # QD-EXP-0004 PROPOSED, its hash written
     assert go(tmp_path, registry(tmp_path, repo_root, sha=None)) == 2
     assert not (tmp_path / "out" / "armed").exists()
 

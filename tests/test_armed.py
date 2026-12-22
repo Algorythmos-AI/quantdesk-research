@@ -79,10 +79,14 @@ def test_the_gate_opens_only_with_all_three_records_accepted_and_the_hash_writte
             gate(_records(repo_root, ALL, bad))
 
 
-def test_the_real_registry_does_not_open_the_gate(repo_root: Path) -> None:
+def test_the_real_registry_opens_the_gate_only_as_the_owner_accepted_it(repo_root: Path) -> None:
     recs, _ = load_records(repo_root)
-    with pytest.raises(ArmedError):
-        gate(recs)
+    by_id = {r.id: r for r in recs}
+    if all(by_id[rid].status == "ACCEPTED" for rid in ALL):
+        assert gate(recs) == by_id["QD-EXP-0004"].meta["paper_figures_sha256"]  # the owner's own hash
+    else:
+        with pytest.raises(ArmedError):
+            gate(recs)
 
 
 # ---- the arming that counts ----------------------------------------------------------------------------------------

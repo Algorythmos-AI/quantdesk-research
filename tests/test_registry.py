@@ -466,4 +466,5 @@ def test_qd_exp_0004_r1_protect_ceiling_s_is_the_owner_s_positive_number_set_at_
 def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(repo_root: Path) -> None:
     records, _ = load_records(repo_root)
     rec = next(r for r in records if r.id == "QD-EXP-0004")
-    assert "r1_protect_ceiling_s" in rec.meta and rec.meta["r1_protect_ceiling_s"] is None
+    assert "r1_protect_ceiling_s" in rec.meta
+    assert (rec.meta["r1_protect_ceiling_s"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
