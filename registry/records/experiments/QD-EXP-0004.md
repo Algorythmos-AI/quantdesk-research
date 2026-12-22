@@ -27,11 +27,11 @@ the registry refuses this record ACCEPTED with it `null`.
 
 | Figure | Value | Source |
 |---|---|---|
-| First armed paper session | 2026-12-23 | D-032 item 10, Q10 |
+| First armed paper session | 2026-12-23 if the safety gates pass before it; otherwise 2026-12-28 | D-032 item 10, Q10; the owner, 2026-12-23 |
 | Last session | the session before the swap to live (D-032 item 8, design section 13) | D-032 |
 | Engine armed | `options_clone` (the only engine with a paper-desk comparison) | the owner confirms |
 | Arming figures (every field of the arm form that holds a figure: `budgets[].usd` per engine, `per_trade_max_loss_usd`, `per_day_max_loss_usd`, `per_week_max_loss_usd`, `max_positions`, `max_gross_usd`) | the figures he would use live, in `paper-figures.json` under `arm` | D-032 item 9 |
-| Paper account balance | the planned live funding, in `paper-figures.json` under `paper_balance_usd` | D-032 item 9, Q2 |
+| Paper account balance | the paper account's existing balance, left at about its size and **not** reset to the planned live funding (the arming figures above do the limiting); the figure is in `paper-figures.json` under `paper_balance_usd` | the owner, 2026-12-23, in place of D-032 item 9's balance and Q2 |
 | sha256 of `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` in the front matter, written by the owner at acceptance (64 hex digits) | the owner |
 | Options level | exactly 2, on paper and live | QD-DEC-0005 item 6; the owner, 2026-12-19 |
 | R1 ceiling: the most seconds from a fill to its stop resting at the broker | `r1_protect_ceiling_s` in the front matter, written by the owner at acceptance (`null` until then; R1 is `UNKNOWN` while it is) | the owner |
