@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from quantdesk_research.registry import RecordKind, execution_differences, load_records, next_id, validate_repo
+from quantdesk_research.registry import (
+    RecordKind,
+    execution_differences,
+    explained_refusals,
+    load_records,
+    next_id,
+    refusal_explained,
+    validate_repo,
+)
 from quantdesk_research.registry.cli import main as registry_main
 from quantdesk_research.registry.forbidden import shingle_hashes
 
@@ -35,9 +43,11 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0002",
         "QD-DEC-0003",
         "QD-DEC-0004",
+        "QD-DEC-0005",
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
+        "QD-EXP-0004",
     }
     # The owner accepted QD-DEC-0001, QD-DEC-0003 and QD-EXP-0002 in writing on 2026-12-17, and QD-DEC-0004 and
     # QD-EXP-0003 on 2026-12-20; any other change of status must change this line too.
@@ -46,9 +56,11 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0002": "PROPOSED",
         "QD-DEC-0003": "ACCEPTED",
         "QD-DEC-0004": "ACCEPTED",
+        "QD-DEC-0005": "PROPOSED",
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
         "QD-EXP-0003": "ACCEPTED",
+        "QD-EXP-0004": "PROPOSED",
     }
 
 
@@ -196,7 +208,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0005"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0006"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
@@ -240,3 +252,216 @@ def test_dec_0001_registers_the_decision_changes_with_definition_and_reference(r
     dec = next(r for r in recs if r.id == "QD-DEC-0001")
     assert all(i["definition"] and "96b66c09" in i["reference"] for i in dec.meta["decision_changes"])
     assert not set(codes) & set(execution_differences(recs))
+
+
+def _refusal_repo(tmp_path: Path, status: str, extra: str, body: str) -> Path:
+    root = make_repo(tmp_path)
+    for n in range(1, 5):
+        rid = f"QD-DEC-{n:04d}"
+        put(root, "decisions", rid, DEC.format(id=rid, status="PROPOSED", extra="", body="x"))
+    put(root, "decisions", "QD-DEC-0005", DEC.format(id="QD-DEC-0005", status=status, extra=extra, body=body))
+    return root
+
+
+REFUSALS = (
+    "explained_refusals:\n  - code: MAX_POSITIONS\n    why: the owner's limit\n  - code: LATCH_DAY\n    why: a latch\n"
+)
+REFUSAL_ROWS = "| `MAX_POSITIONS` | the owner's limit |\n| `LATCH_DAY` | a latch |"
+
+
+def test_an_owner_limit_refusal_is_explained_and_a_defect_is_not(tmp_path: Path) -> None:
+    root = _refusal_repo(tmp_path, "ACCEPTED", REFUSALS, REFUSAL_ROWS)
+    assert codes(root) == []
+    records, _ = load_records(root)
+    table = explained_refusals(records)
+    assert table == {"MAX_POSITIONS", "LATCH_DAY"}
+    assert refusal_explained(["MAX_POSITIONS"], table)
+    assert refusal_explained(["LATCH_DAY", "MAX_POSITIONS"], table)
+    for defect in (["INTENT_INVALID"], ["MAX_POSITIONS", "ENV_MISMATCH"], ["max_positions"], ["UNKNOWN_CODE"], []):
+        assert not refusal_explained(defect, table), defect
+
+
+def test_refusals_explain_nothing_until_the_record_is_accepted(tmp_path: Path) -> None:
+    root = _refusal_repo(tmp_path, "PROPOSED", REFUSALS, REFUSAL_ROWS)
+    records, _ = load_records(root)
+    assert explained_refusals(records) == frozenset()
+    assert not refusal_explained(["MAX_POSITIONS"], explained_refusals(records))
+
+
+@pytest.mark.parametrize(
+    ("extra", "body"),
+    [
+        ("explained_refusals:\n  - code: max_positions\n    why: lower case\n", "| `max_positions` | x |"),
+        ("explained_refusals:\n  - code: MAX_POSITIONS\n    why: ''\n", "| `MAX_POSITIONS` | x |"),
+        (REFUSALS, "| `MAX_POSITIONS` | the owner's limit |"),  # LATCH_DAY has no row
+        ("explained_refusals: []\n", "x"),
+    ],
+)
+def test_a_bad_explained_refusal_entry_is_refused(tmp_path: Path, extra: str, body: str) -> None:
+    root = _refusal_repo(tmp_path, "ACCEPTED", extra, body)
+    assert "bad-explained-refusal" in codes(root)
+
+
+def test_dec_0005_lists_owner_limits_as_explained_and_no_defect_code(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    dec = next(r for r in records if r.id == "QD-DEC-0005")
+    listed = {i["code"] for i in dec.meta["explained_refusals"]}
+    assert {
+        "NOT_ARMED",
+        "ARM_EXPIRED",
+        "MAX_POSITIONS",
+        "SIZE_ZERO",
+        "LATCH_DAY",
+        "DISARMED_LATCH",
+        "OUTSIDE_ENTRY_WINDOW",
+    } <= listed
+    # one principle: a fault of QuantDesk or of anything it depends on is never explained, paper being treated as live
+    defects = {
+        "PAGE_LOST",
+        "PAGER_UNAVAILABLE",
+        "PREDECESSOR_PAGE_UNCLAIMED",
+        "ENTITLEMENT_LOST",
+        "DISARMED_ENTITLEMENT_LOST",
+        "BROKER_CLOCK_STALE",
+        "CALENDAR_STALE",
+        "CALENDAR_NOT_COVERED",
+        "LATCH_UNREADABLE",
+        "INTENT_INVALID",
+        "ENV_MISMATCH",
+        "ACCOUNT_MISMATCH",
+        "ACCOUNT_UNVERIFIED",
+        "JOURNAL_FAILURE",
+        "JOURNAL_ACCOUNT_MISMATCH",
+        "RECONCILE_UNCLEAN",
+        "LATCH_UNPROTECTED",
+        "SEND_FAILED",
+        "KILL_UNREADABLE",
+        # a code with any emission site that is a fault is unexplained (2026-12-19 audit): market-data's errors and
+        # data faults reach these
+        "MARKET_WIDE_HALT",
+        "KILL_1",
+        "HALTED",
+        "QUOTE_MISSING",
+        "QUOTE_STALE",
+        "QUOTE_NOT_USABLE",
+        "QUOTE_BEFORE_OPEN",
+        "QUOTE_FUTURE_DATED",
+        # not owner-set: execution's own orders-per-minute constant (risk/limits.py), reached by a send loop too
+        "ORDER_RATE",
+        # OWNER is execution's fallback for a code it does not know (gateway.py:638, outbox/journal.py:124), and the
+        # owner's api disarm never reaches execution's journal: the owner's disarm is read from the api's audit rows
+        "DISARMED_OWNER",
+    }
+    assert not listed & defects
+    # every explained code names its emission sites in the record's table
+    for code in listed:
+        row = next(line for line in dec.body.splitlines() if line.startswith(f"| `{code}` |"))
+        assert ".py:" in row, code
+
+
+SHA = "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("status", "value", "bad"),
+    [
+        ("PROPOSED", "null", False),
+        ("ACCEPTED", f"'{SHA}'", False),
+        ("ACCEPTED", "null", True),  # accepted with no hash: the figures are not named
+        ("PROPOSED", "'abc'", True),
+        ("PROPOSED", f"'{SHA.upper()}'", True),
+        ("PROPOSED", "12", True),
+    ],
+)
+def test_paper_figures_sha256_is_a_hash_and_set_before_acceptance(
+    tmp_path: Path, status: str, value: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    put(
+        root,
+        "experiments",
+        "QD-EXP-0001",
+        EXP.format(id="QD-EXP-0001", extra=f"decision: QD-DEC-0001\npaper_figures_sha256: {value}\n").replace(
+            "status: PROPOSED", f"status: {status}"
+        ),
+    )
+    assert ("bad-paper-figures-sha256" in codes(root)) is bad
+
+
+def test_qd_exp_0004_names_its_figures_only_by_a_hash_unset_while_proposed(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "paper_figures_sha256" in rec.meta
+    assert (rec.meta["paper_figures_sha256"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+    assert "nonce" in rec.body
+
+
+def test_qd_exp_0004_without_paper_figures_sha256_is_refused(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 5):  # ids in sequence up to QD-EXP-0004
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    assert "bad-paper-figures-sha256" in codes(root)
+
+
+@pytest.mark.parametrize(
+    ("line", "bad"),
+    [
+        ("live_from: null\n", False),  # open-ended until the owner's swap
+        ('live_from: "2027-01-11"\n', False),
+        ("", True),  # the key is required
+        ('live_from: "2026-12-22"\n', True),  # before the first paper session
+        ('live_from: "soon"\n', True),
+        ("live_from: 12\n", True),
+    ],
+)
+def test_qd_exp_0004_live_from_closes_the_paper_window_only_with_a_date_after_its_first_session(
+    tmp_path: Path, line: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\n{line}'
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=extra))
+    assert ("bad-live-from" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_live_from_null_until_the_swap(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "live_from" in rec.meta and rec.meta["live_from"] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "status", "bad"),
+    [
+        ("r1_protect_ceiling_s: null\n", "PROPOSED", False),  # the owner's, null until he accepts
+        ("r1_protect_ceiling_s: null\n", "ACCEPTED", True),
+        ("r1_protect_ceiling_s: 45\n", "PROPOSED", False),
+        ("r1_protect_ceiling_s: 7.5\n", "PROPOSED", False),
+        ("", "PROPOSED", True),  # the key is required
+        ("r1_protect_ceiling_s: 0\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: -3\n", "PROPOSED", True),
+        ("r1_protect_ceiling_s: true\n", "PROPOSED", True),
+        ('r1_protect_ceiling_s: "45"\n', "PROPOSED", True),
+    ],
+)
+def test_qd_exp_0004_r1_protect_ceiling_s_is_the_owner_s_positive_number_set_at_acceptance(
+    tmp_path: Path, line: str, status: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n{line}'
+    doc = EXP.format(id="QD-EXP-0004", extra=extra).replace("status: PROPOSED", f"status: {status}")
+    put(root, "experiments", "QD-EXP-0004", doc)
+    assert ("bad-r1-ceiling" in codes(root)) is bad
+
+
+def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0004")
+    assert "r1_protect_ceiling_s" in rec.meta and rec.meta["r1_protect_ceiling_s"] is None

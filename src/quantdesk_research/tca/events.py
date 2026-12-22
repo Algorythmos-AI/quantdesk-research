@@ -5,6 +5,7 @@ Inputs (documents validated against the vendored core schemas, pinned by `core_s
   order_event   `quantdesk/order_event@1`, from the gateway's journal. It carries cumulative `qty_filled` and
                 `avg_price`, a `seq`, and the broker's answer as a JSON string in `raw` (never read here).
   intent        `quantdesk/intent@1`: symbol, side, quantity, and `risk.decision_price` and `risk.decision_ts`.
+  Only the live account's rows are read (quantdesk_research.accounts, D-032): paper rows are refused, never analysed.
   arrival       `{"intent_id", "bid", "ask"}`: the quote when the order arrived, from market-data's recorder. It is
                 optional; without it the arrival metrics are null and counted as missing.
 
@@ -89,16 +90,24 @@ def normalise(
     arrivals: Iterable[Mapping[str, Any]] = (),
 ) -> tuple[list[OrderEvent], int]:
     """(analysis events, count of order events whose intent is unknown or not an analysed kind)."""
+    from quantdesk_research.accounts import require_live  # here: accounts imports EventError from this module
+
+    intents, events = list(intents), list(events)
+    for doc in intents:
+        _check("intent", doc)
+    for doc in events:
+        _check("order_event", doc)
+    # D-032: only the live account's rows are live evidence. A day of paper rows is refused whole (NotLiveEvidence),
+    # and a day that mixes accounts, or an event whose intent is another account's, cannot be read.
+    require_live([*events, *intents])
     by_intent: dict[str, Mapping[str, Any]] = {}
     for i in intents:
-        _check("intent", i)
         by_intent[i["intent_id"]] = i
     quotes: dict[str, tuple[Decimal | None, Decimal | None]] = {}
     for a in arrivals:
         quotes[str(a["intent_id"])] = (_dec(a.get("bid")), _dec(a.get("ask")))
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for e in events:
-        _check("order_event", e)
         groups[e["intent_id"]].append(e)
 
     out: list[OrderEvent] = []
