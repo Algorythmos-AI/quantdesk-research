@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from importlib import resources
 from pathlib import Path
@@ -192,6 +193,8 @@ def test_a_registry_with_no_readable_window_refuses(tmp_path: Path, repo_root: P
     shutil.copytree(repo_root / "registry", root / "registry")
     p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
     p.write_text(p.read_text().replace('first_session: "2026-12-23"', 'first_session: "someday"', 1))
+    old = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"  # neither record names a start
+    old.write_text(re.sub(r"(?m)^superseded_from: .*$", "superseded_from: null", old.read_text(), count=1))
     assert job(data, out, root, "tca", "2026-12-22") == 4
 
 
