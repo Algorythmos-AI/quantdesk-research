@@ -98,7 +98,8 @@ live account's rules); none of it is claimed here.
    rows) that is still in force over the entry window cannot be matched either way: the session is at best
    `insufficient`, never `not_armed`. When the audit rows were not staged, or cannot be
    read, the session is at best `insufficient` (an input is missing), never `not_armed`.
-   **Disarms.** Every disarm in execution's journal is execution's own, with its `reason_code` (core's
+   **Disarms.** Every disarm in execution's journal but its first line (below) is execution's own, with its
+   `reason_code` (core's
    `DisarmReason`; a code it does not know is written as `OWNER`). Disarms are read over the same span as arms:
    from the previous full session's close to this session's close, in New York time, by the staged calendar (so the
    evening, weekend, holiday or half-day afternoon before the session is the session's; one after its close, the
@@ -134,6 +135,21 @@ live account's rules); none of it is claimed here.
    refusal is explained only when the owner's own disarm is the latest arm or disarm row before it; with none
    (a restore refused after a restart, or the rows not staged) it is unexplained. `DISARMED_OWNER` is never
    explained (QD-DEC-0005): `OWNER` is execution's fallback for a code it does not know.
+   **The journal's first line is not a disarm of the session.** Execution's `init` starts every new journal with one
+   line, a disarm with reason `OWNER`, so that a new journal is never armed. It is no act of the gateway's: nothing
+   was armed, `init` sends no page, and the api is not told. That one line is left out of every rule of this record
+   that reads a disarm (this rule, R4 and R5, so no `DISARMED_OWNER` page is asked for it). It is left out only when
+   all of these hold; otherwise it is read as any other disarm:
+   - it is the first record of execution's staged arm and disarm records, which are staged whole and in the
+     journal's order;
+   - it holds exactly what the evening command stages of the line `init` writes: type `disarm`, reason `OWNER`, and
+     a time in UTC written with `+00:00`, and no other field;
+   - the staged evidence says the journal's hash chain verified from its first line. The line's account and actor are
+     not staged, so they are not compared; the chain is what shows the line was not edited once another followed it.
+
+   Nothing else is left out. Every other disarm stays a fault as written above: a later one with reason `OWNER`, a
+   copy of the first line anywhere after it, a first record that differs in any way, and one the api's audit rows
+   show execution sent.
 3. Sessions are scored in order, once each; a result is written once and never replaced; a later session is refused
    while an earlier full session has no result, as in QD-EXP-0003 rule 4. A half day or a closed day is not a full
    session: it is never waited for. From QD-EXP-0003's `superseded_from` on,
