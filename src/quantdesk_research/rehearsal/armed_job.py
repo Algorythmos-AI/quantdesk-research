@@ -37,6 +37,7 @@ from quantdesk_research.rehearsal.armed import (
     ArmedError,
     Diff,
     Span,
+    after_first_line,
     arming,
     cascade,
     disarms,
@@ -138,8 +139,9 @@ def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str,
         audit = _lines(base / "api-audit.jsonl") if (base / "api-audit.jsonl").is_file() else None
     except (OSError, ValueError):
         audit = None
-    control = [*control, *api_execution_disarms(audit, control, span)]
     ev = _evidence(base)
+    control = after_first_line(control, ev)
+    control = [*control, *api_execution_disarms(audit, control, span)]
     version = manifest.get("execution_version") if isinstance(manifest, dict) else None
     checks, _ = robustness_checks(
         [o for o in orders if isinstance(o, dict)],
@@ -265,7 +267,7 @@ def score(
         manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
         cal_doc = json.loads((base / "calendar.json").read_text(encoding="utf-8"))
         cal = read_calendar(cal_doc, day)
-        control = _lines(base / "execution-control.jsonl")
+        control = after_first_line(_lines(base / "execution-control.jsonl"), _evidence(base))
         orders = _lines(base / "execution-orders.jsonl")
         cplans = _lines(base / "clone-plans.jsonl")
         lplans = _lines(base / "lab-plans.jsonl") if (base / "lab-plans.jsonl").is_file() else None
