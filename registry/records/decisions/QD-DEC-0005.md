@@ -1,7 +1,7 @@
 ---
 id: QD-DEC-0005
 title: Execution verifies the broker account at start and sends nothing until it does
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-19"
 explained_refusals:
 - code: NOT_ARMED

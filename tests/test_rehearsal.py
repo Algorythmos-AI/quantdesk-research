@@ -4,6 +4,7 @@ the `rehearsal` command. The QuantDesk lines below have the shape the clone's ow
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import re
@@ -209,10 +210,12 @@ def put(
 
 
 def accepted(tmp_path: Path, repo_root: Path, status: str = "ACCEPTED", **front: str) -> Path:
-    """A copy of the registry with QD-EXP-0003 accepted by the owner (the real record is never edited here)."""
+    """A copy of the registry with QD-EXP-0003 accepted by the owner and not superseded, whatever the real record says
+    (the real record is never edited here)."""
     root = tmp_path / "root"
     if not root.exists():
         shutil.copytree(repo_root / "registry", root / "registry")
+        front = {"superseded_by": "null", "superseded_from": "null", **front}
     p = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"
     text = re.sub(r"^status: \w+$", f"status: {status}", p.read_text(), count=1, flags=re.M)
     for k, v in front.items():
@@ -556,7 +559,10 @@ def test_the_real_record_carries_the_figures_the_scorer_is_tested_with(repo_root
 
     records, _ = load_records(repo_root)
     rec = next(r for r in records if r.id == "QD-EXP-0003")
-    assert figures(rec.meta, "ACCEPTED") == FIG  # the owner's figures as proposed; ACCEPTED is the owner's to set
+    # the owner's figures as accepted; the superseding record and its first session are his to write, with QD-EXP-0004
+    got = figures(rec.meta, "ACCEPTED")
+    assert (got.superseded_by, got.superseded_from) in ((None, None), ("QD-EXP-0004", dt.date(2026, 12, 24)))
+    assert dataclasses.replace(got, superseded_by=None, superseded_from=None) == FIG
 
 
 # ---------------------------------------------------------------- the session verdict
@@ -1195,7 +1201,9 @@ def test_supersession_needs_the_superseding_record_accepted(
     tmp_path: Path, repo_root: Path, status: str | None, code: int
 ) -> None:
     root = accepted(tmp_path, repo_root, superseded_by="QD-EXP-0004", superseded_from='"2026-12-22"')
-    if status is not None:
+    if status is None:  # the record QD-EXP-0003 names is not in the registry
+        (root / "registry" / "records" / "experiments" / "QD-EXP-0004.md").unlink()
+    else:
         superseding(root, status)
     data, out = tmp_path / "in", tmp_path / "out"
     for d in (DAY, dt.date(2026, 12, 22)):

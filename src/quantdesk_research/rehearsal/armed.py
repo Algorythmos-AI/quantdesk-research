@@ -173,12 +173,38 @@ def armed_at(records: Sequence[Any], t: dt.datetime) -> bool:
 LOSS_LATCH = "LATCH"
 
 
+# The time as execution's `init` writes it (core clock.to_utc_iso): UTC with an explicit +00:00 offset.
+INIT_TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?\+00:00")
+
+
+def after_first_line(records: Sequence[Any], evidence: Mapping[str, Any] | None) -> list[Any]:
+    """Execution's staged control records without the line that started its journal (QD-EXP-0004 rule 2). `init`
+    starts every journal with a disarm, reason OWNER, so that a new journal is never armed (execution
+    outbox/journal.py `create`, the one writer of a first line); it is no act of the gateway's, sends no page and is
+    not sent to the api. Only the first record is taken out, and only when it is what the evening command stages of
+    that line, field for field, and the journal's hash chain verified (`journal_chain_ok`: the chain starts at the
+    journal's start and no line before the last was edited). Anything else is left in, and read as every disarm is."""
+    rows = list(records)
+    if not rows or not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
+        return rows
+    first = rows[0]
+    if not isinstance(first, Mapping) or set(first) != {"type", "ts", "reason_code"}:
+        return rows
+    ts = first["ts"]
+    if first["type"] != "disarm" or first["reason_code"] != "OWNER":
+        return rows
+    if not isinstance(ts, str) or INIT_TS.fullmatch(ts) is None or _utc(ts) is None:
+        return rows
+    return rows[1:]
+
+
 def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
     """`fault` when execution disarmed itself at any time of the session's span (the previous session's close to this
     session's close, so the evening, weekend or holiday before it is read, as its arms are) for anything but a loss
     latch (`latch_loss`), `none` otherwise. Every disarm in execution's journal is execution's own (gateway.disarm,
     actor execution; a code it does not know is written as OWNER): the owner's disarm through the api is never there.
-    A disarm with no reason_code is a fault."""
+    A disarm with no reason_code is a fault. The line that started the journal is taken out before this
+    (`after_first_line`)."""
     for r in records:
         if not isinstance(r, Mapping) or r.get("type") != "disarm":
             continue
@@ -245,10 +271,10 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
 # Execution builds that include quantdesk-execution #48 (merged as 455a27be5427bfe58bc02c8213913642393f6121), the
 # build that refuses an unreadable latch as LATCH_UNREADABLE, never as a loss latch. A build is named by the image
 # digest its running container was started from (`sha256:<hex>`, staged by infra #141): health's `version` is the
-# package version, the same on every build, and a commit never names what ran. Empty until the owner, at acceptance,
-# adds the digest of execution's main image of the release that carries 455a27b (execution #49); until then no latch
-# code is explained and a LATCH disarm is a fault.
-LATCH_BUILDS: frozenset[str] = frozenset()
+# package version, the same on every build, and a commit never names what ran. It holds the digest of execution's main
+# image built from 06194b5 (execution #54), which carries 455a27b. On any other build no latch code is explained and a
+# LATCH disarm is a fault.
+LATCH_BUILDS: frozenset[str] = frozenset({"sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"})
 
 
 def explained_at(
@@ -431,9 +457,9 @@ def verdict(
 # ---- R1 to R5 (infra design section 19.2), from execution #47's evidence ---------------------------------------------
 
 # Execution builds (image digests, as `LATCH_BUILDS`) that write eod/<date>.json every run (execution #47, PR 7b).
-# Empty until the owner, at acceptance, adds the digest of execution's main image of the release that carries #47;
-# until then a missing end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
-EVIDENCE_BUILDS: frozenset[str] = frozenset()
+# It holds the digest of execution's main image built from 06194b5 (execution #54), which carries #47 (e475458). On any
+# other build a missing end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
+EVIDENCE_BUILDS: frozenset[str] = frozenset({"sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"})
 
 LEG_RE = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 # A stop is working (resting) in these broker statuses (execution broker/statuses.py RESTING); a `held` OTO leg is not.

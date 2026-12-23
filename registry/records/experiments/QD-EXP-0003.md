@@ -12,8 +12,8 @@ min_matched_entries: 5
 fail_after_failed_sessions: 3
 fail_after_full_sessions: 20
 explain_with_decision_changes: true
-superseded_by: null
-superseded_from: null
+superseded_by: QD-EXP-0004
+superseded_from: "2026-12-24"
 ---
 
 ## Figures for the owner

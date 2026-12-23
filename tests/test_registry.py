@@ -44,6 +44,7 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0003",
         "QD-DEC-0004",
         "QD-DEC-0005",
+        "QD-DEC-0006",
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
@@ -56,11 +57,12 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0002": "PROPOSED",
         "QD-DEC-0003": "ACCEPTED",
         "QD-DEC-0004": "ACCEPTED",
-        "QD-DEC-0005": "PROPOSED",
+        "QD-DEC-0005": "ACCEPTED",
+        "QD-DEC-0006": "PROPOSED",
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
         "QD-EXP-0003": "ACCEPTED",
-        "QD-EXP-0004": "PROPOSED",
+        "QD-EXP-0004": "ACCEPTED",
     }
 
 
@@ -208,7 +210,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0006"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0007"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
@@ -464,4 +466,5 @@ def test_qd_exp_0004_r1_protect_ceiling_s_is_the_owner_s_positive_number_set_at_
 def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(repo_root: Path) -> None:
     records, _ = load_records(repo_root)
     rec = next(r for r in records if r.id == "QD-EXP-0004")
-    assert "r1_protect_ceiling_s" in rec.meta and rec.meta["r1_protect_ceiling_s"] is None
+    assert "r1_protect_ceiling_s" in rec.meta
+    assert (rec.meta["r1_protect_ceiling_s"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
