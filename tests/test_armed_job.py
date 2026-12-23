@@ -1141,7 +1141,10 @@ def test_a_rejection_of_a_protect_exit_or_flatten_leg_is_unexplained_whatever_it
     assert [r["status"] for r in result(tmp_path)["refusals"]] == ["unexplained"]
 
 
-def test_latch_builds_hold_only_image_digests() -> None:
-    """The owner adds, at acceptance, the digest of execution's main image of the release that carries #48 (455a27b);
-    a commit or a package version never names the running build, so it is never a latch build."""
-    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", b) for b in armed.LATCH_BUILDS)
+@pytest.mark.parametrize("name", ["LATCH_BUILDS", "EVIDENCE_BUILDS"])
+def test_known_builds_hold_only_image_digests(name: str) -> None:
+    """Each holds the digest of execution's main image of the release that carries #47 and #48; a commit or a package
+    version never names the running build, so it is never a known build."""
+    builds = getattr(armed, name)
+    assert builds
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", b) for b in builds)

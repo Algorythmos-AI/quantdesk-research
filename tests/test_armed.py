@@ -478,10 +478,10 @@ def test_latch_codes_are_explained_only_on_a_build_with_48(
     assert refusal_status(["MAX_POSITIONS"], ex, complete=True) == "explained"
 
 
-def test_no_build_is_known_to_include_48_yet() -> None:
-    from quantdesk_research.rehearsal.armed import LATCH_BUILDS
+def test_both_known_build_sets_name_the_same_execution_image() -> None:
+    from quantdesk_research.rehearsal.armed import EVIDENCE_BUILDS, LATCH_BUILDS
 
-    assert frozenset() == LATCH_BUILDS
+    assert LATCH_BUILDS == EVIDENCE_BUILDS
 
 
 # ---- disarms ---------------------------------------------------------------------------------------------------------

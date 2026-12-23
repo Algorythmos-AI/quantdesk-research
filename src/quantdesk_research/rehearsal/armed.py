@@ -271,10 +271,10 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
 # Execution builds that include quantdesk-execution #48 (merged as 455a27be5427bfe58bc02c8213913642393f6121), the
 # build that refuses an unreadable latch as LATCH_UNREADABLE, never as a loss latch. A build is named by the image
 # digest its running container was started from (`sha256:<hex>`, staged by infra #141): health's `version` is the
-# package version, the same on every build, and a commit never names what ran. Empty until the owner, at acceptance,
-# adds the digest of execution's main image of the release that carries 455a27b (execution #49); until then no latch
-# code is explained and a LATCH disarm is a fault.
-LATCH_BUILDS: frozenset[str] = frozenset()
+# package version, the same on every build, and a commit never names what ran. It holds the digest of execution's main
+# image built from 06194b5 (execution #54), which carries 455a27b. On any other build no latch code is explained and a
+# LATCH disarm is a fault.
+LATCH_BUILDS: frozenset[str] = frozenset({"sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"})
 
 
 def explained_at(
@@ -457,9 +457,9 @@ def verdict(
 # ---- R1 to R5 (infra design section 19.2), from execution #47's evidence ---------------------------------------------
 
 # Execution builds (image digests, as `LATCH_BUILDS`) that write eod/<date>.json every run (execution #47, PR 7b).
-# Empty until the owner, at acceptance, adds the digest of execution's main image of the release that carries #47;
-# until then a missing end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
-EVIDENCE_BUILDS: frozenset[str] = frozenset()
+# It holds the digest of execution's main image built from 06194b5 (execution #54), which carries #47 (e475458). On any
+# other build a missing end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
+EVIDENCE_BUILDS: frozenset[str] = frozenset({"sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"})
 
 LEG_RE = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 # A stop is working (resting) in these broker statuses (execution broker/statuses.py RESTING); a `held` OTO leg is not.
