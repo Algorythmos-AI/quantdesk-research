@@ -561,7 +561,7 @@ def test_the_real_record_carries_the_figures_the_scorer_is_tested_with(repo_root
     rec = next(r for r in records if r.id == "QD-EXP-0003")
     # the owner's figures as accepted; the superseding record and its first session are his to write, with QD-EXP-0004
     got = figures(rec.meta, "ACCEPTED")
-    assert (got.superseded_by, got.superseded_from) in ((None, None), ("QD-EXP-0004", dt.date(2026, 12, 23)))
+    assert (got.superseded_by, got.superseded_from) in ((None, None), ("QD-EXP-0004", dt.date(2026, 12, 24)))
     assert dataclasses.replace(got, superseded_by=None, superseded_from=None) == FIG
 
 

@@ -57,12 +57,12 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0002": "PROPOSED",
         "QD-DEC-0003": "ACCEPTED",
         "QD-DEC-0004": "ACCEPTED",
-        "QD-DEC-0005": "PROPOSED",
+        "QD-DEC-0005": "ACCEPTED",
         "QD-DEC-0006": "PROPOSED",
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
         "QD-EXP-0003": "ACCEPTED",
-        "QD-EXP-0004": "PROPOSED",
+        "QD-EXP-0004": "ACCEPTED",
     }
 
 

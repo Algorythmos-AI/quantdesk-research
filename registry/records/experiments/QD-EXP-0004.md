@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0004
 title: Armed paper sessions of the Options Clone on the owner's own Alpaca paper account, against the paper desk
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-19"
 decision: QD-DEC-0001
 hypotheses: []
@@ -9,9 +9,9 @@ engine: options_clone
 first_session: "2026-12-23"
 superseded_by: null
 superseded_from: null
-paper_figures_sha256: null
+paper_figures_sha256: "0940776922f1e2a4472a3b87a082e75a47eb329830eb1fcd7fdb7b6ef6dd0ce3"
 live_from: null
-r1_protect_ceiling_s: null
+r1_protect_ceiling_s: 10
 ---
 
 ## Figures for the owner
@@ -27,7 +27,7 @@ the registry refuses this record ACCEPTED with it `null`.
 
 | Figure | Value | Source |
 |---|---|---|
-| First armed paper session | 2026-12-23 if the safety gates pass before it; otherwise 2026-12-28 | D-032 item 10, Q10; the owner, 2026-12-23 |
+| First armed paper session | 2026-12-24 (a half day, not scored) if the safety gates pass before it; first scored session 2026-12-28 | D-032 item 10, Q10; the owner, 2026-12-24 |
 | Last session | the session before the swap to live (D-032 item 8, design section 13) | D-032 |
 | Engine armed | `options_clone` (the only engine with a paper-desk comparison) | the owner confirms |
 | Arming figures (every field of the arm form that holds a figure: `budgets[].usd` per engine, `per_trade_max_loss_usd`, `per_day_max_loss_usd`, `per_week_max_loss_usd`, `max_positions`, `max_gross_usd`) | the figures he would use live, in `paper-figures.json` under `arm` | D-032 item 9 |
@@ -43,10 +43,10 @@ page stops entries) and QD-DEC-0005 (execution verifies the broker account befor
 level is exactly 2). D-032 (infra `docs/decisions/D-032-paper-account.md`) is the owner's decision to trade the paper
 account.
 
-**It supersedes QD-EXP-0003 from 2026-12-23.** An armed session is not a disarmed rehearsal: from the first armed
+**It supersedes QD-EXP-0003 from 2026-12-24.** An armed session is not a disarmed rehearsal: from the first armed
 session QD-EXP-0003 scores nothing more. When the owner accepts this record, QD-EXP-0003's front matter is set to
-`superseded_by: QD-EXP-0004` and `superseded_from: "2026-12-23"` in the same commit, so QD-EXP-0003 writes its
-closing report on 2026-12-23 instead of scoring armed days as `insufficient`.
+`superseded_by: QD-EXP-0004` and `superseded_from: "2026-12-24"` in the same commit, so QD-EXP-0003 writes its
+closing report on 2026-12-28, the first full session from that date, instead of scoring armed days as `insufficient`.
 
 ## Question
 
