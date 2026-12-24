@@ -1,0 +1,457 @@
+"""QD-EXP-0004's scorer read against a night the system arms by itself under the owner's standing grant.
+
+Each test names what the scorer should say about such a night. The ones that describe a wanted behaviour the scorer
+does not have yet fail today and are left failing; the ones beside them pin what must keep holding once it does.
+Every staged row here is made up for the test (placeholders on 23 December 2026): no recorded session is read.
+A field, value or code that does not exist yet is marked PROPOSED NAME where it is first written.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from quantdesk_research.rehearsal import armed, armed_job
+from quantdesk_research.rehearsal.session import explanation
+from tests import test_armed_job as T
+from tests.test_rehearsal import gates, lab_entry, line, qd_signal, tail
+
+R = Path(T.__file__).resolve().parents[1]
+CLEAN = T.EVIDENCE_CLEAN
+STAGED_CHECKS = armed_job.robustness_staged  # R1 to R5 as the scorer itself reads them from the staged evidence
+
+
+def night(tmp: Path, mp: pytest.MonkeyPatch, **kw: Any) -> tuple[int, dict[str, Any]]:
+    """One staged day scored with R1 to R5 read from the staged evidence (no check is replaced): the good day of
+    `test_armed_probes` unless `kw` says otherwise. Returns the command's exit code and the result it wrote."""
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
+    T.stage(tmp / "in", **{"orders": T.protected_day(), "evidence": CLEAN, **kw})
+    code = T.go(tmp, T.registry(tmp, R))
+    return code, T.result(tmp)
+
+
+def restage(base: Path, name: str, rows: list[Any]) -> None:
+    """Rewrite one staged file and its count in the manifest, as the host script would have staged it."""
+    (base / name).write_text(T.jl(rows))
+    m = json.loads((base / "manifest.json").read_text())
+    m["counts"][name] = len(rows)
+    (base / "manifest.json").write_text(json.dumps(m) + "\n")
+
+
+def staged(base: Path, name: str) -> list[Any]:
+    return [json.loads(x) for x in (base / name).read_text().splitlines() if x.strip()]
+
+
+# ---- 1. an arming the machine job made under the owner's standing grant ---------------------------------------------
+
+GRANT_SEQ = 41
+# The owner's standing yes as the api's audit log holds it (given once, days before the span the rows are staged for).
+GRANT: dict[str, Any] = {
+    "action": "standing_grant",  # PROPOSED NAME: the host script stages only `arm` and `disarm` rows today
+    "ts": "2026-12-21T22:15:03.120000Z",
+    "actor_kind": "owner",
+    "reason": None,
+    "env": "paper",
+    "seq": GRANT_SEQ,  # PROPOSED NAME: the audit row's own number, so an arm row can name it
+}
+# The arm the machine job made on the night: the same record execution journaled (T.ARM), by another actor.
+AUTO_ARM: dict[str, Any] = {
+    "action": "arm",
+    "ts": "2026-12-23T14:00:00.734512Z",
+    "actor_kind": "auto",  # PROPOSED NAME: the host script stages this actor as `unknown` today
+    "reason": None,
+    "issued_at": "2026-12-23T14:00:00Z",
+    "env": "paper",
+    "grant_seq": GRANT_SEQ,  # PROPOSED NAME: the grant row this arming was made under
+}
+REVOKE: dict[str, Any] = {
+    "action": "standing_revoke",  # PROPOSED NAME (staged): the owner took the grant back
+    "ts": "2026-12-22T23:40:10.500000Z",
+    "actor_kind": "owner",
+    "reason": None,
+    "env": "paper",
+    "grant_seq": GRANT_SEQ,
+}
+
+
+def test_the_same_night_armed_by_the_owner_by_hand_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control for the tests below: nothing differs from them but the api's audit rows."""
+    code, doc = night(tmp_path, monkeypatch)
+    assert (code, doc["verdict"], doc.get("disarm")) == (0, "pass", None)
+    assert set(doc["checks"].values()) == {"PASS"}
+
+
+def test_an_automatic_arm_under_the_owners_staged_grant_is_a_legitimate_arming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: the grant row is staged, the arm row names it, execution took that arm on paper: the night is scored as
+    an armed session like any other (here every check passes and both desks match, so `pass`), with no disarm fault."""
+    code, doc = night(tmp_path, monkeypatch, audit=[GRANT, AUTO_ARM])
+    assert doc.get("disarm") is None
+    assert doc.get("armed") == "armed"
+    assert (code, doc["verdict"]) == (0, "pass")
+
+
+@pytest.mark.parametrize(
+    "audit",
+    [
+        pytest.param([{**AUTO_ARM, "actor_kind": "unknown"}], id="as the host script stages the row today"),
+        pytest.param([AUTO_ARM], id="no grant row staged"),
+        pytest.param([GRANT, {**AUTO_ARM, "grant_seq": GRANT_SEQ - 1}], id="the arm names a row that is not staged"),
+        pytest.param([GRANT, {k: v for k, v in AUTO_ARM.items() if k != "grant_seq"}], id="the arm names no grant"),
+        pytest.param([{**GRANT, "actor_kind": "unknown"}, AUTO_ARM], id="the grant is not the owner's"),
+        pytest.param([{**GRANT, "actor_kind": "auto"}, AUTO_ARM], id="the machine granted itself"),
+        pytest.param([{**GRANT, "env": "live"}, AUTO_ARM], id="the grant is for another env"),
+        pytest.param([GRANT, REVOKE, AUTO_ARM], id="the owner revoked the grant before the arm"),
+    ],
+)
+def test_an_automatic_arm_without_a_valid_grant_reference_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+) -> None:
+    """Passes today and must keep passing: an arm that is not the owner's and names no valid grant of his is a fault.
+    (The env and the revoke cases are this file's own reading of "valid"; the brief names only the reference.)"""
+    code, doc = night(tmp_path, monkeypatch, audit=audit)
+    assert (code, doc["verdict"]) == (1, "fail")
+
+
+# ---- 2. more than one accepted execution build -------------------------------------------------------------------------
+
+D_NEW = "sha256:" + "5" * 64  # a later execution image, added beside the one the source lists
+D_UNLISTED = "sha256:" + "6" * 64
+
+
+def on_build(tmp: Path, mp: pytest.MonkeyPatch, version: str, builds: frozenset[str]) -> tuple[str, str, str]:
+    """A good day (R5 is read only on a known build) and a latch refusal (explained only on a known build), both on
+    `version` with `builds` as both known-build sets: (the good day's verdict, its R5, the refusal's status)."""
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", builds)
+    mp.setattr(armed_job, "LATCH_BUILDS", builds)
+    T.stage(tmp / "good" / "in", orders=T.protected_day(), evidence=CLEAN, execution_version=version)
+    T.go(tmp / "good", T.registry(tmp / "good", R), STAGED_CHECKS, mp)
+    good = T.result(tmp / "good")
+    T.stage(
+        tmp / "latch" / "in",
+        orders=T.refused(["DISARMED_LATCH", "LATCH_DAY"]),
+        cplan=T.REFUSED_PLAN,
+        execution_version=version,
+    )
+    T.go(tmp / "latch", T.registry(tmp / "latch", R), T.all_pass, mp)
+    (refusal,) = T.result(tmp / "latch")["refusals"]
+    return str(good["verdict"]), str(good["checks"]["R5"]), str(refusal["status"])
+
+
+def test_a_second_execution_build_is_added_without_removing_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mechanism as found: each known-build list is a set, so a build is added beside the ones already there.
+    With the shipped digests plus one more, a session on any of them is honoured; one on a build not listed is not."""
+    assert isinstance(armed.LATCH_BUILDS, frozenset) and isinstance(armed.EVIDENCE_BUILDS, frozenset)
+    shipped = sorted(armed.LATCH_BUILDS | armed.EVIDENCE_BUILDS)
+    both = frozenset({*shipped, D_NEW})
+    assert len(both) == len(shipped) + 1
+    for n, version in enumerate([*shipped, D_NEW]):
+        assert on_build(tmp_path / f"listed{n}", monkeypatch, version, both) == ("pass", "PASS", "explained")
+    assert on_build(tmp_path / "unlisted", monkeypatch, D_UNLISTED, both) == ("insufficient", "UNKNOWN", "unexplained")
+
+
+# ---- 3. a signal the clone refused for a quote too old ----------------------------------------------------------------
+
+CHANGES = {"quote_max_age": "x"}
+STALE = "QUOTE_STALE"  # market-data's quality code for a quote older than its limit (quality.py)
+
+
+def miss(armed_night: bool, reason: str, **fields: Any) -> dict[str, Any]:
+    """A signal whose nearest contract was refused for `reason`, as the clone logs it: armed (only `contract` failed)
+    or not armed (`off` for not-armed first, as QD-EXP-0003's days were)."""
+    if armed_night:
+        return qd_signal(
+            failed=["contract"],
+            why=None,
+            reason="no-contract",
+            gates=gates(off={"ok": True, "value": None}),
+            contract_miss={"reason": reason, **fields},
+        )
+    return qd_signal(failed=["off", "contract"], gates=gates(), contract_miss={"reason": reason, **fields})
+
+
+@pytest.mark.parametrize("armed_night", [True, False])
+def test_todays_stale_quote_reason_is_explained_up_to_60_seconds(armed_night: bool) -> None:
+    """The control: the reason the scorer knows, in both shapes, at the paper desk's limit and just over it."""
+    assert explanation(miss(armed_night, "stale-quote", age_s=45.0), CHANGES) == ["quote_max_age"]
+    assert explanation(miss(armed_night, "stale-quote", age_s=60), CHANGES) == ["quote_max_age"]
+    assert explanation(miss(armed_night, "stale-quote", age_s=60.5), CHANGES) is None
+
+
+def test_what_the_clone_writes_today_for_an_old_quote_is_not_explained() -> None:
+    """`quote-not-usable` with no code and no age (the clone's line today) says nothing of why: never explained."""
+    assert explanation(miss(True, "quote-not-usable"), CHANGES) is None
+
+
+@pytest.mark.parametrize("armed_night", [True, False])
+@pytest.mark.parametrize("age", [0.4, 45.0, 60, 60.0])
+def test_a_refusal_carrying_the_stale_code_and_an_age_of_at_most_60_seconds_is_explained(
+    armed_night: bool, age: float
+) -> None:
+    """Wanted: the refusal names market-data's stale code and the quote's age; at most 60 s is `quote_max_age`."""
+    sig = miss(
+        armed_night,
+        "quote-not-usable",
+        codes=[STALE],  # PROPOSED NAME: `contract_miss.codes`, market-data's quality codes of the refused quote
+        age_s=age,  # PROPOSED NAME on this reason: today only `stale-quote` carries an age
+    )
+    assert explanation(sig, CHANGES) == ["quote_max_age"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"codes": [STALE], "age_s": 60.01}, id="just over 60 s"),
+        pytest.param({"codes": [STALE], "age_s": 61.0}, id="61 s"),
+        pytest.param({"codes": [STALE], "age_s": 3600}, id="an hour old"),
+        pytest.param({"codes": ["QUOTE_CROSSED"], "age_s": 2.0}, id="crossed"),
+        pytest.param({"codes": ["QUOTE_LOCKED"], "age_s": 2.0}, id="locked"),
+        pytest.param({"codes": [], "age_s": 2.0}, id="halted: no quality code at all"),
+        pytest.param({"age_s": 2.0}, id="no codes"),
+        pytest.param({"codes": STALE, "age_s": 2.0}, id="codes not a list"),
+        pytest.param({"codes": ["QUOTE_NO_TIME"], "age_s": 2.0}, id="another quality code"),
+        pytest.param({"codes": [STALE]}, id="stale with no age"),
+        pytest.param({"codes": [STALE], "age_s": None}, id="stale with a null age"),
+        pytest.param({"codes": [STALE], "age_s": True}, id="stale with a boolean age"),
+        pytest.param({"codes": [STALE], "age_s": "45"}, id="stale with a text age"),
+        # this file's own choice, not the brief's: stale and something else is not the paper desk's limit alone
+        pytest.param({"codes": [STALE, "QUOTE_CROSSED"], "age_s": 45.0}, id="stale and crossed"),
+        pytest.param({"codes": [STALE, "QUOTE_LOCKED"], "age_s": 45.0}, id="stale and locked"),
+    ],
+)
+@pytest.mark.parametrize("armed_night", [True, False])
+def test_a_quote_refusal_that_is_not_a_stale_quote_of_at_most_60_seconds_is_not_explained(
+    armed_night: bool, fields: dict[str, Any]
+) -> None:
+    """Passes today and must keep passing: the one word covers halted, crossed and locked quotes too."""
+    assert explanation(miss(armed_night, "quote-not-usable", **fields), CHANGES) is None
+
+
+BAR2 = "11:10"
+
+
+def untaken_night(tmp: Path, mp: pytest.MonkeyPatch, reason: str, **fields: Any) -> tuple[int, dict[str, Any]]:
+    """The good day plus a second key the paper desk entered and the armed clone refused for its contract's quote."""
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    base = T.stage(tmp / "in", orders=T.protected_day(), evidence=CLEAN)
+    restage(base, "lab.jsonl", [lab_entry("10:04"), lab_entry(BAR2), tail()])
+    first = staged(base, "clone-decisions.jsonl")
+    restage(base, "clone-decisions.jsonl", [*first, line(BAR2, [miss(True, reason, **fields)])])
+    code = T.go(tmp, T.registry(tmp, R))
+    return code, T.result(tmp)
+
+
+def test_a_night_with_an_untaken_signal_for_todays_stale_quote_reason_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control, end to end: the paper desk entered, the clone refused a 45 s old quote, the difference is listed
+    as explained and the night passes."""
+    code, doc = untaken_night(tmp_path, monkeypatch, "stale-quote", age_s=45.0)
+    assert [(r["kind"], r["bar"], r["status"]) for r in doc["runs"]] == [("entry", BAR2, "explained")]
+    assert (code, doc["verdict"]) == (0, "pass")
+
+
+def test_a_night_with_an_untaken_signal_for_a_stale_code_of_45_seconds_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted, end to end: the same night with the refusal written as the clone will write it."""
+    code, doc = untaken_night(tmp_path, monkeypatch, "quote-not-usable", codes=[STALE], age_s=45.0)
+    assert [(r["kind"], r["bar"], r["status"]) for r in doc["runs"]] == [("entry", BAR2, "explained")]
+    assert (code, doc["verdict"]) == (0, "pass")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="as the clone writes it today"),
+        pytest.param({"codes": [STALE], "age_s": 60.01}, id="just over 60 s"),
+        pytest.param({"codes": ["QUOTE_CROSSED"], "age_s": 2.0}, id="crossed"),
+        pytest.param({"codes": ["QUOTE_LOCKED"], "age_s": 2.0}, id="locked"),
+        pytest.param({"codes": [], "age_s": 2.0}, id="halted: no quality code at all"),
+    ],
+)
+def test_a_night_with_an_untaken_signal_for_any_other_quote_refusal_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    code, doc = untaken_night(tmp_path, monkeypatch, "quote-not-usable", **fields)
+    assert [(r["kind"], r["bar"], r["status"]) for r in doc["runs"]] == [("entry", BAR2, "unexplained")]
+    assert (code, doc["verdict"]) == (1, "fail")
+
+
+# ---- 4. a night the system decided not to arm --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "audit",
+    [
+        pytest.param([GRANT], id="the grant stands, no arm was made"),
+        pytest.param([GRANT, REVOKE], id="the grant was revoked, no arm was made"),
+    ],
+)
+def test_a_night_under_a_standing_grant_with_no_arm_is_not_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+) -> None:
+    """Passes today: the owner's grant row alone arms nothing, so the night is `not_armed` (exit 8), neither a fail
+    nor a pass, and carries no disarm fault."""
+    code, doc = night(tmp_path, monkeypatch, control=[], audit=audit, orders=[])
+    assert (code, doc["verdict"], doc["armed"], doc.get("disarm")) == (8, "not_armed", "none", None)
+
+
+# ---- 5. the first automatic night's one-trade cap ----------------------------------------------------------------------
+
+# PROPOSED NAME: execution's refusal of every entry after the first on the first automatic night
+CAP = "FIRST_NIGHT_CAP"
+LATER = [("11:10", "2026-12-23T16:10:20Z", "aaaaaaaaaaaaaaa1"), ("12:20", "2026-12-23T17:20:20Z", "aaaaaaaaaaaaaaa2")]
+
+
+def register(root: Path, code: str) -> Path:
+    """`code` added to the copy's QD-DEC-0005 the way the record lists a code: front matter and a table row."""
+    p = root / "registry" / "records" / "decisions" / "QD-DEC-0005.md"
+    text = p.read_text()
+    entry = f'- code: {code}\n  why: "a test value"\n- code: MAX_POSITIONS\n'
+    row = f"| `{code}` | `a test value` | a test value |\n| `MAX_POSITIONS` |"
+    assert text.count("- code: MAX_POSITIONS\n") == 1 and text.count("| `MAX_POSITIONS` |") == 1
+    p.write_text(text.replace("- code: MAX_POSITIONS\n", entry).replace("| `MAX_POSITIONS` |", row))
+    return root
+
+
+def capped_night(tmp: Path, mp: pytest.MonkeyPatch, code: str, registered: str | None = None) -> tuple[int, Any]:
+    """The good day's one trade, taken and matched, then two later signals both desks saw: the paper desk entered
+    them, QuantDesk posted them and execution refused each with `code` before any leg."""
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    orders = T.protected_day()
+    for n, (_, ts, tail_hex) in enumerate(LATER):
+        intent = f"qd-options_clone-20261223-{tail_hex}"
+        row = T.ev("rejected", 31 + 2 * n, None, ts, reason_code=code, reason_codes=[code])
+        orders += [{**T.ev("intent_received", 30 + 2 * n, None, ts), "intent_id": intent}, {**row, "intent_id": intent}]
+    base = T.stage(tmp / "in", orders=orders, evidence=CLEAN)
+    entered = staged(base, "clone-decisions.jsonl")[0]
+    (cplan,), (lplan,) = staged(base, "clone-plans.jsonl"), staged(base, "lab-plans.jsonl")
+    bars = [bar for bar, _, _ in LATER]
+    restage(base, "lab.jsonl", [lab_entry("10:04"), *[lab_entry(b) for b in bars], tail()])
+    restage(base, "clone-decisions.jsonl", [entered, *[{**entered, "bar": b} for b in bars]])
+    restage(
+        base,
+        "clone-plans.jsonl",
+        [
+            cplan,
+            *[
+                {**T.REFUSED_PLAN, "signal_bar": bar, "entry_id": f"qd-options_clone-20261223-{tail_hex}"}
+                for bar, _, tail_hex in LATER
+            ],
+        ],
+    )
+    restage(
+        base,
+        "lab-plans.jsonl",
+        [lplan, *[{**lplan, "signal_bar": b, "trade_id": f"2026-12-23-O-{n + 2}"} for n, b in enumerate(bars)]],
+    )
+    root = T.registry(tmp, R)
+    if registered is not None:
+        register(root, registered)
+    code_ = T.go(tmp, root)
+    return code_, T.result(tmp)
+
+
+def test_later_signals_refused_for_a_limit_the_record_already_lists_do_not_fail_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: one taken trade, then two entries refused for the owner's `max_positions` (in QD-DEC-0005)."""
+    code, doc = capped_night(tmp_path, monkeypatch, "MAX_POSITIONS")
+    assert [r["status"] for r in doc["refusals"]] == ["explained", "explained"]
+    assert (code, doc["verdict"]) == (0, "pass")
+
+
+def test_later_signals_refused_for_the_first_night_cap_do_not_fail_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: the same night with the first automatic night's cap as the refusal code, read against the registry as
+    it is (only its statuses flipped by the tests' copy): the cap is the owner's rule, so neither refusal fails it."""
+    code, doc = capped_night(tmp_path, monkeypatch, CAP)
+    assert [r["codes"] for r in doc["refusals"]] == [[CAP], [CAP]]
+    assert [r["status"] for r in doc["refusals"]] == ["explained", "explained"]
+    assert doc["verdict"] != "fail"
+    assert (code, doc["verdict"]) == (0, "pass")
+
+
+def test_once_the_cap_is_a_registered_refusal_the_night_passes_and_an_unregistered_one_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scorer needs no new rule for the cap: listing the code in QD-DEC-0005 (here, in a copy) is the whole of it.
+    A code the record does not list still fails the night, whatever else is listed."""
+    code, doc = capped_night(tmp_path / "listed", monkeypatch, CAP, registered=CAP)
+    assert [r["status"] for r in doc["refusals"]] == ["explained", "explained"]
+    assert (code, doc["verdict"]) == (0, "pass")
+    code, doc = capped_night(tmp_path / "other", monkeypatch, "FIRST_NIGHT_OTHER", registered=CAP)
+    assert [r["status"] for r in doc["refusals"]] == ["unexplained", "unexplained"]
+    assert (code, doc["verdict"]) == (1, "fail")
+
+
+# ---- an exit held back once and then sold: what the scorer says today --------------------------------------------------
+
+EXIT_INTENT = "qd-options_clone-20261223-bbbbbbbbbbbbbbb1"
+
+
+def held_exit_night(tmp: Path, mp: pytest.MonkeyPatch, codes: list[str] | None) -> tuple[int, dict[str, Any]]:
+    """The good day with the clone's exit intent journaled as execution journals it (`intent_received` under the exit
+    intent's own id, the legs under the entry's). With `codes`, the first post of that exit was refused once (a
+    `rejected` row with no client_order_id and those codes, gateway.py `_manage`); the re-post then went out and
+    filled, exactly as on the good day."""
+    day = T.protected_day()
+    rows = [{**r, "seq": r["seq"] + (2 if r["seq"] >= 9 else 0)} for r in day]
+    received = {**T.ev("intent_received", 9, None, "2026-12-23T15:30:01Z"), "intent_id": EXIT_INTENT}
+    extra = [received]
+    if codes is not None:
+        held = T.ev("rejected", 10, None, "2026-12-23T15:30:01.2Z", reason_code=codes[0], reason_codes=codes)
+        extra.append({**held, "intent_id": EXIT_INTENT})
+    orders = sorted([*rows, *extra], key=lambda r: r["seq"])
+    cplan = {
+        **T.KEY,
+        "trade_id": "2026-12-23-O-1",
+        "state": "closed",
+        "filled": True,
+        "exit_reason": "time",
+        "exit_at": "2026-12-23T10:30:12-05:00",
+        "entry_id": T.I1,
+        "exit_ids": [EXIT_INTENT],
+        "protect_id": "",
+    }
+    return night(tmp, mp, orders=orders, cplan=cplan)
+
+
+def test_an_exit_posted_once_and_filled_leaves_the_night_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control for the test below: the same rows without the refusal."""
+    code, doc = held_exit_night(tmp_path, monkeypatch, None)
+    assert (code, doc["verdict"], doc["refusals"], doc["runs"]) == (0, "pass", [], [])
+    assert set(doc["checks"].values()) == {"PASS"}
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["BROKER_UNREADABLE"],  # the broker view was unreadable or too slow when the exit was posted
+        ["EXIT_FAILED"],  # the exit could not run (any failure without a code of its own)
+        ["LEASE_STORE_UNREACHABLE"],  # the lease store could not be read: no writer's right, no sell
+        ["LEASE_MISSING"],  # the lease row was not there
+    ],
+)
+def test_today_an_exit_held_back_once_and_then_sold_fails_an_otherwise_clean_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codes: list[str]
+) -> None:
+    """What the scorer does today (it is not changed here): none of these codes is in QD-DEC-0005's
+    `explained_refusals`, so the one refusal is listed as `unexplained` under no plan and the verdict is `fail`
+    (exit 1), although the exit then filled, both desks match and R1 to R6 all pass."""
+    code, doc = held_exit_night(tmp_path, monkeypatch, codes)
+    assert doc["refusals"] == [{"chain": "no plan", "bar": "10:30", "codes": codes, "status": "unexplained"}]
+    assert doc["runs"] == [] and set(doc["checks"].values()) == {"PASS"}
+    assert doc.get("disarm") is None and doc["armed"] == "armed"
+    assert (code, doc["verdict"]) == (1, "fail")
