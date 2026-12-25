@@ -271,6 +271,15 @@ def test_an_automatic_arm_after_the_last_close_that_is_not_of_this_day_fails_the
     assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "arm_of_another_day")
 
 
+def test_the_owners_own_arm_of_the_evening_before_is_no_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Passes today and must keep passing: only the api is held to the morning. He may arm at any hour."""
+    evening = {**OWNER_ARM, "ts": EVE_ARM["ts"], "issued_at": EVE_ARM["issued_at"]}
+    for name, tonight in (("api", TONIGHT), ("hand", [OWNER_ARM])):
+        audit = [GRANT, evening, *tonight]
+        code, doc = A.night(tmp_path / name, monkeypatch, audit=audit, control=[EVE_JOURNAL, T.ARM])
+        assert (code, doc["verdict"], doc.get("disarm"), doc.get("unjudged")) == (0, "pass", None, None)
+
+
 def test_an_automatic_arm_of_the_evening_before_alone_is_never_not_armed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -373,6 +382,40 @@ def test_an_automatic_arm_between_the_sessions_fails_monday(
     assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "arm_of_another_day")
 
 
+@pytest.mark.parametrize("taken", [True, False], ids=["taken", "not taken"])
+def test_an_arm_exactly_at_the_half_days_close_is_the_half_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """Passes today and must keep passing: up to its close, the close itself with it. A moment later is Monday's."""
+    at = {**arm_at(f"{HALF}T18:00:00"), "ts": f"{HALF}T18:00:00Z"}
+    journal = {**T.ARM, "issued_at": at["issued_at"], "expires_at": f"{HALF}T18:30:00Z"}
+    code, doc = monday(tmp_path, monkeypatch, [at], [journal] if taken else [])
+    assert (code, doc["verdict"], doc.get("disarm"), doc.get("unjudged")) == (0, "pass", None, None)
+    late = {**at, "ts": f"{HALF}T18:00:00.000001Z"}
+    code, doc = monday(tmp_path / "late", monkeypatch, [late], [journal] if taken else [])
+    assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "arm_of_another_day")
+
+
+@pytest.mark.parametrize("close", [None, "x", "2026-12-24T13:00:00", "2026-12-23T13:00:00-05:00"])
+def test_a_half_days_close_that_cannot_be_read_refuses_only_where_an_automatic_arm_needs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close: str | None
+) -> None:
+    """Passes today and must keep passing: nobody can say whose the arm is: exit 4 and no result."""
+    monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    records = load_records(dated(T.registry(tmp_path, A.R)))[0]
+    for name, rows in (("arm", [arm_at(f"{HALF}T14:00:00")]), ("none", [])):
+        audit = [GRANT, *rows, *TONIGHT]
+        data = {"orders": T.protected_day(), "evidence": A.CLEAN, "audit": audit, "control": [T.ARM]}
+        base = _stage_day(tmp_path / name, monkeypatch, MONDAY, **data)
+        doc = json.loads((base / "calendar.json").read_text())
+        (row,) = [r for r in doc["sessions"] if r["date"] == HALF.isoformat()]
+        row["close"] = close
+        (base / "calendar.json").write_text(json.dumps(doc) + "\n")
+        out = tmp_path / name / "out"
+        assert armed_job.run(tmp_path / name / "in", out, MONDAY, records)[0] == (4 if rows else 0)
+        assert len(list(out.rglob(f"{MONDAY}.json"))) == (0 if rows else 1)
+
+
 @pytest.mark.parametrize("again", [True, False], ids=["armed again on Monday", "not armed again"])
 def test_a_half_days_automatic_arm_still_in_force_on_monday_leaves_it_unjudged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool
@@ -399,6 +442,19 @@ def test_two_automatic_arms_in_one_night_fail_it(
     assert (code, doc["verdict"]) == (1, "fail")
     # one of them not in the journal is an arming the order service did not take
     assert doc["disarm"] == ("two_automatic_arms" if journaled else "arm_not_taken")
+
+
+@pytest.mark.parametrize("times", [{"issued_at": None}, {"ts": "2026-12-23T19:00:00Z"}], ids=["missing", "apart"])
+@pytest.mark.parametrize("journaled", [True, False])
+def test_two_automatic_arms_fail_the_night_where_ones_times_are_unclear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: dict[str, Any], journaled: bool
+) -> None:
+    """Passes today and must keep passing: two is a fault whatever the times of one of them say."""
+    first = {**ARM, "seq": 55, "ts": "2026-12-23T13:30:00.5Z", "issued_at": "2026-12-23T13:30:00Z", **times}
+    control = [{**T.ARM, "issued_at": "2026-12-23T13:30:00Z"}, T.ARM] if journaled else [T.ARM]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, first, ARM], control=control)
+    assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "two_automatic_arms")
+    assert doc["unjudged"] == ["arm_times"]
 
 
 def on(row: dict[str, Any], account: str | None) -> dict[str, Any]:
@@ -1026,6 +1082,7 @@ REFUSAL = {
     **T.ev("rejected", 40, None, "2026-12-23T18:00:00Z", reason_code="MAX_POSITIONS", reason_codes=["MAX_POSITIONS"]),
     "intent_id": SECOND,
 }
+RESTS = {**T.ev("protected", 41, None, "2026-12-23T15:05:00Z"), "qty_filled": 0, "broker_order_id": "b-9"}
 NOT_OURS = [
     pytest.param(second(cid=None)[0], id="sent, no order id"),
     pytest.param(second(cid="")[1], id="answered, an empty order id"),
@@ -1046,6 +1103,16 @@ NOT_OURS = [
     pytest.param({**REFUSAL, "qty": 1}, id="a refusal with an order's quantity"),
     pytest.param({**REFUSAL, "order_type": "limit"}, id="a refusal with an order's type"),
     pytest.param({**REFUSAL, "client_order_id": False}, id="a refusal whose id is no word"),
+    pytest.param({**RESTS, "qty_filled": 1}, id="a stop seen at rest that says one filled"),
+    pytest.param({**RESTS, "event": "rerested", "qty_filled": 5}, id="a stop put back that says five filled"),
+    pytest.param({**RESTS, "client_order_id": "", "qty_filled": 1}, id="the same, an empty order id"),
+    pytest.param({**RESTS, "event": "protect_missing", "qty_filled": 1}, id="a stop found missing, one filled"),
+    pytest.param({**RESTS, "qty_filled": "1"}, id="a stop at rest whose count is a word"),
+    pytest.param({**RESTS, "qty_filled": -1}, id="a stop at rest, fewer than none filled"),
+    pytest.param({**RESTS, "qty_filled": None, "avg_price": 1.0}, id="a stop at rest with a fill's price"),
+    pytest.param({**RESTS, "broker_filled_at": "2026-12-23T15:06:00Z"}, id="a stop at rest with a fill's time"),
+    pytest.param({**RESTS, "broker_status": "filled"}, id="a stop at rest whose status is filled"),
+    pytest.param({**RESTS, "broker_status": "partially_filled"}, id="a stop at rest whose status is part filled"),
 ]
 
 
@@ -1070,6 +1137,23 @@ def test_a_signal_the_guard_refused_leaves_any_night_judged(
     assert "unjudged" not in doc
 
 
+@ANY_NIGHT
+@pytest.mark.parametrize("event", ["protected", "rerested"])
+@pytest.mark.parametrize("none", [{}, {"qty_filled": None}, {"broker_status": "new"}, {"broker_status": "held"}])
+def test_a_stop_the_broker_made_that_rests_unfilled_leaves_any_night_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any], event: str, none: dict[str, Any]
+) -> None:
+    """The control: the order service names such a stop by the broker's id alone, and nothing of it is filled."""
+    orders = [*T.protected_day(), {**RESTS, "event": event, **none}]
+    _, doc = A.night(tmp_path, monkeypatch, audit=audit, orders=orders)
+    assert "unjudged" not in doc
+
+
+def test_a_stop_at_rest_with_a_fill_and_no_order_id_leaves_the_first_night_unjudged() -> None:
+    assert armed.over_one_contract([*ordered(1), RESTS]) == ([], True)
+    assert armed.over_one_contract([*ordered(1), {**RESTS, "qty_filled": 1}]) == ([], False)
+
+
 @pytest.mark.parametrize("leg", ["p1", "x1", "f1"])
 @pytest.mark.parametrize("event", ["sent", "fill", "protected", "cancel_requested"])
 def test_a_stop_or_an_exit_with_no_entry_of_its_own_leaves_the_first_night_unjudged(leg: str, event: str) -> None:
@@ -1085,9 +1169,28 @@ def test_an_entry_row_whose_event_is_no_word_leaves_the_first_night_unjudged() -
     assert armed.over_one_contract([*ordered(1), row]) == ([], False)
 
 
+# The words an order row can hold (contracts order_event@1), written out: with no order id each of the first may stand.
+STAND_WITHOUT_AN_ID = {
+    "intent_received",
+    "cancel_requested",
+    "cancel_refused",
+    "protected",
+    "protect_missing",
+    "rerested",
+    "pending_unresolved",
+    "rejected",  # the guard's refusal
+}
+NEED_AN_ID = {"sent", "broker_response", "resolved", "fill", "partial_fill", "cancel_confirmed"}
+
+
 def test_only_a_sent_row_and_an_answer_need_an_order_id() -> None:
-    rows = {e: {**REFUSAL, "event": e} for e in ("sent", *armed.ANSWERS, *armed.OTHER_EVENTS)}
-    assert {e for e, row in rows.items() if armed.order_not_ours(row)} == {"sent", *armed.ANSWERS} - {"rejected"}
+    assert len(STAND_WITHOUT_AN_ID | NEED_AN_ID) == 14
+    assert {"sent", *armed.ANSWERS, *armed.OTHER_EVENTS} == STAND_WITHOUT_AN_ID | NEED_AN_ID
+    entry = second()[0]
+    for word in STAND_WITHOUT_AN_ID | NEED_AN_ID:
+        assert armed.order_not_ours({**REFUSAL, "event": word}) is (word in NEED_AN_ID), word
+        assert armed.order_not_ours({**entry, "event": word}) is False, word
+    assert armed.order_not_ours({**entry, "event": "accepted"}) is True
 
 
 # ---- the end of day against the night's own fills ----------------------------------------------------------------------
