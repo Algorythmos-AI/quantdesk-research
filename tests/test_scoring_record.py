@@ -137,7 +137,7 @@ def without_0005(root: Path) -> Path:
 
 
 NOT_READY: dict[str, Edit] = {
-    "as it stands today": lambda r: r,
+    "proposed, no value written": lambda r: r,
     "proposed, every value written": lambda r: accept_0005(r, status="PROPOSED"),
     "closed": lambda r: accept_0005(r, status="CLOSED"),
     "accepted, no hash": lambda r: accept_0005(r, paper_figures_sha256="null"),

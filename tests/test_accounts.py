@@ -16,6 +16,7 @@ from quantdesk_research.accounts import LIVE_ACCOUNT_REFS, NotLiveEvidence, is_l
 from quantdesk_research.jobs.cli import main as job_main
 from quantdesk_research.tca import EventError, normalise
 from tests.builders import core_event, core_intent
+from tests.test_armed_job import not_accepted_yet
 from tests.test_reports_jobs import NOW, write_jsonl
 
 
@@ -145,7 +146,7 @@ def with_live_from(tmp_path: Path, repo_root: Path, value: str) -> Path:
     shutil.copytree(repo_root / "registry", root / "registry")
     p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
     p.write_text(p.read_text().replace("live_from: null", f"live_from: {value}", 1))
-    return root
+    return not_accepted_yet(root)  # QD-EXP-0004 ends the window until QD-EXP-0005 is accepted
 
 
 @pytest.mark.parametrize("kind", ["tca", "drift", "attribution"])

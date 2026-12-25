@@ -45,8 +45,8 @@ def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED
 
 
 def dated(root: Path, day: str | None = f'"{DAY}"', **fields: str) -> Path:
-    """The tests' copy of the registry with QD-EXP-0005 ACCEPTED and `day` its first session (the YAML text). None: the
-    registry as it stands, where that record is PROPOSED from 28 December on."""
+    """The tests' copy of the registry with QD-EXP-0005 ACCEPTED and `day` its first session (the YAML text). None: that
+    record PROPOSED, from 28 December on."""
     return root if day is None else accept_0005(root, day, **fields)
 
 
