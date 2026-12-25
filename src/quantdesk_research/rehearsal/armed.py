@@ -549,9 +549,7 @@ def order_not_ours(o: Mapping[str, Any]) -> bool:
     by design: the guard's refusal, written before any order. It names its codes and nothing of an order
     (`OF_AN_ORDER`); with any of that in it, it is no such refusal."""
     event = o.get("event")
-    if not isinstance(o.get("intent_id"), str) or not isinstance(event, str):
-        return True
-    if event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
+    if not isinstance(o.get("intent_id"), str) or event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
         return True
     if o.get("client_order_id") not in (None, ""):
         return not _leg_of(o)

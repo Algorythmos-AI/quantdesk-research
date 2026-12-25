@@ -255,6 +255,7 @@ def test_the_automatic_rows_of_another_day_neither_arm_nor_fail_tonight(
         pytest.param([{**EVE_ARM, "grant_seq": 40}], [], id="under no yes, never journaled"),
         pytest.param([{**EVE_ARM, "ts": "2026-12-23T04:59:00.4Z", "issued_at": "2026-12-23T04:59:00Z"}], [], id="late"),
         pytest.param([{**EVE_ARM, "issued_at": None}], [], id="its issued_at missing"),
+        pytest.param([{**EVE_ARM, "ts": "2026-12-22T20:00:00.4Z"}], [], id="its row before the last close"),
     ],
 )
 @pytest.mark.parametrize("tonight", [TONIGHT, [OWNER_ARM]], ids=["armed by the api", "armed by hand"])
@@ -1047,11 +1048,13 @@ def test_an_order_that_cannot_be_read_as_ours_leaves_any_night_unjudged(
 
 
 @ANY_NIGHT
+@pytest.mark.parametrize("cid", [None, ""])
 def test_a_signal_the_guard_refused_leaves_any_night_judged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any], cid: str | None
 ) -> None:
     """The control: a refusal before any order has no order id, and nothing of the broker's."""
-    _, doc = A.night(tmp_path, monkeypatch, audit=audit, orders=[*T.protected_day(), REFUSAL])
+    refusal = {**REFUSAL, "client_order_id": cid}
+    _, doc = A.night(tmp_path, monkeypatch, audit=audit, orders=[*T.protected_day(), refusal])
     assert "unjudged" not in doc
 
 
@@ -1148,3 +1151,14 @@ def test_a_night_armed_by_hand_before_the_date_stays_a_pass(
     T.stage(tmp_path / "in", **{"orders": T.protected_day(), "evidence": A.CLEAN, "audit": [OWNER_ARM], **change})
     assert T.go(tmp_path, dated(T.registry(tmp_path, A.R), day)) == 0
     assert T.result(tmp_path)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+def test_an_automatic_arm_of_the_evening_before_is_no_fault_before_the_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: str | None
+) -> None:
+    """Passes today and must keep passing: before the date its actor is one nobody knows, which is `insufficient`."""
+    monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    T.stage(tmp_path / "in", orders=T.protected_day(), evidence=A.CLEAN, audit=[EVE_ARM, OWNER_ARM])
+    assert T.go(tmp_path, dated(T.registry(tmp_path, A.R), day)) == 3
+    assert "disarm" not in T.result(tmp_path)
