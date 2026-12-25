@@ -190,6 +190,14 @@ def test_the_codes_are_read_from_the_miss_and_never_from_why() -> None:
     assert explanation(sig, CHANGES) is None
 
 
+def test_a_halt_at_the_chain_is_its_own_gate_and_is_never_carried_by_the_quote_code() -> None:
+    """The chain's codes never hold a halt and the chain shape has no `halted`: there the clone's own `halt` gate says
+    it. That gate has its own row in the record's table, so the stale quote's code alone does not explain the signal."""
+    sig = {**staged_chain_miss([STALE], 7.5), "failed": ["halt", "contract"]}
+    assert explanation(sig, CHANGES) is None
+    assert explanation(sig, {**CHANGES, "halt_pause": "x"}) == ["halt_pause", "quote_max_age"]
+
+
 @pytest.mark.parametrize(
     "sig",
     [
