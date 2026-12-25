@@ -111,8 +111,8 @@ def test_a_position_held_past_the_close_fails_the_night_by_its_end_of_day_code(
 
 def test_the_page_of_a_position_held_past_the_close_is_this_nights_and_the_next_sessions_too() -> None:
     """Wanted: it was sent before this night's end-of-day run, so this night fails on it. Monday 28 December is the
-    next full session and its span starts at this close, so the page still counts there too: the staged rows do not
-    say when an earlier night's run was, and a page is never left out of both."""
+    next full session and its span starts at this close: the disarm that comes with the page already counts there
+    (rule 2), and the page must not be lost for its own night."""
     ev = {**CLEAN, "deliveries": {"serve": [HELD_PAGE], "job": None}}
     before = dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY)
     close = dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY)

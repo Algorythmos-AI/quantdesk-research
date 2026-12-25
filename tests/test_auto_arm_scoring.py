@@ -22,7 +22,8 @@ from tests.test_automatic_from import dated
 from tests.test_rehearsal import gates, lab_entry, line, qd_signal, tail
 
 R = Path(T.__file__).resolve().parents[1]
-CLEAN = T.EVIDENCE_CLEAN
+# The good evidence, with the order service's own mark that the first automatic night was passed the evening before.
+CLEAN = {**T.EVIDENCE_CLEAN, "auto_first_night": {"state": "passed", "ts": "2026-12-22T21:45:02+00:00"}}
 STAGED_CHECKS = armed_job.robustness_staged  # R1 to R5 as the scorer itself reads them from the staged evidence
 
 

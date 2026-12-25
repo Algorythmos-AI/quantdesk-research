@@ -85,7 +85,11 @@ NIGHTS: dict[str, dict[str, Any]] = {
         "orders": refusal("NOT_ARMED", "2026-12-23T20:30:00Z"),
     },
     "a row by hand with no action": {"audit": [OWNER_ARM, {**DISARM, "action": None}]},
-    "armed by the system under the grant": {"audit": [GRANT, AUTO_ARM]},
+    "armed by the system under the grant": {
+        "audit": [GRANT, AUTO_ARM],
+        "evidence": {**CLEAN, "auto_first_night": {"state": "passed", "ts": "2026-12-22T21:45:02+00:00"}},
+    },
+    "armed by the system, no first-night mark": {"audit": [GRANT, AUTO_ARM]},
     "armed by the system with no grant": {"audit": [AUTO_ARM]},
     "armed by the system and taken back": {"audit": [GRANT, AUTO_ARM, WITHDRAWN]},
     "armed by the system, never journaled": {"audit": [GRANT, AUTO_ARM], "control": [], "orders": []},
@@ -107,6 +111,7 @@ BEFORE: dict[str, str] = {
     "refused after the owner's disarm and a kill": "7b3e1b7d02b889acd450d09803aa24a7",
     "a row by hand with no action": "b5682ac20dd7b84e6698dae418ac8c76",
     "armed by the system under the grant": "d550b2a119ffa3cc06b3e042ce10eb59",
+    "armed by the system, no first-night mark": "d550b2a119ffa3cc06b3e042ce10eb59",
     "armed by the system with no grant": "d550b2a119ffa3cc06b3e042ce10eb59",
     "armed by the system and taken back": "d550b2a119ffa3cc06b3e042ce10eb59",
     "armed by the system, never journaled": "eb3c08eb4017bd0877f09d7e1b23db5a",
@@ -147,6 +152,7 @@ AFTER: dict[str, tuple[str, str | None]] = {
     "refused after the owner's disarm and a kill": ("pass", None),
     "a row by hand with no action": ("insufficient", None),
     "armed by the system under the grant": ("pass", None),
+    "armed by the system, no first-night mark": ("insufficient", None),
     "armed by the system and taken back": ("fail", "arm_withdrawn"),
     "armed by the system, never journaled": ("fail", "arm_not_taken"),
 }

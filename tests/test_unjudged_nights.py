@@ -369,10 +369,17 @@ PASSED_TONIGHT = {"state": "passed", "ts": "2026-12-23T21:45:02+00:00"}  # by th
 PASSED_BEFORE = {"state": "passed", "ts": "2026-12-22T21:45:02+00:00"}
 ONE_NIGHT = [
     pytest.param(PENDING, id="pending"),
-    pytest.param(None, id="no mark yet"),
+    pytest.param({"state": "pending", "ts": None}, id="pending, no time"),
+    pytest.param(None, id="no mark yet"),  # staged as null: the order service has no such file, so its limit holds
+    pytest.param(PASSED_TONIGHT, id="passed by tonight's own end of day"),
+]
+UNREADABLE = [
     pytest.param("unreadable", id="a mark that cannot be read"),
     pytest.param({**PASSED_TONIGHT, "ts": None}, id="passed, nobody knows when"),
-    pytest.param(PASSED_TONIGHT, id="passed by tonight's own end of day"),
+    pytest.param({**PASSED_BEFORE, "ts": "2026-12-22T21:45:02"}, id="passed, a time with no zone"),
+    pytest.param({**PASSED_BEFORE, "state": "Passed"}, id="a state nobody knows"),
+    pytest.param({"ts": PASSED_BEFORE["ts"]}, id="no state"),
+    pytest.param([], id="not a mark"),
 ]
 
 
@@ -396,16 +403,16 @@ def two_entries() -> list[Any]:
     return [*T.protected_day(), *[{**r, "intent_id": SECOND, "client_order_id": f"{SECOND}-e1"} for r in rows]]
 
 
-def ordered(n: int) -> list[Any]:
-    """The good day with the entry's order for `n` contracts (PROPOSED NAME `qty` on the `sent` row), one filled."""
+def ordered(n: Any) -> list[Any]:
+    """The good day with the entry's order for `n` contracts (`qty` on the `sent` row), one filled."""
     return [{**r, "qty": n} if (r["event"], r["client_order_id"]) == ("sent", f"{T.I1}-e1") else r for r in filled(1)]
 
 
 def marked(mark: Any) -> dict[str, Any]:
-    return {**A.CLEAN, "auto_first_night": mark}  # PROPOSED NAME (staged): the order service's `auto-arm-first-night`
+    return {**A.CLEAN, "auto_first_night": mark}  # the order service's `auto-arm-first-night`
 
 
-@pytest.mark.parametrize("mark", ONE_NIGHT)
+@pytest.mark.parametrize("mark", [*ONE_NIGHT, *UNREADABLE])
 @pytest.mark.parametrize(
     ("orders", "why"),
     [
@@ -432,24 +439,74 @@ def test_the_order_services_own_refusal_marks_the_night_too(tmp_path: Path, monk
     """Wanted: with no mark staged, an entry refused under the first night's own code says which night it was."""
     refused = T.ev("rejected", 40, None, "2026-12-23T18:00:00Z", reason_code=A.CAP, reason_codes=[A.CAP])
     orders = [*filled(2), {**refused, "intent_id": SECOND}]
-    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders)
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=T.EVIDENCE_CLEAN)
     assert (code, doc["verdict"], doc.get("one_contract_night")) == (1, "fail", ["more_than_one_contract"])
 
 
+def ordered_again() -> list[Any]:
+    """The entry's first order withdrawn unfilled and the same entry sent again, one contract each: one is held."""
+    first = [
+        T.ev("sent", 1, "e0", "2026-12-23T15:04:01Z", order_type="limit", qty=1),
+        T.ev("broker_response", 1, "e0", "2026-12-23T15:04:01.5Z", broker_status="accepted"),
+        T.ev("cancel_confirmed", 1, "e0", "2026-12-23T15:04:10Z", broker_status="canceled"),
+    ]
+    return [*first, *ordered(1)]
+
+
 @pytest.mark.parametrize("mark", ONE_NIGHT)
-@pytest.mark.parametrize("orders", [filled(1), ordered(1)], ids=["quantity not staged", "one ordered"])
+@pytest.mark.parametrize("orders", [ordered(1), []], ids=["one ordered", "no entry"])
 def test_one_contract_and_one_entry_pass_on_that_night(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: Any, orders: list[Any]
 ) -> None:
-    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=orders, evidence=marked(mark))
-    assert got == (0, "pass", None)
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=marked(mark))
+    assert "one_contract_night" not in doc and "unjudged" not in doc
+    assert not orders or (code, doc["verdict"]) == (0, "pass")  # with no entry the paper desk's own is unmatched
+
+
+def test_one_contract_ordered_twice_is_one_contract() -> None:
+    assert armed.over_one_contract(ordered_again()) == ([], True)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [*[pytest.param(marked(m.values[0]), id=str(m.id)) for m in UNREADABLE], pytest.param(T.EVIDENCE_CLEAN, id="none")],
+)
+@pytest.mark.parametrize("orders", [ordered(1), filled(1)], ids=["one ordered", "quantity not staged"])
+def test_an_automatic_night_whose_first_night_mark_is_not_staged_or_not_readable_is_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: dict[str, Any], orders: list[Any]
+) -> None:
+    """Wanted: nobody can say whether the one-contract limit held that night. Today it passes."""
+    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=orders, evidence=evidence)
+    assert got == (3, "insufficient", "first_night_mark")
+
+
+@pytest.mark.parametrize("orders", [filled(2), ordered(5), two_entries()], ids=["two filled", "five ordered", "two"])
+def test_with_no_mark_staged_more_than_one_contract_never_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, orders: list[Any]
+) -> None:
+    _, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=T.EVIDENCE_CLEAN)
+    assert doc["verdict"] in ("insufficient", "fail") and doc["unjudged"] == ["first_night_mark"]
+
+
+@pytest.mark.parametrize("n", [None, "1", True, 1.5, 0, -1])
+def test_an_entry_sent_with_no_readable_quantity_leaves_that_night_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: Any
+) -> None:
+    """Wanted: what was ordered is what the limit is about. Today a night with one fill passes without it."""
+    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=ordered(n), evidence=marked(PENDING))
+    assert got == (3, "insufficient", "first_night_quantity")
+
+
+def test_an_entry_filled_with_no_sent_row_leaves_that_night_unjudged() -> None:
+    rows = [r for r in ordered(1) if (r["event"], r["client_order_id"]) != ("sent", f"{T.I1}-e1")]
+    assert armed.over_one_contract(rows) == ([], False)
 
 
 @pytest.mark.parametrize("n", [None, "1", True])
 def test_a_fill_with_no_readable_quantity_leaves_that_night_unjudged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: Any
 ) -> None:
-    orders = [{**r, "qty_filled": n} if r["event"] == "fill" else r for r in T.protected_day()]
+    orders = [{**r, "qty_filled": n} if r["event"] == "fill" else r for r in ordered(1)]
     got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=orders, evidence=marked(PENDING))
     assert got == (3, "insufficient", "first_night_quantity")
 
@@ -459,7 +516,7 @@ def test_a_fill_with_no_readable_quantity_leaves_that_night_unjudged(
     [
         pytest.param([GRANT, *TONIGHT], marked(PASSED_BEFORE), id="the first night was passed before tonight"),
         pytest.param([OWNER_ARM], marked(PENDING), id="armed by hand: the limit is the automatic arming's"),
-        pytest.param([GRANT, *TONIGHT], A.CLEAN, id="the mark is not staged: nothing says which night it is"),
+        pytest.param([OWNER_ARM], T.EVIDENCE_CLEAN, id="armed by hand, the mark not staged"),
     ],
 )
 def test_two_contracts_on_any_other_night_are_not_read(
