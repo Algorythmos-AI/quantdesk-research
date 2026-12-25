@@ -289,9 +289,17 @@ def paged_in(evidence: Mapping[str, Any] | None, span: Span) -> list[Any]:
 
 
 def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool:
-    """Whether a page of a standing latch (`fault_latch`) was sent in the session's span. The latch tripped then,
-    whatever the journal holds, so the session is a fault with no disarm row too."""
-    return any(fault_latch(c) for c in paged_in(evidence, span))
+    """Whether a page of a standing latch (`fault_latch`) was sent in the session's span, or after its close up to its
+    own end-of-day run (`eod.ran_at`; with no such time on the session's New York day after the close, up to that
+    day's end). The latch tripped then, whatever the journal holds, so the session is a fault with no disarm row too.
+    The next session's span starts at this close and the staged rows do not say when this run was, so there such a page
+    counts as well: it is never left out of both."""
+    start, close = span
+    midnight = dt.datetime.combine(close.astimezone(NY).date() + dt.timedelta(days=1), dt.time(0), NY)
+    eod = evidence.get("eod") if isinstance(evidence, Mapping) else None
+    ran = _utc(eod.get("ran_at")) if isinstance(eod, Mapping) else None
+    until = ran if ran is not None and close <= ran < midnight else midnight
+    return any(fault_latch(c) for c in paged_in(evidence, (start, until)))
 
 
 # Execution's page that a held position has no stop while an order's outcome is unknown (oms/manager.py), once a trade
@@ -451,17 +459,77 @@ def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
     `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
     `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`).
     `arm_times`: an automatic arm of the day whose own two times are missing or contradict (`under_grant`).
-    `withdrawn_arm_not_staged`: a row of the day that takes back an arming that no staged automatic arm
-    is known to be, by its number."""
+    `two_automatic_arms`: the api arms a night once.
+    `withdrawn_arm_not_staged`: a row of the day that takes back an arming that no staged automatic arm is known to
+    be, by its number.
+    `other_account`: the rows that say whose they are do not all say the same, or some that should say do not."""
     out = []
     if any(_action(r) is None for r in audit):
         out.append("unknown_action")
     if any(is_automatic(r) and of_day(r, day) and under_grant(audit, r) == "unclear" for r in audit):
         out.append("arm_times")
+    if sum(is_automatic(r) and of_day(r, day) for r in audit) > 1:
+        out.append("two_automatic_arms")
     arms = {_number(r.get("seq")) for r in audit if is_automatic(r)} - {None}
     if any(_takes_back(r) and of_day(r, day) and _number(r.get("arm_seq")) not in arms for r in audit):
         out.append("withdrawn_arm_not_staged")
+    whose = [r.get("account_ref") for r in audit if isinstance(r, Mapping) and not _names_no_account(r)]
+    if any(a != whose[0] for a in whose):
+        out.append("other_account")
     return out
+
+
+def _names_no_account(row: Mapping[str, Any]) -> bool:
+    """A row the api writes with no account: a kill, its clearing, and the owner's step-up for one."""
+    return row.get("account_ref") is None and _action(row) in {*KILL_ROWS, "step_up_used", "step_up_failed"}
+
+
+# The order service's refusal of a further entry on the first automatic night (execution auto_arm/chain.py ONE_ENTRY).
+FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
+
+
+def one_contract_night(
+    evidence: Mapping[str, Any] | None, orders: Sequence[Mapping[str, Any]], close: dt.datetime
+) -> bool:
+    """Whether an automatic night is the first one, of one contract and one entry. The order service's own mark says so
+    when it is staged (`auto_first_night`: its `state` and `ts`): not `passed`, null or not readable, or `passed` only
+    after this session's close (its own end-of-day run writes that). So does an entry refused that day under
+    `FIRST_NIGHT_CAP`. With neither staged nothing says which night it is: False."""
+    if any(o.get("event") == "rejected" and FIRST_NIGHT_CAP in _codes_of(o) for o in orders):
+        return True
+    if not isinstance(evidence, Mapping) or "auto_first_night" not in evidence:
+        return False
+    mark = evidence["auto_first_night"]
+    passed = _utc(mark.get("ts")) if isinstance(mark, Mapping) and mark.get("state") == "passed" else None
+    return passed is None or passed > close
+
+
+def _codes_of(o: Mapping[str, Any]) -> list[Any]:
+    many = o.get("reason_codes")
+    return [o.get("reason_code"), *(many if isinstance(many, list) else [])]
+
+
+def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
+    """What the clone's entries of the day hold beyond one contract and one entry, and whether their quantity can be
+    read. An entry is an intent whose entry leg was sent, filled or not. Its contracts are the most its leg shows: the
+    ordered quantity (`qty` of the `sent` row, where staged) or the filled one (`qty_filled`, a running count of the
+    leg). A fill with no readable count makes the second value False."""
+    entries: set[str] = set()
+    most: dict[str, int] = {}
+    readable = True
+    for o in orders:
+        if _leg_of(o) != "e" or o.get("engine") not in (None, CLONE) or o.get("event") not in {"sent", *ANSWERS}:
+            continue
+        entries.add(str(o.get("intent_id")))
+        counts = [_number(o.get("qty_filled")), _number(o.get("qty"))]
+        readable = readable and not (
+            (o.get("event") in ("fill", "partial_fill") and counts[0] is None)
+            or (o.get("qty") is not None and counts[1] is None)
+        )
+        leg = str(o.get("client_order_id"))
+        most[leg] = max(most.get(leg, 0), *(n or 0 for n in counts))
+    over = ["more_than_one_contract"] if sum(most.values()) > 1 else []
+    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable
 
 
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:

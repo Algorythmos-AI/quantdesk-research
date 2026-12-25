@@ -54,6 +54,8 @@ from quantdesk_research.rehearsal.armed import (
     latch_loss,
     new_rules_on,
     of_day,
+    one_contract_night,
+    over_one_contract,
     owner_disarmed_before,
     r6,
     refusal_status,
@@ -426,6 +428,12 @@ def score(
     doubts = unjudged(audit, day) if amended and audit is not None else []  # each: at best insufficient
     if earlier:
         doubts.append("earlier_arm_in_force")
+    # The first automatic night is one contract and one entry (the owner's limit): more of either fails the session.
+    over: list[str] = []
+    if any(granted != "no" for _, granted in automatic) and one_contract_night(_evidence(base), orders, span[1]):
+        over, readable = over_one_contract(orders)
+        if not readable:
+            doubts.append("first_night_quantity")
     if armed == "none" and (audit is None or before or unknown_actor or doubts):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
@@ -433,6 +441,9 @@ def score(
         doc["unjudged"] = doubts
     if unplanned:
         doc["unplanned_entries"] = len(unplanned)
+    if over:
+        doc["one_contract_night"] = over
+    broken = bool(unplanned) or bool(over)  # fails the session as a fault disarm does
     if fault == "fault":
         doc["disarm"] = "fault"
     elif amended and standing_latch_paged(_evidence(base), span):
@@ -448,7 +459,7 @@ def score(
     elif not_owner or no_grant:
         fault = "fault"
         doc["disarm"] = "arm_not_from_owner"
-    if armed == "none" and fault != "fault" and not unplanned:  # an entry sent unarmed is never `not_armed`
+    if armed == "none" and fault != "fault" and not broken:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s"), amended=amended))
     try:
@@ -463,7 +474,7 @@ def score(
             "read and no NOT_ARMED refusal is explained"
         )
     if armed == "unknown":  # whether the owner armed cannot be read: no entry can be judged
-        fd = fault == "fault" or bool(unplanned)
+        fd = fault == "fault" or broken
         v = verdict("partial", checks, refused_runs, inputs_missing=True, fault_disarm=fd)
         why = "arm_before_span" if before else ("unknown_actor" if unknown_actor or not doubts else doubts[0])
         return {
@@ -496,7 +507,7 @@ def score(
         seen = clone_keys(clone)
     except Insufficient as e:
         # an entry the clone never planned fails like a fault disarm (it is never `not_armed`)
-        v = verdict(armed, checks, refused_runs, inputs_missing=True, fault_disarm=fault == "fault" or bool(unplanned))
+        v = verdict(armed, checks, refused_runs, inputs_missing=True, fault_disarm=fault == "fault" or broken)
         return {
             **doc,
             "verdict": v,
@@ -588,7 +599,7 @@ def score(
             compare(k, qs[i] if i < len(qs) else None, ls[i] if i < len(ls) else None)
     runs = cascade(diffs, decisions)
     statuses = [r.status for r in runs] + refused_runs  # any unexplained refusal fails, whatever the paper desk did
-    v = verdict(armed, checks, statuses, inputs_missing=missing_input, fault_disarm=fault == "fault" or bool(unplanned))
+    v = verdict(armed, checks, statuses, inputs_missing=missing_input, fault_disarm=fault == "fault" or broken)
     return {
         **doc,
         "verdict": v,
