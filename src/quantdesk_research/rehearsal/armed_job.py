@@ -68,6 +68,7 @@ from quantdesk_research.rehearsal.armed import (
     order_not_ours,
     over_one_contract,
     owner_disarmed_before,
+    owner_values,
     r6,
     record_of,
     refusal_status,
@@ -300,6 +301,7 @@ def score(
         raise JobRefused(A_REFUSED, str(e)) from None
     amended = experiment == SUCCESSOR  # which rules this session is scored by, once, for every rule below
     rec = next(r for r in records if r.id == experiment)
+    owner = owner_values(rec, next(r for r in records if r.id == EXPERIMENT), day)
     first = _named(rec, "first_session")
     if first is None or day < first:
         raise JobRefused(A_REFUSED, f"{day.isoformat()} is before the first armed session")
@@ -509,6 +511,8 @@ def score(
     doc: dict[str, Any] = {"experiment": experiment, "day": day.isoformat(), "armed": armed}
     if amended:
         doc["not_judged"] = list(NOT_JUDGED)
+    if owner.strict:
+        doc["owner_values"] = "strict"
     if doubts:
         doc["unjudged"] = doubts
     if unplanned:
@@ -539,7 +543,7 @@ def score(
         doc["disarm"] = "arm_of_another_day"
     if armed == "none" and fault != "fault" and not broken:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
-    checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s"), amended=amended))
+    checks = dict(robustness(base, span=span, r1_ceiling_s=owner.ceiling, amended=amended))
     try:
         snapshots = _lines(base / "api-snapshots.jsonl") if (base / "api-snapshots.jsonl").is_file() else None
     except (OSError, ValueError):
@@ -646,8 +650,7 @@ def score(
         if k in lab_keys and qp is None:
             sigs = [x.sig for x in seen.get(k, [])]
             # milder than QD-EXP-0003's table, so only on the owner's own word (QD-EXP-0005 rule 15)
-            stale = amended and rec.meta.get("stale_refusal_is_quote_age") is True
-            told = key_explanation(sigs, codes, stale_refusals=stale) is not None
+            told = key_explanation(sigs, codes, stale_refusals=owner.stale_refusals) is not None
             st = "explained" if told else "unexplained"
             add(k, "entry", st, one_sided=True)  # the paper desk's entry alone
             return
@@ -669,8 +672,7 @@ def score(
             return
         if qd_filled and qp is not None and lp is not None and str(qp["entry_id"]) not in shared:
             # milder than QD-EXP-0004 for some nights, so only on the owner's own word (QD-EXP-0005 rule 14)
-            decides = amended and rec.meta.get("stop_fill_decides_exit") is True
-            by_stop = decides and closed_by_the_stop(orders, str(qp["entry_id"])) is not None
+            by_stop = owner.stop_fill_decides and closed_by_the_stop(orders, str(qp["entry_id"])) is not None
             st, at = _exit(day, k, qp, lp, by_intent, frozenset(codes), notes, by_stop=by_stop)
             if st != "same":
                 add(k, "exit", st, at=at)
@@ -972,4 +974,5 @@ def run(
         f"{day.isoformat()}: {v}; checks {doc.get('checks', {})}; unexplained runs {unexplained}; "
         f"refusals {len(doc.get('refusals', []))}"
         + (f"; not judged: {', '.join(doc['not_judged'])}" if "not_judged" in doc else "")
+        + ("; the owner's values came after the open: the strict ones are used" if "owner_values" in doc else "")
     )

@@ -487,12 +487,14 @@ FIFTH = {
     "r1_protect_ceiling_s": "null",
     "stop_fill_decides_exit": "null",
     "stale_refusal_is_quote_age": "null",
+    "accepted_at": "null",
 }
 SET: dict[str, str | None] = {
     "paper_figures_sha256": f"'{'a' * 64}'",
     "r1_protect_ceiling_s": "10",
     "stop_fill_decides_exit": "false",
     "stale_refusal_is_quote_age": "false",
+    "accepted_at": '"2026-12-27T18:00:00-05:00"',
 }
 
 
@@ -522,6 +524,7 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
         with_fifth(tmp_path / "same", over={"first_session": '"2026-12-23"'}) == []
     )  # QD-EXP-0004's own first session
     assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
+        "bad-accepted-at",
         "bad-paper-figures-sha256",
         "bad-r1-ceiling",
         "bad-stale-refusal-is-quote-age",
@@ -553,6 +556,10 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
         ({"stop_fill_decides_exit": None}, "bad-stop-fill-decides-exit"),
         ({"stop_fill_decides_exit": "1"}, "bad-stop-fill-decides-exit"),
         ({"stop_fill_decides_exit": '"true"'}, "bad-stop-fill-decides-exit"),
+        ({"accepted_at": None}, "bad-accepted-at"),
+        ({"accepted_at": '"2026-12-27"'}, "bad-accepted-at"),  # a day, not a time
+        ({"accepted_at": '"2026-12-27T18:00:00"'}, "bad-accepted-at"),  # of no zone
+        ({"accepted_at": "true"}, "bad-accepted-at"),
         ({"stale_refusal_is_quote_age": None}, "bad-stale-refusal-is-quote-age"),
         ({"stale_refusal_is_quote_age": "1"}, "bad-stale-refusal-is-quote-age"),
         ({"stale_refusal_is_quote_age": '"true"'}, "bad-stale-refusal-is-quote-age"),
@@ -582,7 +589,13 @@ def test_the_real_qd_exp_0005_leaves_every_owner_value_unset_while_proposed(repo
     rec = next(r for r in records if r.id == "QD-EXP-0005")
     assert (rec.meta["first_session"], rec.meta["supersedes"]) == ("2026-12-28", "QD-EXP-0004")
     assert rec.meta["live_from"] is None and rec.meta["superseded_by"] is None and rec.meta["superseded_from"] is None
-    for key in ("paper_figures_sha256", "r1_protect_ceiling_s", "stop_fill_decides_exit", "stale_refusal_is_quote_age"):
+    for key in (
+        "paper_figures_sha256",
+        "r1_protect_ceiling_s",
+        "stop_fill_decides_exit",
+        "stale_refusal_is_quote_age",
+        "accepted_at",
+    ):
         assert (rec.meta[key] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
 
 

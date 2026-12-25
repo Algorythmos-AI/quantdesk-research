@@ -34,6 +34,7 @@ def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED
         "first_session": first,
         "paper_figures_sha256": f"'{T.SHA}'",
         "r1_protect_ceiling_s": "30",
+        "accepted_at": '"2026-12-20T12:00:00-05:00"',  # before any session scored in these tests
         **fields,
     }
     for key, value in values.items():

@@ -236,11 +236,18 @@ def _live_from(rec: Record) -> list[Issue]:
     return []
 
 
+def _aware(v: object) -> bool:
+    try:
+        return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
     """QD-EXP-0005 says itself which record it supersedes and from which session on, since QD-EXP-0004 is not edited:
     the scorer reads the cut-over there and refuses without it. Should QD-EXP-0004 ever name it as its successor, both
-    must say the same day. Each of `OWNER_ANSWERS` is the owner's yes or no: null only until the record is
-    ACCEPTED."""
+    must say the same day. Each of `OWNER_ANSWERS` is the owner's yes or no, and `accepted_at` the time he fixed his
+    values: null only until the record is ACCEPTED."""
     if rec.id != SUCCESSOR:
         return []
     issues: list[Issue] = []
@@ -254,6 +261,11 @@ def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
         issues.append(Issue("bad-supersedes", rec.id, f"does not name {WINDOW_RECORD}"))
     elif old.meta.get("superseded_by") == rec.id and _date_of(old.meta.get("superseded_from")) != first:
         issues.append(Issue("bad-supersedes", rec.id, f"{WINDOW_RECORD} names another day"))
+    at = rec.meta.get("accepted_at")
+    if "accepted_at" not in rec.meta or not (at is None or _aware(at)):
+        issues.append(Issue("bad-accepted-at", rec.id, "not null or a time with its zone"))
+    elif at is None and rec.status == Status.ACCEPTED.value:
+        issues.append(Issue("bad-accepted-at", rec.id, "accepted with no time"))
     for key in OWNER_ANSWERS:
         answer, code = rec.meta.get(key), "bad-" + key.replace("_", "-")
         if key not in rec.meta or not (answer is None or isinstance(answer, bool)):

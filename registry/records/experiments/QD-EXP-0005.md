@@ -15,6 +15,7 @@ live_from: null
 r1_protect_ceiling_s: null
 stop_fill_decides_exit: null
 stale_refusal_is_quote_age: null
+accepted_at: null
 ---
 
 ## What this record is
@@ -28,26 +29,32 @@ session from `first_session` on is scored under this record, armed by the system
 session is scored exactly as it was before this record, and results already written are not changed.
 
 - While this record is not ACCEPTED, a session from `first_session` on is **refused**. No result file is written, and
-  the session is never scored under QD-EXP-0004 instead. It can be scored later, once the owner has accepted.
+  the session is never scored under QD-EXP-0004 instead. Once the owner has accepted, it can be scored, but with the
+  strict values below, not with his own.
 - QD-EXP-0004's rule 5 asks for one closing report. None is written: its place would be the result file of 28 December,
   and a result is written once. This section stands in its place.
 
 ## Figures for the owner
 
-The owner sets every value below when he accepts, before the first session is scored. None is changed after that. No
-dollar figure and no account number is written here.
+**The owner fixes every value below before the first session opens: Monday 28 December 2026, 09:30 New York.** He writes
+the time in `accepted_at`, with its zone; the commit shows it too. None is changed after that. No dollar figure and no
+account number is written here.
 
-| Figure | Front matter | Value now |
-|---|---|---|
-| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` |
-| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` |
-| Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` |
-| Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` |
-| First live session, at the swap | `live_from` | null until the swap |
+**If he accepts later, every session already open or held by then is scored with the strict values**, so that no
+milder reading is chosen after a session was held. His own values count from the next session on. A time that is missing
+or cannot be read is late. Such a result says `owner_values: strict`.
 
-The scorer takes these values from this record only. It never reads QD-EXP-0004's value in place of a missing one.
-With no hash it refuses. With no ceiling R1 is `UNKNOWN`. With no answer to the third or the fourth, QD-EXP-0004's
-reading stays.
+| Figure | Front matter | Value now | Strict value |
+|---|---|---|---|
+| When he fixed these values | `accepted_at` | `<owner-set>` | none: missing is late |
+| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` | 10, as QD-EXP-0004 has it |
+| Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` | false |
+| Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` | false |
+| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` | none: with no hash nothing is scored |
+| First live session, at the swap | `live_from` | null until the swap | null |
+
+The scorer takes these values from this record. It reads QD-EXP-0004's ceiling only as the strict value, never in place
+of one missing here: with no ceiling, set in time, R1 is `UNKNOWN`. With no answer to rule 14 or 15 it is no.
 
 ## What had been seen when this was written
 

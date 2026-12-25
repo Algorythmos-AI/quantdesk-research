@@ -20,6 +20,7 @@ from quantdesk_research.registry import load_records
 from quantdesk_research.rehearsal import armed_job
 from tests import test_armed_job as T
 from tests import test_auto_arm_scoring as A
+from tests import test_quote_refusal_scoring as Q
 from tests import test_stop_race as S
 from tests.test_armed_probes import _stage_day
 from tests.test_automatic_from import OWNER_ARM, accept_0005, accept_0007
@@ -444,3 +445,60 @@ def test_when_the_owner_says_true_the_order_that_filled_decides(
     T.stage(tmp_path / "in", orders=S.RACE, evidence=A.CLEAN, audit=[OWNER_ARM], **S.plans("premium", "premium"))
     assert T.go(tmp_path, root) == 0
     assert S.from_the_leg(T.result(tmp_path)) == [S.note("premium")]
+
+
+# ---- the owner's values count only when he fixed them before the session opened -------------------------------------------------
+
+
+IN_TIME, LATE = '"2026-12-28T09:29:59-05:00"', '"2026-12-28T09:30:00-05:00"'
+NO_TIME = ["null", '"soon"', '"2026-12-27"', '"2026-12-27T18:00:00"', "true"]
+
+
+def race_on_monday(tmp: Path, mp: pytest.MonkeyPatch, at: str, day: dt.date = MONDAY) -> tuple[int, dict[str, Any]]:
+    """A night only the owner's `true` on rule 14 lets pass, accepted `at`."""
+    root = accept_0005(T.registry(tmp, A.R), accepted_at=at, stop_fill_decides_exit="true")
+    code, _, doc = score(tmp, mp, day, root, orders=S.RACE, **S.plans("premium", "premium"))
+    assert doc is not None
+    return code, doc
+
+
+def test_values_fixed_before_the_open_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, doc = race_on_monday(tmp_path, monkeypatch, IN_TIME)
+    assert (code, doc["verdict"], "owner_values" in doc) == (0, "pass", False)
+
+
+@pytest.mark.parametrize("at", [LATE, '"2027-01-04T08:00:00-05:00"', *NO_TIME])
+def test_a_session_already_held_when_he_accepts_is_scored_with_the_strict_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    """Wanted: nobody chooses a milder reading after a session was held. A time that cannot be read is late."""
+    code, doc = race_on_monday(tmp_path, monkeypatch, at)
+    assert (code, doc["verdict"], doc["owner_values"]) == (3, "insufficient", "strict")
+
+
+def test_a_later_session_is_scored_with_his_values_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, doc = race_on_monday(tmp_path, monkeypatch, '"2026-12-28T20:00:00-05:00"', TUESDAY)
+    assert (code, doc["verdict"], "owner_values" in doc) == (0, "pass", False)
+
+
+def test_a_late_yes_on_the_quote_is_read_as_no(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sig = Q.staged_chain_miss([A.STALE], 45.0)
+    late = {"day": '"2026-12-23"', "accepted_at": '"2026-12-23T09:30:00-05:00"'}
+    code, doc = Q.refused_night(tmp_path, monkeypatch, sig, "signal-refused", **late)
+    assert (code, doc["verdict"], doc["owner_values"]) == (1, "fail", "strict")
+
+
+@pytest.mark.parametrize(("at", "want"), [(IN_TIME, "PASS"), (LATE, "FAIL")])
+def test_a_late_ceiling_is_the_old_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, want: str) -> None:
+    """The copy's QD-EXP-0004 holds 1 second here, less than the good night needs, and the new record 30."""
+    root = write(accept_0005(T.registry(tmp_path, A.R), accepted_at=at), OLD, r1_protect_ceiling_s="1")
+    _, _, doc = score(tmp_path, monkeypatch, MONDAY, root)
+    assert doc is not None and doc["checks"]["R1"] == want
+
+
+def test_the_old_records_sessions_do_not_know_the_time_of_acceptance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = accept_0005(T.registry(tmp_path, A.R), accepted_at=LATE)
+    code, _, doc = score(tmp_path, monkeypatch, WEDNESDAY, root)
+    assert doc is not None and (code, "owner_values" in doc) == (0, False)
