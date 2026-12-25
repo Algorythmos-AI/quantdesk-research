@@ -15,7 +15,8 @@ import pytest
 from quantdesk_research.rehearsal import armed, armed_job
 from tests import test_armed_job as T
 from tests import test_auto_arm_scoring as A
-from tests.test_automatic_from import OWNER_ARM, dated
+from tests.test_automatic_from import DAY, OWNER_ARM, dated
+from tests.test_rehearsal import lab_entry, line, qd_signal, tail
 
 SALE = "qd-options_clone-20261223-00000000000000aa"  # the bot's own intent to sell
 STOP = "qd-options_clone-20261223-00000000000000bb"  # the bot's own intent to protect
@@ -421,6 +422,133 @@ def test_another_trades_orders_are_not_this_ones() -> None:
 )
 def test_rows_that_leave_a_doubt_are_not_the_stops_exit(rows: list[Any]) -> None:
     assert armed.closed_by_the_stop(rows, T.I1) is None
+
+
+# ---- two plans that name one entry -----------------------------------------------------------------------------------
+
+
+OTHER = "qd-options_clone-20261223-00000000000000cc"  # a second entry of the bot, with an id of its own
+LATER = "10:26"  # the bar of its signal
+
+
+def of_the_other(rows: list[Any]) -> list[Any]:
+    """The same trade once more, under the second entry's id."""
+    own = [r for r in rows if r["intent_id"] == T.I1]
+    cid = [r["client_order_id"] for r in own]
+    return [
+        {**r, "intent_id": OTHER, "client_order_id": c and c.replace(T.I1, OTHER), "seq": r["seq"] + 40}
+        for r, c in zip(own, cid, strict=True)
+    ]
+
+
+def two_plans(
+    tmp: Path,
+    mp: pytest.MonkeyPatch,
+    orders: list[Any],
+    bots: tuple[str, str],
+    *,
+    entry: str = T.I1,
+    bar: str = LATER,
+    lab: str = "premium",
+    filled: bool = True,
+    day: str | None = f'"{DAY}"',
+) -> tuple[Any, ...]:
+    """A night on which each desk holds two plans, the bot's second one naming `entry`: the exit code, the status of
+    each difference and the notes on a shared entry."""
+    mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
+    mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
+    base = T.stage(tmp / "in", orders=orders, evidence=A.CLEAN, audit=[OWNER_ARM])
+    both = [plans(bot, lab) for bot in bots]
+    second = {"trade_id": "2026-12-23-O-2", "signal_bar": bar}
+    if not filled:
+        for p in both:
+            p["cplan"].update(state="rejected", filled=False, exit_reason=None, exit_at=None)
+            p["lplan"].update(state="rejected", filled=False, exit_reason=None, exit_at=None)
+    A.restage(base, "clone-plans.jsonl", [both[0]["cplan"], {**both[1]["cplan"], **second, "entry_id": entry}])
+    A.restage(base, "lab-plans.jsonl", [both[0]["lplan"], {**both[1]["lplan"], **second}])
+    if bar != T.KEY["signal_bar"]:
+        entered = line(bar, [qd_signal(gates={}, reason=None, failed=[], why=None)], action="entered")
+        A.restage(base, "lab.jsonl", [lab_entry("10:04"), lab_entry(bar), tail()])
+        A.restage(base, "clone-decisions.jsonl", [*A.staged(base, "clone-decisions.jsonl"), entered])
+    code = T.go(tmp, dated(T.registry(tmp, A.R), day))
+    doc = T.result(tmp)
+    return code, [r["status"] for r in doc["runs"]], [n for n in doc["notes"] if "one entry" in n]
+
+
+def shared(bar: str) -> str:
+    return f"{bar}: more than one of the bot's plans names this one entry: whose exit its fills are is unknown"
+
+
+ONE_BAR = T.KEY["signal_bar"]
+WHERE = pytest.mark.parametrize("bar", [LATER, ONE_BAR], ids=["at two signals", "at one signal"])
+
+
+@WHERE
+@pytest.mark.parametrize("lab", ["premium", "broker-stop"])
+@pytest.mark.parametrize(
+    "bots",
+    [("premium", "premium"), ("premium", "broker-stop"), ("broker-stop", "broker-stop"), ("broker-stop", "time")],
+)
+def test_one_stop_is_never_the_exit_of_two_plans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bots: tuple[str, str], lab: str, bar: str
+) -> None:
+    """Wanted: two plans that name one entry have one stop between them, so neither exit can be read, whatever the
+    bot wrote. Until now the stop counted for both, and the night could pass."""
+    got = two_plans(tmp_path, monkeypatch, RACE, bots, bar=bar, lab=lab)
+    assert got == (3, ["unknown", "unknown"], [shared(ONE_BAR), shared(bar)])
+
+
+@WHERE
+def test_our_own_sale_is_never_the_exit_of_two_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bar: str) -> None:
+    orders = [*bought(), ASKED, CANCEL, CANCELLED, *sale()]
+    got = two_plans(tmp_path, monkeypatch, orders, ("premium", "premium"), bar=bar)
+    assert got == (3, ["unknown", "unknown"], [shared(ONE_BAR), shared(bar)])
+
+
+@WHERE
+def test_two_plans_of_one_entry_that_never_filled_are_not_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bar: str
+) -> None:
+    """The bot sent one order where the paper desk sent two, and neither was filled."""
+    orders = [*bought()[:4], T.ev("cancel_confirmed", 7, "e0", "2026-12-23T15:06:00Z", broker_status="canceled")]
+    got = two_plans(tmp_path, monkeypatch, orders, ("premium", "premium"), bar=bar, filled=False)
+    assert got == (3, ["unknown", "unknown"], [shared(ONE_BAR), shared(bar)])
+
+
+def test_what_is_known_to_be_wrong_still_fails_beside_a_shared_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Passes today and must keep passing: a second closing leg with a fill has no counterpart, whoever's it is."""
+    assert two_plans(tmp_path, monkeypatch, [*RACE, *sale()], ("premium", "premium"))[0] == 1
+
+
+@WHERE
+@pytest.mark.parametrize("bots", [("premium", "premium"), ("broker-stop", "premium")])
+def test_two_plans_with_an_entry_each_are_read_one_by_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bots: tuple[str, str], bar: str
+) -> None:
+    """The control: a good night of two trades, each with its own entry and its own stop."""
+    got = two_plans(tmp_path, monkeypatch, [*RACE, *of_the_other(RACE)], bots, entry=OTHER, bar=bar)
+    assert got == (0, ["explained", "explained"], [])
+
+
+@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+@pytest.mark.parametrize(
+    ("bots", "want"),
+    [
+        (("broker-stop", "broker-stop"), (0, ["explained", "explained"])),
+        (("premium", "broker-stop"), (3, ["explained", "unknown"])),
+    ],
+)
+def test_before_the_date_two_plans_of_one_entry_are_scored_as_they_were(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bots: tuple[str, str],
+    want: tuple[Any, ...],
+    day: str | None,
+) -> None:
+    """Passes today and must keep passing: nothing already scoreable changes before the record's own date."""
+    assert two_plans(tmp_path, monkeypatch, RACE, bots, day=day) == (*want, [])
 
 
 # ---- before `automatic_from` --------------------------------------------------------------------------------------------
