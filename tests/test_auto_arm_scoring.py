@@ -8,6 +8,7 @@ A field, value or code that does not exist yet is marked PROPOSED NAME where it 
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 from typing import Any
@@ -457,3 +458,156 @@ def test_today_an_exit_held_back_once_and_then_sold_fails_an_otherwise_clean_nig
     assert doc["runs"] == [] and set(doc["checks"].values()) == {"PASS"}
     assert doc.get("disarm") is None and doc["armed"] == "armed"
     assert (code, doc["verdict"]) == (1, "fail")
+
+
+# ---- 6. the grant in force at the arm, the take, and an arming the api took back --------------------------------------
+
+ARM_SEQ = 57
+SEQ_ARM: dict[str, Any] = {**AUTO_ARM, "seq": ARM_SEQ}  # PROPOSED NAME (staged): the arm row's own number
+# The owner's second standing yes, given after his revoke (REVOKE) and before the night's arm.
+GRANT2: dict[str, Any] = {**GRANT, "ts": "2026-12-23T01:10:00.000000Z", "seq": 44}
+# The api's row for an automatic arming it took back (refused by the order service, or not reported taken in time).
+WITHDRAWN: dict[str, Any] = {
+    "action": "auto_withdrawn",  # PROPOSED NAME (staged): the api's own action word
+    "ts": "2026-12-23T14:11:00.210000Z",
+    "actor_kind": "auto",
+    "reason": None,
+    "arm_seq": ARM_SEQ,  # PROPOSED NAME (staged): the arm row it takes back, as the api names it
+}
+# The order service's report of its take, as the api's audit log holds it.
+TAKEN: dict[str, Any] = {
+    "action": "arm_taken",  # PROPOSED NAME (staged): the api's own action word
+    "ts": "2026-12-23T14:00:03.100000Z",
+    "actor_kind": "execution",
+    "reason": None,
+    "arm_seq": ARM_SEQ,
+    "taken": True,  # PROPOSED NAME (staged)
+}
+ATTEMPT: dict[str, Any] = {"action": "auto_attempt", "ts": "2026-12-23T14:00:00.700000Z", "actor_kind": "auto"}
+REFUSED: dict[str, Any] = {"action": "auto_refused", "ts": "2026-12-23T14:00:00.700000Z", "actor_kind": "auto"}
+OWNER_STOP: dict[str, Any] = {"ts": "2026-12-22T23:05:00.000000Z", "actor_kind": "owner", "reason": None}
+
+
+def without(row: dict[str, Any], *names: str) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in names}
+
+
+@pytest.mark.parametrize(
+    "audit",
+    [
+        pytest.param([GRANT, REVOKE, GRANT2, {**AUTO_ARM, "grant_seq": 44}], id="a new grant after the revoke"),
+        pytest.param([GRANT, AUTO_ARM, {**REVOKE, "ts": "2026-12-23T16:30:00Z"}], id="revoked later that day"),
+        pytest.param([GRANT, ATTEMPT, SEQ_ARM, TAKEN], id="every row of a taken night"),
+        pytest.param(
+            [GRANT, {**WITHDRAWN, "arm_seq": 30, "ts": "2026-12-23T13:59:59Z"}, SEQ_ARM],
+            id="a withdrawal that names an earlier night's arming",
+        ),
+    ],
+)
+def test_an_automatic_arm_under_the_grant_in_force_at_that_time_passes_like_the_owners_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+) -> None:
+    """Wanted: the grant counts at the moment of the arm. A revoke before a new grant, a revoke after the arm, the
+    order service's "taken" report and a withdrawal of another arming change nothing."""
+    code, doc = night(tmp_path, monkeypatch, audit=audit)
+    assert (code, doc["verdict"], doc["armed"], doc.get("disarm")) == (0, "pass", "armed", None)
+    assert doc["notes"] == []
+
+
+@pytest.mark.parametrize(
+    "audit",
+    [
+        pytest.param([{**GRANT, "ts": "2026-12-23T14:00:01Z"}, AUTO_ARM], id="the grant is later than the arm"),
+        pytest.param([GRANT, GRANT2, AUTO_ARM], id="a newer grant stands and the arm names the older one"),
+        pytest.param([GRANT, {**OWNER_STOP, "action": "disarm"}, AUTO_ARM], id="a disarm after the grant ended it"),
+        pytest.param([GRANT, {**OWNER_STOP, "action": "kill"}, AUTO_ARM], id="a kill after the grant ended it"),
+        pytest.param([GRANT, {**OWNER_STOP, "action": "kill_clear"}, AUTO_ARM], id="a kill cleared after the grant"),
+        pytest.param([GRANT, {**GRANT}, AUTO_ARM], id="two rows carry the grant's number"),
+        pytest.param([{**ATTEMPT, "seq": GRANT_SEQ}, GRANT, AUTO_ARM], id="another row carries the grant's number"),
+        pytest.param([{**GRANT, "seq": True}, {**AUTO_ARM, "grant_seq": True}], id="the number is not a number"),
+        pytest.param([GRANT, without(AUTO_ARM, "env")], id="the arm row names no env"),
+        pytest.param([without(GRANT, "env"), AUTO_ARM], id="the grant names no env"),
+        pytest.param([{**GRANT, "action": "grant_refused"}, AUTO_ARM], id="the row named is a refused grant"),
+    ],
+)
+def test_an_automatic_arm_whose_grant_was_not_in_force_at_that_time_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+) -> None:
+    """Fails today for another reason (no automatic arm counts) and must keep failing: the grant must be the owner's,
+    for paper, given before the arm, the newest word on it, and not ended by a revoke, a disarm or a kill."""
+    code, doc = night(tmp_path, monkeypatch, audit=audit)
+    assert (code, doc["verdict"], doc.get("disarm")) == (1, "fail", "arm_not_from_owner")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param([SEQ_ARM, WITHDRAWN], id="the api took the arming back"),
+        pytest.param([AUTO_ARM, WITHDRAWN], id="a withdrawal, and the arm row carries no number"),
+        pytest.param([SEQ_ARM, without(WITHDRAWN, "arm_seq")], id="a withdrawal that names no arming"),
+        pytest.param([SEQ_ARM, {**WITHDRAWN, "actor_kind": "unknown"}], id="a withdrawal by an actor not known"),
+        pytest.param([SEQ_ARM, {**TAKEN, "taken": False}], id="the order service refused the take"),
+        pytest.param([SEQ_ARM, without(TAKEN, "taken")], id="a take report that does not say taken"),
+        pytest.param([SEQ_ARM, TAKEN, WITHDRAWN], id="taken, then taken back"),
+    ],
+)
+@pytest.mark.parametrize("journaled", [True, False])
+def test_an_automatic_arming_the_api_took_back_fails_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[Any], journaled: bool
+) -> None:
+    """Wanted: a withdrawn automatic arming is no arming, whether or not the order service journaled it; the night is
+    `fail` and says why, never `pass`, `not_armed` or `insufficient`."""
+    kw: dict[str, Any] = {} if journaled else {"control": [], "orders": []}
+    code, doc = night(tmp_path, monkeypatch, audit=[GRANT, *rows], **kw)
+    assert (code, doc["verdict"], doc.get("disarm")) == (1, "fail", "arm_withdrawn")
+
+
+def test_an_automatic_arm_under_the_grant_that_the_order_service_did_not_take_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: exactly as an owner's arm the order service did not take (`arm_not_taken`), never `not_armed`."""
+    code, doc = night(tmp_path, monkeypatch, control=[], orders=[], audit=[GRANT, AUTO_ARM])
+    assert (code, doc["verdict"], doc.get("disarm")) == (1, "fail", "arm_not_taken")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param([ATTEMPT], id="the one attempt of the night, refused"),
+        pytest.param([ATTEMPT, REFUSED], id="the attempt and a request turned away"),
+        pytest.param([{**GRANT, "action": "grant_refused", "seq": 40}], id="a grant the api refused"),
+    ],
+)
+def test_a_night_the_system_tried_and_did_not_arm_is_not_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[Any]
+) -> None:
+    """Wanted: the api's rows of a refused attempt arm nothing and are not an actor nobody knows: `not_armed`."""
+    code, doc = night(tmp_path, monkeypatch, control=[], audit=[GRANT, *rows], orders=[])
+    assert (code, doc["verdict"], doc["armed"], doc.get("disarm")) == (8, "not_armed", "none", None)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param({**ATTEMPT, "action": "disarm", "reason": None}, id="a disarm by the automatic actor"),
+        pytest.param({**ATTEMPT, "action": "standing_revoke"}, id="a revoke by the automatic actor"),
+        pytest.param({**ATTEMPT, "action": "some_new_action"}, id="an action nobody knows"),
+        pytest.param({**ATTEMPT, "actor_kind": "unknown"}, id="an attempt by an actor not known"),
+    ],
+)
+def test_a_row_the_automatic_actor_has_no_business_writing_is_never_not_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]
+) -> None:
+    """Passes today and must keep passing: only the automatic actor's own kinds of row are known."""
+    code, doc = night(tmp_path, monkeypatch, control=[], audit=[GRANT, row], orders=[])
+    assert (code, doc["verdict"], doc.get("insufficient")) == (3, "insufficient", "unknown_actor")
+
+
+def test_the_grants_rows_do_not_hide_the_owners_own_disarm() -> None:
+    """Wanted: `NOT_ARMED` is explained after the owner's own disarm on an automatic night too. Today any staged row
+    that is neither an arm nor a disarm makes the answer False."""
+    own = {"action": "disarm", "ts": "2026-12-23T16:00:00.500000Z", "actor_kind": "owner", "reason": "OWNER"}
+    t = dt.datetime(2026, 12, 23, 17, 0, tzinfo=dt.UTC)
+    assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN, own], t) is True
+    assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN], t) is False  # the arm is the latest word
+    assert armed.owner_disarmed_before([GRANT, own, {**ATTEMPT, "action": "some_new_action"}], t) is False
