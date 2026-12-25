@@ -611,3 +611,26 @@ def test_the_grants_rows_do_not_hide_the_owners_own_disarm() -> None:
     assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN, own], t) is True
     assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN], t) is False  # the arm is the latest word
     assert armed.owner_disarmed_before([GRANT, own, {**ATTEMPT, "action": "some_new_action"}], t) is False
+
+
+@pytest.mark.parametrize("action", ["kill", "kill_clear"])
+def test_a_kill_row_does_not_hide_the_owners_own_disarm(action: str) -> None:
+    """Wanted: a kill ends a standing grant, so the host script must stage its rows; it is neither an arm nor a disarm
+    (the api's own armed state reads those two alone), so the latest of those still decides. Today any staged kill row
+    makes the answer False, and an ordinary refusal after the owner's own disarm fails the night."""
+    own = {"action": "disarm", "ts": "2026-12-23T16:00:00.500000Z", "actor_kind": "owner", "reason": "OWNER"}
+    kill = {"action": action, "ts": "2026-12-23T16:30:00.500000Z", "actor_kind": "owner", "reason": None}
+    t = dt.datetime(2026, 12, 23, 17, 0, tzinfo=dt.UTC)
+    assert armed.owner_disarmed_before([SEQ_ARM, own, kill], t) is True
+    assert armed.owner_disarmed_before([SEQ_ARM, kill], t) is False  # a kill is no disarm: the arm is the latest word
+
+
+def test_a_taken_night_staged_with_every_field_on_every_row_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Passes today and must keep passing: a query writes every field on every row, null where the row has none. None
+    of those nulls may be read as a missing number, a refused take or another env."""
+    fields = ("action", "ts", "actor_kind", "reason", "issued_at", "env", "seq", "grant_seq", "arm_seq", "taken")
+    rows = [{f: r.get(f) for f in fields} for r in (GRANT, {**ATTEMPT, "seq": ARM_SEQ - 1}, SEQ_ARM, TAKEN)]
+    code, doc = night(tmp_path, monkeypatch, audit=rows)
+    assert (code, doc["verdict"], doc["armed"], doc.get("disarm"), doc["notes"]) == (0, "pass", "armed", None, [])
