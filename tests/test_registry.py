@@ -45,10 +45,12 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0004",
         "QD-DEC-0005",
         "QD-DEC-0006",
+        "QD-DEC-0007",
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
         "QD-EXP-0004",
+        "QD-EXP-0005",
     }
     # The owner accepted QD-DEC-0001, QD-DEC-0003 and QD-EXP-0002 in writing on 2026-12-17, and QD-DEC-0004 and
     # QD-EXP-0003 on 2026-12-20; any other change of status must change this line too.
@@ -59,10 +61,12 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0004": "ACCEPTED",
         "QD-DEC-0005": "ACCEPTED",
         "QD-DEC-0006": "PROPOSED",
+        "QD-DEC-0007": "PROPOSED",
         "QD-EXP-0001": "PROPOSED",
         "QD-EXP-0002": "ACCEPTED",
         "QD-EXP-0003": "ACCEPTED",
         "QD-EXP-0004": "ACCEPTED",
+        "QD-EXP-0005": "PROPOSED",
     }
 
 
