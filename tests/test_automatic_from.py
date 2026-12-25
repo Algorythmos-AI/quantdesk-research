@@ -144,6 +144,7 @@ AFTER: dict[str, tuple[str, str | None]] = {
     "an end of day not flat": ("fail", None),
     "an end of day that could not be read": ("insufficient", None),
     "refused after the owner's disarm and a kill": ("pass", None),
+    "a row by hand with no action": ("insufficient", None),
     "armed by the system under the grant": ("pass", None),
     "armed by the system and taken back": ("fail", "arm_withdrawn"),
     "armed by the system, never journaled": ("fail", "arm_not_taken"),
