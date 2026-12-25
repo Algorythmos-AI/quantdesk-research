@@ -45,6 +45,21 @@ PAPER_POLL_S = 10
 WINDOW_BARS = max(1, math.ceil(PAPER_POLL_S / BAR.total_seconds()))
 BROKER_STOP = "broker-stop"
 RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
+# The rules of the clone's `decide.exit_reason`, as the record lists them: the only words of a plan a note repeats.
+EXIT_RULES = frozenset(
+    {
+        "flatten",
+        "day-loss",
+        "blind",
+        "stock-feed-stalled",
+        "chart",
+        "breakeven",
+        "premium",
+        "time",
+        "next-level",
+        "target",
+    }
+)
 VERDICTS = ("pass", "fail", "insufficient", "not_armed")
 CHECKS = ("R1", "R2", "R3", "R4", "R5", "R6")
 
@@ -569,6 +584,37 @@ def _shows_fill(o: Mapping[str, Any]) -> bool:
     if o.get("avg_price") is not None or o.get("broker_filled_at") is not None:
         return True
     return o.get("broker_status") in ("filled", "partially_filled")
+
+
+def closed_by_the_stop(orders: Sequence[Mapping[str, Any]], intent: str) -> Mapping[str, Any] | None:
+    """The fill that closed the entry `intent` when the stop resting at the broker sold all of it, else None. Of the
+    entry's closing legs only one protect leg may show a fill, and it sold exactly what the entry legs bought, by the
+    running counts (`qty_filled`) of their rows. Any doubt is None: an order of the night that is not ours to read
+    (`order_not_ours`), a count that is no whole number of at least 0, a fill with no count, a fill of any kind on an
+    exit or flatten leg or on a second protect leg, or a last fill that is not the leg's highest count."""
+    if any(order_not_ours(o) for o in orders):
+        return None
+    held: dict[str, dict[str, int]] = {"e": {}, "p": {}, "x": {}, "f": {}}
+    last: Mapping[str, Any] | None = None
+    for o in orders:
+        leg, count = _leg_of(o), _number(o.get("qty_filled"))
+        if o.get("intent_id") != intent or not leg:
+            continue
+        if (count is None and o.get("qty_filled") is not None) or (count is not None and count < 0):
+            return None
+        fill = o.get("event") in ("fill", "partial_fill")
+        if not fill and not _shows_fill(o):
+            continue
+        if not count:
+            return None
+        cid = str(o.get("client_order_id"))
+        held[leg][cid] = max(held[leg].get(cid, 0), count)
+        if fill and leg == "p":
+            last = o
+    if last is None or held["x"] or held["f"] or len(held["p"]) != 1:
+        return None
+    sold = sum(held["p"].values())
+    return last if last.get("qty_filled") == sold == sum(held["e"].values()) else None
 
 
 def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:

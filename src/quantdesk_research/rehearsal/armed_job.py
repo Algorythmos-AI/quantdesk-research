@@ -33,7 +33,9 @@ from typing import Any
 
 from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
 from quantdesk_research.rehearsal.armed import (
+    BROKER_STOP,
     EVIDENCE_BUILDS,
+    EXIT_RULES,
     EXPERIMENT,
     LATCH_BUILDS,
     NY,
@@ -43,6 +45,7 @@ from quantdesk_research.rehearsal.armed import (
     after_first_line,
     arming,
     cascade,
+    closed_by_the_stop,
     disarms,
     exit_bar,
     exit_status,
@@ -623,7 +626,8 @@ def score(
             add(k, "fill", "unexplained")
             return
         if qd_filled and qp is not None and lp is not None:
-            st, at = _exit(day, k, qp, lp, by_intent, frozenset(codes), notes)
+            by_stop = amended and closed_by_the_stop(orders, str(qp["entry_id"])) is not None
+            st, at = _exit(day, k, qp, lp, by_intent, frozenset(codes), notes, by_stop=by_stop)
             if st != "same":
                 add(k, "exit", st, at=at)
 
@@ -669,15 +673,27 @@ def _exit(
     by_intent: Mapping[str, list[Mapping[str, Any]]],
     codes: frozenset[str],
     notes: list[str],
+    *,
+    by_stop: bool,
 ) -> tuple[str, dt.datetime | None]:
     """One key's exits. QuantDesk's time is the broker's fill time of the leg that closed the position, found under
     the entry's intent id by its client_order_id suffix: the protect leg (`-p`) for `broker-stop`, else the exit and
     flatten legs (`-x`, `-f`). Where none is journaled the time is None (never the plan's `exit_at`), so only a
     comparison that needs the bar is `unknown`. The paper desk's time is its poll's. A `flatten` reads the contract's
     expiry date from the plan: expiring that day it is `expiry_cutoff`, else `flat_deadline`; with no expiry staged,
-    both readings must agree or the comparison is `unknown`."""
+    both readings must agree or the comparison is `unknown`. With `by_stop` (`closed_by_the_stop`, from
+    `automatic_from` on) a plan closed with any other reason is read as `broker-stop`: the bot keeps its own word when
+    the stop fills just as it asks to sell."""
     qr = str(qd.get("exit_reason") or "") or None
-    legs = ("p",) if qr == "broker-stop" else ("x", "f")
+    wrote = qd.get("exit_reason")
+    if by_stop and qd.get("state") == "closed" and isinstance(wrote, str) and wrote.strip() and wrote != BROKER_STOP:
+        word = wrote if wrote in EXIT_RULES else "a reason the record does not name"
+        notes.append(
+            f"{k[1]}: the stop resting at the broker sold all of QuantDesk's position: its exit is read from the leg "
+            f"that filled, as {BROKER_STOP} (the bot wrote: {word})"
+        )
+        qr = BROKER_STOP
+    legs = ("p",) if qr == BROKER_STOP else ("x", "f")
     rows = [o for o in by_intent.get(str(qd.get("entry_id")), []) if _leg(o) in legs]
     fills = [o for o in rows if o.get("event") in ("fill", "partial_fill")]
     qt = _ts(fills[-1].get("broker_filled_at")) if fills else None

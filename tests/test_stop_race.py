@@ -26,7 +26,7 @@ READ = "2026-12-23T10:30:11-05:00"  # when the bot saw the position gone
 
 def answered(leg: str, seq: int, ts: str) -> list[Any]:
     """An order's answer and its resolving, as the order service journals both: nothing filled yet."""
-    kw = {"qty_filled": 0, "broker_status": "new"}
+    kw: dict[str, Any] = {"qty_filled": 0, "broker_status": "new"}
     return [
         T.ev("broker_response", seq, leg, ts, **kw),
         T.ev("resolved", seq + 1, leg, ts, reason_code="FOUND_ACK", **kw),
