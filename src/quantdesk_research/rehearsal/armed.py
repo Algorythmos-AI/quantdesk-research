@@ -220,8 +220,9 @@ def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
 
 # The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
 # limits, and the standing latches (faults of execution itself) with an unreadable latch. The standing latches hold
-# the two execution has had from the start and its five stops of an armed night: a silent engine, an exit that did
-# not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day.
+# the two execution has had from the start and its six stops of an armed night: a silent engine, an exit that did
+# not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day, a
+# lost database.
 LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
 FAULT_LATCHES: frozenset[str] = frozenset(
     {
@@ -233,6 +234,7 @@ FAULT_LATCHES: frozenset[str] = frozenset(
         "LATCH_SELL_REFUSED",
         "LATCH_HELD_PAST_CLOSE",
         "LATCH_BLIND_EXITS",
+        "LATCH_DATABASE_LOST",
     }
 )
 
@@ -245,25 +247,36 @@ def fault_latch(code: Any) -> bool:
     return isinstance(code, str) and (code in FAULT_LATCHES or (code.startswith("LATCH_") and code not in LOSS_LATCHES))
 
 
-def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool:
-    """Whether the staged evidence holds a page of a standing latch (`fault_latch`) sent in the session's span: a line
-    of the page ledger, or a delivery latch in either pager folder. The latch tripped then, whatever the journal
-    holds, so the session is a fault with no disarm row too. The delivery latches are staged by date, the previous
-    session's afternoon among them: a page timed outside the span is another session's, as a disarm is; one whose
-    time cannot be read counts here. Evidence not staged or not read shows nothing (its checks are UNKNOWN already)."""
+def paged_in(evidence: Mapping[str, Any] | None, span: Span) -> list[Any]:
+    """The code of every page the staged evidence shows sent in the session's span: the lines of the page ledger, and
+    the delivery latches of both pager folders. The delivery latches are staged by date, the previous session's
+    afternoon among them: a page timed outside the span is another session's, as a disarm is; one whose time cannot be
+    read counts here. Evidence not staged or not read shows nothing (its checks are UNKNOWN already)."""
     if not isinstance(evidence, Mapping):
-        return False
+        return []
     pages = evidence.get("pages")
     rows = list(pages) if isinstance(pages, list) else []
     d = evidence.get("deliveries")
     for folder in d.values() if isinstance(d, Mapping) else ():
         rows += folder if isinstance(folder, list) else []
+    codes: list[Any] = []
     for r in rows:
-        if isinstance(r, Mapping) and fault_latch(r.get("code")):
+        if isinstance(r, Mapping):
             t = _utc(r.get("ts"))
             if t is None or in_span(t, span):
-                return True
-    return False
+                codes.append(r.get("code"))
+    return codes
+
+
+def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool:
+    """Whether a page of a standing latch (`fault_latch`) was sent in the session's span. The latch tripped then,
+    whatever the journal holds, so the session is a fault with no disarm row too."""
+    return any(fault_latch(c) for c in paged_in(evidence, span))
+
+
+# Execution's page that a held position has no stop while an order's outcome is unknown (oms/manager.py), once a trade
+# under the trade's number of the day: a whole code, never a prefix.
+NO_STOP_PAGE = re.compile(r"NO_STOP_ORDER_UNKNOWN(_T\d+)?")
 
 
 def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool) -> bool:
@@ -616,13 +629,14 @@ def _ceiling(v: Any) -> float | None:
     return float(v)
 
 
-def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any) -> tuple[str, list[int]]:
+def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any, span: Span) -> tuple[str, list[int]]:
     """Every fill had a stop resting at the broker within the owner's ceiling: each filled entry's `protected` time
     (execution #47's order event, written when a poll sees the trade's stop resting) minus its fill time (the broker's
     `broker_filled_at` on the fill event, else the fill event's own time) is at or under `r1_protect_ceiling_s`; one
     over it is FAIL; with the ceiling null (the owner has not set it) R1 is UNKNOWN. Also: the `unprotected` latch
     (the gateway's own bound, counted in polls) is not in force and was not paged (the ledger and the delivery
-    latches, so a removed latch file cannot hide a trip), every `protect_missing` was re-rested, and every filled
+    latches, so a removed latch file cannot hide a trip), no page of the span says a held position had no stop
+    (`NO_STOP_PAGE`), every `protect_missing` was re-rested, and every filled
     entry has its `protected` row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row). A page
     ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
@@ -637,6 +651,8 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any
         if isinstance(rows, list):
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
     if "LATCH_UNPROTECTED" in paged:
+        return "FAIL", []
+    if any(isinstance(c, str) and NO_STOP_PAGE.fullmatch(c) for c in paged_in(ev, span)):
         return "FAIL", []
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
@@ -882,7 +898,7 @@ def robustness_checks(
     unverified chain, or no evidence staged, reads nothing."""
     if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
         return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
-    r1, secs = _r1(orders, evidence, r1_ceiling_s)
+    r1, secs = _r1(orders, evidence, r1_ceiling_s, span)
     out = {
         "R1": r1,
         "R2": _r2(orders),
