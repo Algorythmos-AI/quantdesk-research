@@ -129,13 +129,14 @@ def figures_of(rec: Any) -> str:
 
 @dataclass(frozen=True)
 class OwnerValues:
-    """The values of the owner's a session is scored with. `strict`: his own came too late for it."""
+    """The values of the owner's a session is scored with. `late`: his own came too late for it, and
+    these are QD-EXP-0004's."""
 
     figures: str
     ceiling: Any
     stop_fill_decides: bool
     stale_refusals: bool
-    strict: bool
+    late: bool
 
 
 def accepted_in_time(rec: Any, day: dt.date) -> bool:
@@ -147,8 +148,8 @@ def accepted_in_time(rec: Any, day: dt.date) -> bool:
 
 def owner_values(rec: Any, old: Any, day: dt.date) -> OwnerValues:
     """The owner's values for `day`. Under QD-EXP-0005 his own count only when he fixed them (`accepted_at`) before that
-    session opened, 09:30 New York; a session already open or held then, or a time that cannot be read, takes the strict
-    ones: QD-EXP-0004's figures file and ceiling, and no to both questions, so that nothing is chosen after the fact.
+    session opened, 09:30 New York; a session already open or held then, or a time that cannot be read, takes
+    QD-EXP-0004's: its figures file and ceiling, and no to both questions, so that nothing is chosen after the fact.
     Under QD-EXP-0004 its file and ceiling, as ever. Refuses when the record it reads names no figures file."""
     figures, ceiling = figures_of(rec), rec.meta.get("r1_protect_ceiling_s")
     if rec.id != SUCCESSOR:

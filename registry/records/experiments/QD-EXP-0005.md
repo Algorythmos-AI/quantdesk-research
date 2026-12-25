@@ -37,12 +37,14 @@ session is scored exactly as it was before this record, and results already writ
 ## Figures for the owner
 
 **The owner fixes every value below before the first session opens: Monday 28 December 2026, 09:30 New York.** He writes
-the time in `accepted_at`, with its zone; the commit shows it too. None is changed after that. No dollar figure and no
+the time in `accepted_at`, with its zone. What checks it is the time GitHub shows for the merge of the accepting pull
+request, not the date of a commit, which its author can set. None is changed after that. No dollar figure and no
 account number is written here.
 
 **If he accepts later, every session already open or held by then is scored with the strict values**, so that no
 milder reading is chosen after a session was held. His own values count from the next session on. A time that is missing
-or cannot be read is late. Such a result says `owner_values: strict`.
+or cannot be read is late. Every result says which values were used, whose they are, and the `accepted_at` it read in
+this record and in QD-DEC-0007.
 
 | Figure | Front matter | Value now | Strict value |
 |---|---|---|---|

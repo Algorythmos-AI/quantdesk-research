@@ -521,28 +521,28 @@ def race_on_monday(tmp: Path, mp: pytest.MonkeyPatch, at: str, day: dt.date = MO
 @pytest.mark.parametrize("at", [IN_TIME, IN_TIME.strip('"')], ids=["quoted", "bare"])
 def test_values_fixed_before_the_open_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str) -> None:
     code, doc = race_on_monday(tmp_path, monkeypatch, at)
-    assert (code, doc["verdict"], "owner_values" in doc) == (0, "pass", False)
+    assert (code, doc["verdict"], doc["owner_values"]["from"]) == (0, "pass", NEW)
 
 
 @pytest.mark.parametrize("at", [LATE, LATE.strip('"'), '"2027-01-04T08:00:00-05:00"', *NO_TIME])
-def test_a_session_already_held_when_he_accepts_is_scored_with_the_strict_values(
+def test_a_session_already_held_when_he_accepts_is_scored_with_the_old_records_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
 ) -> None:
     """Wanted: nobody chooses a milder reading after a session was held. A time that cannot be read is late."""
     code, doc = race_on_monday(tmp_path, monkeypatch, at)
-    assert (code, doc["verdict"], doc["owner_values"]) == (3, "insufficient", "strict")
+    assert (code, doc["verdict"], doc["owner_values"]["from"]) == (3, "insufficient", OLD)
 
 
 def test_a_later_session_is_scored_with_his_values_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code, doc = race_on_monday(tmp_path, monkeypatch, '"2026-12-28T20:00:00-05:00"', TUESDAY)
-    assert (code, doc["verdict"], "owner_values" in doc) == (0, "pass", False)
+    assert (code, doc["verdict"], doc["owner_values"]["from"]) == (0, "pass", NEW)
 
 
 def test_a_late_yes_on_the_quote_is_read_as_no(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sig = Q.staged_chain_miss([A.STALE], 45.0)
     late = {"day": '"2026-12-23"', "accepted_at": '"2026-12-23T09:30:00-05:00"'}
     code, doc = Q.refused_night(tmp_path, monkeypatch, sig, "signal-refused", **late)
-    assert (code, doc["verdict"], doc["owner_values"]) == (1, "fail", "strict")
+    assert (code, doc["verdict"], doc["owner_values"]["from"]) == (1, "fail", OLD)
 
 
 @pytest.mark.parametrize(("at", "want"), [(IN_TIME, "PASS"), (LATE, "FAIL")])
@@ -583,4 +583,43 @@ def test_the_old_records_sessions_do_not_know_the_time_of_acceptance(
 ) -> None:
     root = accept_0005(T.registry(tmp_path, A.R), accepted_at=LATE)
     code, _, doc = score(tmp_path, monkeypatch, WEDNESDAY, root)
-    assert doc is not None and (code, "owner_values" in doc) == (0, False)
+    assert doc is not None and (code, "owner_values" in doc, "accepted_at" in doc) == (0, False, False)
+
+
+@pytest.mark.parametrize(
+    ("at", "read"),
+    [(IN_TIME, IN_TIME.strip('"')), (LATE.strip('"'), LATE.strip('"')), ("null", None), ('"soon"', "soon")],
+)
+@pytest.mark.parametrize("staging", [{}, {"audit": [], "control": [], "orders": []}], ids=["armed", "not armed"])
+def test_the_result_says_when_he_accepted_and_which_values_were_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staging: dict[str, Any], at: str, read: str | None
+) -> None:
+    root = accept_0005(
+        T.registry(tmp_path, A.R),
+        accepted_at=at,
+        r1_protect_ceiling_s="20",
+        stop_fill_decides_exit="true",
+        stale_refusal_is_quote_age="true",
+    )
+    write(accept_0007(root, "2026-12-27T17:00:00-05:00"), OLD, paper_figures_sha256=f"'{'d' * 64}'")
+    _, _, doc = score(tmp_path, monkeypatch, MONDAY, root, **staging)
+    assert doc is not None
+    assert doc["accepted_at"] == {NEW: read, "QD-DEC-0007": "2026-12-27T17:00:00-05:00"}
+    his = at == IN_TIME
+    assert doc["owner_values"] == {
+        "from": NEW if his else OLD,
+        "paper_figures_sha256": T.SHA if his else "d" * 64,
+        "r1_protect_ceiling_s": 20 if his else 30,
+        "stop_fill_decides_exit": his,
+        "stale_refusal_is_quote_age": his,
+    }
+
+
+@pytest.mark.parametrize("ceiling", ["null", ".nan", ".inf", '"soon"', "2026-12-27", "true"])
+def test_a_ceiling_that_is_no_number_is_written_as_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ceiling: str
+) -> None:
+    root = accept_0005(T.registry(tmp_path, A.R), r1_protect_ceiling_s=ceiling)
+    _, _, doc = score(tmp_path, monkeypatch, MONDAY, root)
+    assert doc is not None and doc["checks"]["R1"] == "UNKNOWN"
+    assert doc["owner_values"]["r1_protect_ceiling_s"] is None

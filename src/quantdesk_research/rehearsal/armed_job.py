@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -273,6 +274,15 @@ def close_of(doc: Any, x: dt.date) -> dt.datetime:
     return t
 
 
+def as_read(v: Any) -> str | None:
+    """A front matter value as text for the result: a time in ISO form, None when it is not there."""
+    return None if v is None else v.isoformat() if isinstance(v, dt.date) else str(v)
+
+
+def is_number(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def arm_between_sessions(row: Any, doc: Any, cal: Calendar, day: dt.date, span: Span) -> bool:
     """Whether an audit row is an automatic arm of `span` that is of no session's day: the api arms a session on its own
     New York day, in the morning. One of this session's day is judged there (`of_day`); one of a half day, whose
@@ -514,8 +524,16 @@ def score(
     doc: dict[str, Any] = {"experiment": experiment, "day": day.isoformat(), "armed": armed}
     if amended:
         doc["not_judged"] = list(NOT_JUDGED)
-    if owner.strict:
-        doc["owner_values"] = "strict"
+        doc["accepted_at"] = {
+            r.id: as_read(r.meta.get("accepted_at")) for r in records if r.id in (SUCCESSOR, FIRST_NIGHT_RECORD)
+        }
+        doc["owner_values"] = {
+            "from": EXPERIMENT if owner.late else SUCCESSOR,
+            "paper_figures_sha256": owner.figures,
+            "r1_protect_ceiling_s": owner.ceiling if is_number(owner.ceiling) else None,
+            "stop_fill_decides_exit": owner.stop_fill_decides,
+            "stale_refusal_is_quote_age": owner.stale_refusals,
+        }
     if doubts:
         doc["unjudged"] = doubts
     if unplanned:
@@ -977,5 +995,9 @@ def run(
         f"{day.isoformat()}: {v}; checks {doc.get('checks', {})}; unexplained runs {unexplained}; "
         f"refusals {len(doc.get('refusals', []))}"
         + (f"; not judged: {', '.join(doc['not_judged'])}" if "not_judged" in doc else "")
-        + ("; the owner's values came after the open: the strict ones are used" if "owner_values" in doc else "")
+        + (
+            f"; {EXPERIMENT}'s values are used, the owner's own came after the open"
+            if doc.get("owner_values", {}).get("from") == EXPERIMENT
+            else ""
+        )
     )

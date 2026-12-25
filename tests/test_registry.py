@@ -562,6 +562,7 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
         ({"accepted_at": '"2026-12-27"'}, "bad-accepted-at"),  # a day, not a time
         ({"accepted_at": '"2026-12-27T18:00:00"'}, "bad-accepted-at"),  # of no zone
         ({"accepted_at": "true"}, "bad-accepted-at"),
+        ({"accepted_at": '"2020-01-01T00:00:00Z"'}, "bad-accepted-at"),  # before the record was written
         ({"stale_refusal_is_quote_age": None}, "bad-stale-refusal-is-quote-age"),
         ({"stale_refusal_is_quote_age": "1"}, "bad-stale-refusal-is-quote-age"),
         ({"stale_refusal_is_quote_age": '"true"'}, "bad-stale-refusal-is-quote-age"),
@@ -634,6 +635,7 @@ def test_the_real_qd_exp_0005_counts_its_milder_places_right(repo_root: Path) ->
         ("ACCEPTED", 'accepted_at: "2026-12-27"\n', True),
         ("ACCEPTED", "accepted_at: 2026-12-27 18:00:00\n", True),  # of no zone
         ("ACCEPTED", "accepted_at: soon\n", True),
+        ("ACCEPTED", 'accepted_at: "2020-01-01T00:00:00Z"\n', True),  # before the record was written
     ],
 )
 def test_qd_dec_0007_names_the_time_it_was_accepted(tmp_path: Path, status: str, at: str, bad: bool) -> None:

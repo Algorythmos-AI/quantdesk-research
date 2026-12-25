@@ -238,9 +238,13 @@ def _live_from(rec: Record) -> list[Issue]:
     return []
 
 
+def _time(v: object) -> dt.datetime:
+    return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
 def _aware(v: object) -> bool:
     try:
-        return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00")).tzinfo is not None
+        return _time(v).tzinfo is not None
     except ValueError:
         return False
 
@@ -255,6 +259,9 @@ def _accepted_at(rec: Record) -> list[Issue]:
         return [Issue("bad-accepted-at", rec.id, "not null or a time with its zone")]
     if at is None and rec.status == Status.ACCEPTED.value:
         return [Issue("bad-accepted-at", rec.id, "accepted with no time")]
+    written = _date_of(rec.meta.get("date"))
+    if at is not None and written is not None and _time(at).date() < written:  # both in the zone he wrote the time in
+        return [Issue("bad-accepted-at", rec.id, "before the record's own date")]
     return []
 
 
