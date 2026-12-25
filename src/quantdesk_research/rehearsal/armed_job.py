@@ -351,6 +351,9 @@ def score(
         cplans_at.setdefault(_key(p), []).append(p)
     qd_sent = set(cplans_at)
     key_of = {str(p["entry_id"]): k for k, ps in cplans_at.items() for p in ps}
+    # An entry that more than one plan names has one set of fills between them: no such plan's exit can be read.
+    named = [str(p["entry_id"]) for ps in cplans_at.values() for p in ps]
+    shared = {e for e in named if named.count(e) > 1} if amended else set()
 
     def entry_rows_of(p: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         return [o for o in by_intent.get(str(p["entry_id"]), []) if _leg(o) in ("", "e")]
@@ -589,6 +592,11 @@ def score(
     def compare(k: tuple[str, str, str, str], qp: Mapping[str, Any] | None, lp: Mapping[str, Any] | None) -> None:
         """One QuantDesk entry at `k` (its plan `qp`) against the paper desk's entry of the same rank (`lp`)."""
         ev = entry_rows_of(qp) if qp is not None else []
+        if qp is not None and str(qp["entry_id"]) in shared:
+            notes.append(
+                f"{k[1]}: more than one of the bot's plans names this one entry: whose exit its fills are is unknown"
+            )
+            add(k, "exit", "unknown")
         rejected = [o for o in ev if o.get("event") == "rejected"]
         qd_filled = any(o.get("event") in ("fill", "partial_fill") and _leg(o) == "e" for o in ev)
         # a key the paper desk entered with no plan line copied: whether it filled is unknown, never False
@@ -625,7 +633,7 @@ def score(
         if qd_filled != lab_filled:
             add(k, "fill", "unexplained")
             return
-        if qd_filled and qp is not None and lp is not None:
+        if qd_filled and qp is not None and lp is not None and str(qp["entry_id"]) not in shared:
             by_stop = amended and closed_by_the_stop(orders, str(qp["entry_id"])) is not None
             st, at = _exit(day, k, qp, lp, by_intent, frozenset(codes), notes, by_stop=by_stop)
             if st != "same":
