@@ -56,6 +56,7 @@ from quantdesk_research.rehearsal.armed import (
     latch_loss,
     new_rules_on,
     of_day,
+    order_not_ours,
     over_one_contract,
     owner_disarmed_before,
     r6,
@@ -233,18 +234,35 @@ def session_span(doc: Any, cal: Calendar, day: dt.date) -> Span:
     while cal.kind(d) != "full":  # a day not scored (half or closed) never ends a span
         d -= dt.timedelta(days=1)
 
-    def close_of(x: dt.date) -> dt.datetime:
-        rows = [r for r in doc.get("sessions", []) if isinstance(r, Mapping) and r.get("date") == x.isoformat()]
-        raw = rows[0].get("close") if len(rows) == 1 else None
-        try:
-            t = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
-        except ValueError:
-            t = None
-        if t is None or t.tzinfo is None or t.astimezone(NY).date() != x:
-            raise CalendarError(f"no close of {x.isoformat()}")
-        return t
+    return close_of(doc, d), close_of(doc, day)
 
-    return close_of(d), close_of(day)
+
+def close_of(doc: Any, x: dt.date) -> dt.datetime:
+    """The close of session `x`, a half day's its own, from its one row of the staged calendar."""
+    rows = [r for r in doc.get("sessions", []) if isinstance(r, Mapping) and r.get("date") == x.isoformat()]
+    raw = rows[0].get("close") if len(rows) == 1 else None
+    try:
+        t = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        t = None
+    if t is None or t.tzinfo is None or t.astimezone(NY).date() != x:
+        raise CalendarError(f"no close of {x.isoformat()}")
+    return t
+
+
+def arm_between_sessions(row: Any, doc: Any, cal: Calendar, day: dt.date, span: Span) -> bool:
+    """Whether an audit row is an automatic arm of `span` that is of no session's day: the api arms a session on its own
+    New York day, in the morning. One of this session's day is judged there (`of_day`); one of a half day, whose
+    morning lies in the next full session's span, is the half day's up to its own close; one before the span is staged
+    only for a row that names it, and is an earlier night's."""
+    if not is_automatic(row) or of_day(row, day):
+        return False
+    for t in (_ts(row.get("ts")), _ts(row.get("issued_at"))):
+        if t is not None and in_span(t, span):
+            on = t.astimezone(NY).date()
+            if cal.kind(on) != "half" or t > close_of(doc, on):
+                return True
+    return False
 
 
 def score(
@@ -390,6 +408,11 @@ def score(
         (r, under_grant(audit or [], r)) for r in audit or [] if amended and is_automatic(r) and of_day(r, day)
     ]
     no_grant = any(granted == "no" for _, granted in automatic)
+    two = len(automatic) > 1  # the api makes one attempt a night: two is a known fault, both taken or not
+    try:
+        between = amended and any(arm_between_sessions(r, cal_doc, cal, day, span) for r in audit or [])
+    except CalendarError as e:
+        raise JobRefused(A_ERROR, f"a half day's close cannot be read from the staged calendar ({e})") from None
     withdrawn = any(granted != "no" and taken_back(audit or [], r, day) for r, granted in automatic)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
     # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
@@ -444,6 +467,8 @@ def score(
             over, readable = over_one_contract(orders)
             if not readable:
                 doubts.append("first_night_quantity")
+    if amended and any(order_not_ours(o) for o in orders):
+        doubts.append("unread_order")
     if armed == "none" and (audit is None or before or unknown_actor or doubts):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
@@ -469,6 +494,12 @@ def score(
     elif not_owner or no_grant:
         fault = "fault"
         doc["disarm"] = "arm_not_from_owner"
+    elif two:
+        fault = "fault"
+        doc["disarm"] = "two_automatic_arms"
+    elif between:
+        fault = "fault"
+        doc["disarm"] = "arm_of_another_day"
     if armed == "none" and fault != "fault" and not broken:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
     checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s"), amended=amended))

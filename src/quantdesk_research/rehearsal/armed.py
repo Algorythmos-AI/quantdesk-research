@@ -473,7 +473,6 @@ def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
     `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
     `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`).
     `arm_times`: an automatic arm of the day whose own two times are missing or contradict (`under_grant`).
-    `two_automatic_arms`: the api arms a night once.
     `withdrawn_arm_not_staged`: a row of the day that takes back an arming that no staged automatic arm is known to
     be, by its number.
     `other_account`: the rows that say whose they are do not all say the same, or some that should say do not."""
@@ -482,8 +481,6 @@ def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
         out.append("unknown_action")
     if any(is_automatic(r) and of_day(r, day) and under_grant(audit, r) == "unclear" for r in audit):
         out.append("arm_times")
-    if sum(is_automatic(r) and of_day(r, day) for r in audit) > 1:
-        out.append("two_automatic_arms")
     arms = {_number(r.get("seq")) for r in audit if is_automatic(r)} - {None}
     if any(_takes_back(r) and of_day(r, day) and _number(r.get("arm_seq")) not in arms for r in audit):
         out.append("withdrawn_arm_not_staged")
@@ -529,46 +526,73 @@ def _codes_of(o: Mapping[str, Any]) -> list[Any]:
     return [o.get("reason_code"), *(many if isinstance(many, list) else [])]
 
 
+# What an order row can say happened (contracts order_event@1), beside `sent` and its answers.
+OTHER_EVENTS: frozenset[str] = frozenset(
+    {
+        "intent_received",
+        "cancel_requested",
+        "cancel_refused",
+        "protected",
+        "protect_missing",
+        "rerested",
+        "pending_unresolved",
+    }
+)
+# What only a row of an order that was sent holds.
+OF_AN_ORDER = ("qty", "qty_filled", "broker_status", "broker_order_id", "broker_filled_at", "order_type")
+
+
+def order_not_ours(o: Mapping[str, Any]) -> bool:
+    """Whether an order row cannot be tied to a leg of our own. Every row of an order carries the leg's own id, made of
+    its intent's: an id that is not is nobody's we know, on any row, and so is a `sent` or answered row with no id (the
+    fill of a stop the broker made itself among them), and a row that does not say what happened. One answer has no id
+    by design: the guard's refusal, written before any order. It names its codes and nothing of an order
+    (`OF_AN_ORDER`); with any of that in it, it is no such refusal."""
+    event = o.get("event")
+    if not isinstance(o.get("intent_id"), str) or not isinstance(event, str):
+        return True
+    if event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
+        return True
+    if o.get("client_order_id") not in (None, ""):
+        return not _leg_of(o)
+    if event == "rejected":
+        return any(o.get(k) is not None for k in OF_AN_ORDER)
+    return event not in OTHER_EVENTS
+
+
 def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
     """What the day's entries, of every engine, hold beyond one contract and one entry, and whether their quantity can
     be read. An entry is an intent whose entry leg was sent, filled or not. More than one contract is an order for
     more (`qty` of a `sent` row) or more filled over all the entry legs (`qty_filled`, a running count of its leg). The
-    second value is False when an entry leg has no `sent` row with a `qty` of at least one, or a fill no count, or when
-    the leg of a `sent` or answered row cannot be told: it may be an entry's. Two rows have no order id by design and
-    are no entry: a refusal (the guard's, before any order), and the fill of the stop the broker made beside an entry,
-    under the intent of an entry that was sent and for no more than that entry filled. A protect, exit or flatten leg
-    counts for nothing."""
+    second value is False when an entry leg has no `sent` row with a `qty` of at least one, or a fill no count, when an
+    order is not ours to read (`order_not_ours`: it may be an entry), or when a protect, exit or flatten leg has no
+    entry of its own intent that day. Such a leg beside its entry counts for nothing."""
     entries: set[str] = set()
+    closing: set[str] = set()
     ordered: dict[str, int] = {}
     filled: dict[str, int] = {}
-    held: dict[str, int] = {}  # by intent: the most one of its entry legs filled
-    no_id: list[tuple[str, int | None]] = []  # the fills with no order id: their intent and count
-    readable = True
+    readable = not any(order_not_ours(o) for o in orders)
     for o in orders:
         event, leg, intent = o.get("event"), _leg_of(o), str(o.get("intent_id"))
-        if event not in {"sent", *ANSWERS} or leg in ("p", "x", "f") or (leg == "" and event == "rejected"):
+        if event not in {"sent", *ANSWERS} or not leg:
             continue
-        n = _number(o.get("qty") if event == "sent" else o.get("qty_filled"))
         if leg != "e":
-            if leg == "" and event in ("fill", "partial_fill"):
-                no_id.append((intent, n))
-            else:
-                readable = False
+            closing.add(intent)
             continue
         entries.add(intent)
         cid = str(o.get("client_order_id"))
         ordered.setdefault(cid, 0)
+        n = _number(o.get("qty") if event == "sent" else o.get("qty_filled"))
         if event == "sent":
             readable = readable and n is not None and n > 0
             ordered[cid] = max(ordered[cid], n or 0)
         else:
             readable = readable and not (event in ("fill", "partial_fill") and n is None)
             filled[cid] = max(filled.get(cid, 0), n or 0)
-            held[intent] = max(held.get(intent, 0), n or 0)
-    readable = readable and all(n is not None and n <= held.get(intent, 0) for intent, n in no_id)
+    readable = readable and closing <= entries and 0 not in ordered.values()
     more = max(ordered.values(), default=0) > 1 or sum(filled.values()) > 1
     over = ["more_than_one_contract"] if more else []
-    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable and 0 not in ordered.values()
+    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable
 
 
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:
@@ -947,13 +971,21 @@ EOD_NOT_READ: frozenset[str] = frozenset(
 
 
 def _r4(
-    ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool, amended: bool
+    ev: Mapping[str, Any],
+    control: Sequence[Any],
+    day: dt.date,
+    span: Span,
+    orders: Sequence[Mapping[str, Any]],
+    *,
+    evidence_build: bool,
+    amended: bool,
 ) -> str:
     """End-of-day reconcile clean: the day's result file with the code OK and no mismatch, no reconcile block, no
     RECONCILE_MISMATCH disarm. A code that names a fault is FAIL whatever the figures and the block say; one that
     says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN (the code is read from
-    `automatic_from` on). From then on a run with no readable time, or one before the close, and a figure that is no
-    whole number of at least 0, are UNKNOWN too. No result file is FAIL on a build that writes it every run
+    `automatic_from` on). From then on an account that is not flat is FAIL; a run with no readable time, or
+    one before the close, a figure (compared, mismatches, orphans) that is no whole number of at least 0, and no order
+    compared on a night with fills are UNKNOWN. No result file is FAIL on a build that writes it every run
     (EVIDENCE_BUILDS), UNKNOWN before."""
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
@@ -970,18 +1002,27 @@ def _r4(
     mism, comp = eod.get("mismatches"), eod.get("compared")
     if amended:
         mism, comp = _number(mism), _number(comp)
-    if isinstance(mism, int) and mism > 0:
+    if (isinstance(mism, int) and mism > 0) or (amended and eod.get("not_flat") is True):
         return "FAIL"
     code = eod.get("code")
     if amended and code != EOD_OK:
         return "UNKNOWN" if not isinstance(code, str) or code in EOD_NOT_READ else "FAIL"
     if amended:
         ran = _utc(eod.get("ran_at"))
-        if ran is None or ran < span[1] or (mism is not None and mism < 0) or (comp is not None and comp < 0):
+        figures = (mism, comp, _number(eod.get("orphans")))
+        if ran is None or ran < span[1] or any(n is None or n < 0 for n in figures):
+            return "UNKNOWN"
+        if (comp == 0 and any(map(_filled, orders))) or eod.get("not_flat") not in (None, False):
             return "UNKNOWN"
     if not (isinstance(mism, int) and isinstance(comp, int)) or ev.get("reconcile_block") is not False:
         return "UNKNOWN"
     return "PASS"
+
+
+def _filled(o: Mapping[str, Any]) -> bool:
+    """Whether an order row says something was filled, a fill with no count that can be read among them."""
+    n = _number(o.get("qty_filled"))
+    return n > 0 if n is not None else o.get("event") in ("fill", "partial_fill")
 
 
 def _delivered(ev: Mapping[str, Any]) -> set[tuple[str, str]] | None:
@@ -1119,7 +1160,7 @@ def robustness_checks(
         "R1": r1,
         "R2": _r2(orders),
         "R3": _r3(orders, evidence),
-        "R4": _r4(evidence, control, day, span, evidence_build=evidence_build, amended=amended),
+        "R4": _r4(evidence, control, day, span, orders, evidence_build=evidence_build, amended=amended),
         "R5": _r5(evidence, day, span, orders, control, evidence_build=evidence_build),
     }
     return out, {"r1_seconds": secs}

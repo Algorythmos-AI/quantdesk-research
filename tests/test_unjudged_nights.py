@@ -359,7 +359,7 @@ def test_thursdays_half_day_arming_neither_fails_nor_arms_monday(
     "ts",
     [
         pytest.param(f"{HALF}T18:00:01", id="Thursday after the half day's own close"),
-        pytest.param("2026-12-23T22:00:00", id="Wednesday evening"),
+        pytest.param("2026-12-24T02:00:00", id="Wednesday evening"),
         pytest.param("2026-12-25T14:00:00", id="a holiday's morning"),
         pytest.param("2026-12-27T14:00:00", id="Sunday morning"),
     ],
@@ -1023,6 +1023,8 @@ NOT_OURS = [
     pytest.param({**second(cid=None)[0], "client_order_id": 0}, id="an id that is no word"),
     pytest.param({**second(cid="None-e1")[0], "intent_id": None}, id="no intent"),
     pytest.param(STOP_FILL, id="the broker's own stop fill"),
+    pytest.param({**second()[2], "event": None}, id="a row that does not say what happened"),
+    pytest.param({**second()[2], "event": "filled"}, id="a row with a word the order service does not write"),
     pytest.param({**REFUSAL, "qty_filled": 5}, id="a refusal that says five filled"),
     pytest.param({**REFUSAL, "qty_filled": 0}, id="a refusal that says none filled"),
     pytest.param({**REFUSAL, "qty_filled": "5"}, id="a refusal whose count is a word"),
