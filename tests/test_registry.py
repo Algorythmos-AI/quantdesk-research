@@ -597,3 +597,11 @@ def test_the_records_the_owner_accepted_are_not_touched(repo_root: Path) -> None
         "experiments/QD-EXP-0003.md": "b9e8a8623b3946b2b2c45cbae1279379",
         "decisions/QD-DEC-0005.md": "02460bae39d0c3868933c2266449f1bb",
     }
+
+
+def test_the_real_qd_exp_0005_counts_its_milder_places_right(repo_root: Path) -> None:
+    body = next(r for r in load_records(repo_root)[0] if r.id == "QD-EXP-0005").body
+    head, _, rest = body.partition(" things are known that can give a better verdict here than under QD-EXP-0004.\n\n")
+    places = [x for x in rest.split("\n\n")[0].splitlines() if x.startswith("- ")]
+    assert head.endswith({5: "Five", 6: "Six", 7: "Seven"}[len(places)])
+    assert "name one entry" in rest and "for its age alone" in rest

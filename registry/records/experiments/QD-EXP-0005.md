@@ -68,8 +68,9 @@ Written on 2026-12-26.
 ## Rules
 
 QD-EXP-0004's question, session selection, inputs, checks R1 to R6, comparison of entries and exits, cascade, verdicts
-and stop rule hold here, word for word, with "this record" read as this one. So does QD-EXP-0003's table of explained entries, which
-QD-EXP-0004 uses. Rules 1 to 15 below are the only changes. A session needs this record, QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD-DEC-0005 to be ACCEPTED.
+and stop rule hold here, word for word, with "this record" read as this one. So does QD-EXP-0003's table of
+explained entries, which QD-EXP-0004 uses. Rules 1 to 15 below are the only changes. A session needs this record,
+QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD-DEC-0005 to be ACCEPTED.
 
 "Automatic night" means a session with an arming of its own day that the api made by itself.
 
@@ -150,7 +151,8 @@ QD-EXP-0004 uses. Rules 1 to 15 below are the only changes. A session needs this
       the window: such a night can pass. It is stricter against any other reason. So it is the owner's to choose, and
       nothing chooses it for him.
     - Whatever he chooses: when two or more of the bot's plans name the same entry, the exit of each is unknown and the
-      night is at best `insufficient`.
+      night is at best `insufficient`. This is **milder than QD-EXP-0004** where the exits compared there would have been
+      unexplained: that night was a `fail` and is `insufficient` here. It is never a `pass`.
 15. **A quote refused as not usable, for its age alone.** QD-EXP-0003's table explains a contract the clone refused for
     its quote's age only under the reason `stale-quote`. The clone now also writes `quote-not-usable`.
     - **`stale_refusal_is_quote_age` null or false:** the table as it is. `quote-not-usable` is unexplained, so an entry
@@ -182,12 +184,14 @@ apply it.
 
 As in QD-EXP-0004. This is **rehearsal evidence only**: no session here counts toward a live evidence gate.
 
-Five things are known that can give a better verdict here than under QD-EXP-0004.
+Six things are known that can give a better verdict here than under QD-EXP-0004.
 
 - An automatic arming under the owner's yes counts as his (rule 2), one of a half day in the span too (rule 6).
 - The refusal of a second entry on the first automatic night is explained, once QD-DEC-0007 is ACCEPTED (rule 8).
 - A kill or another known row after the owner's own disarm does not hide that disarm (rule 12).
 - A stop that sold decides the exit, only if the owner sets it so (rule 14).
+- Two or more of the bot's plans that name one entry can turn a `fail` into `insufficient`, whatever the owner sets
+  (rule 14, last point).
 - A quote refused as not usable for its age alone is explained, only if the owner sets it so (rule 15).
 
 The paper window of QD-EXP-0004 rule 4 stays open and still starts where it did. From this record's acceptance its end
