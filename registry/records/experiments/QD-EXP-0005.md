@@ -70,7 +70,8 @@ Written on 2026-12-26.
   listed here.
 - The services' code, the project's records and design notes, and made-up nights had been read. The rules below were
   shaped by them.
-- Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. The sealed sessions of
+- Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. Rule 15 and the strict
+  values were added on 2026-12-26, after an independent review of this text. The sealed sessions of
   19 November to 18 December were not used for this text.
 
 **Not checked for this text:** the scorer's results of 21, 22 and 23 December, which operating records of the span had
