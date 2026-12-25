@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -214,7 +215,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0007"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0008"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
@@ -498,3 +499,112 @@ def test_qd_exp_0004_automatic_from_is_null_or_a_session_date_from_the_first_ses
     extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n{line}'
     put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=extra))
     assert ("bad-automatic-from" in codes(root)) is bad
+
+
+# ---- QD-EXP-0005, which supersedes QD-EXP-0004 from its own first session ---------------------------------------------
+
+
+FIFTH = {
+    "decision": "QD-DEC-0001",
+    "first_session": '"2026-12-28"',
+    "supersedes": "QD-EXP-0004",
+    "live_from": "null",
+    "paper_figures_sha256": "null",
+    "r1_protect_ceiling_s": "null",
+    "stop_fill_decides_exit": "null",
+}
+SET = {"paper_figures_sha256": f"'{'a' * 64}'", "r1_protect_ceiling_s": "10", "stop_fill_decides_exit": "false"}
+
+
+def with_fifth(tmp_path: Path, status: str = "PROPOSED", older: str = "", **over: str | None) -> list[str]:
+    """The issues of a registry whose QD-EXP-0005 has these front matter lines (None: the key is not there)."""
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    fourth = (
+        'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n'
+        f"r1_protect_ceiling_s: null\n{older}"
+    )
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=fourth))
+    extra = "".join(f"{k}: {v}\n" for k, v in {**FIFTH, **over}.items() if v is not None)
+    doc = EXP.format(id="QD-EXP-0005", extra=extra).replace("status: PROPOSED", f"status: {status}")
+    put(root, "experiments", "QD-EXP-0005", doc)
+    return codes(root)
+
+
+def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp_path: Path) -> None:
+    assert with_fifth(tmp_path / "proposed") == []
+    assert with_fifth(tmp_path / "accepted", "ACCEPTED", **SET) == []
+    assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
+        "bad-paper-figures-sha256",
+        "bad-r1-ceiling",
+        "bad-stop-fill-decides-exit",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("over", "issue"),
+    [
+        ({"first_session": None}, "bad-first-session"),
+        ({"first_session": "null"}, "bad-first-session"),
+        ({"first_session": '"soon"'}, "bad-first-session"),
+        ({"first_session": "12"}, "bad-first-session"),
+        ({"first_session": "true"}, "bad-first-session"),
+        ({"first_session": "2026-12-28 09:00:00"}, "bad-first-session"),  # a time, not a day
+        ({"first_session": '"2026-12-22"'}, "bad-first-session"),  # before the record it supersedes began
+        ({"supersedes": None}, "bad-supersedes"),
+        ({"supersedes": "null"}, "bad-supersedes"),
+        ({"supersedes": "QD-EXP-0003"}, "bad-supersedes"),
+        ({"supersedes": "QD-EXP-0099"}, "bad-supersedes"),
+        ({"live_from": None}, "bad-live-from"),
+        ({"live_from": '"2026-12-28"'}, "bad-live-from"),  # not after its first session
+        ({"live_from": '"soon"'}, "bad-live-from"),
+        ({"paper_figures_sha256": None}, "bad-paper-figures-sha256"),
+        ({"paper_figures_sha256": "abc"}, "bad-paper-figures-sha256"),
+        ({"r1_protect_ceiling_s": None}, "bad-r1-ceiling"),
+        ({"r1_protect_ceiling_s": "0"}, "bad-r1-ceiling"),
+        ({"stop_fill_decides_exit": None}, "bad-stop-fill-decides-exit"),
+        ({"stop_fill_decides_exit": "1"}, "bad-stop-fill-decides-exit"),
+        ({"stop_fill_decides_exit": '"true"'}, "bad-stop-fill-decides-exit"),
+    ],
+)
+def test_qd_exp_0005_s_link_dates_and_owner_values_are_checked(
+    tmp_path: Path, over: dict[str, str | None], issue: str
+) -> None:
+    assert issue in with_fifth(tmp_path, **over)
+
+
+@pytest.mark.parametrize(
+    ("older", "bad"),
+    [
+        ("superseded_by: null\nsuperseded_from: null\n", False),  # as the owner left it
+        ('superseded_by: QD-EXP-0005\nsuperseded_from: "2026-12-28"\n', False),
+        ('superseded_by: QD-EXP-0005\nsuperseded_from: "2026-12-24"\n', True),  # two days for one cut-over
+        ("superseded_by: QD-EXP-0005\nsuperseded_from: null\n", True),
+    ],
+)
+def test_a_closing_written_in_qd_exp_0004_must_say_the_same_day(tmp_path: Path, older: str, bad: bool) -> None:
+    assert ("bad-supersedes" in with_fifth(tmp_path, older=older)) is bad
+
+
+def test_the_real_qd_exp_0005_leaves_every_owner_value_unset_while_proposed(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0005")
+    assert (rec.meta["first_session"], rec.meta["supersedes"]) == ("2026-12-28", "QD-EXP-0004")
+    assert rec.meta["live_from"] is None and rec.meta["superseded_by"] is None and rec.meta["superseded_from"] is None
+    for key in ("paper_figures_sha256", "r1_protect_ceiling_s", "stop_fill_decides_exit"):
+        assert (rec.meta[key] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+
+
+def test_the_records_the_owner_accepted_are_not_touched(repo_root: Path) -> None:
+    """The owner's decision: QD-EXP-0004, QD-DEC-0005 and QD-EXP-0003 keep every character they had."""
+    folder = repo_root / "registry" / "records"
+    assert {
+        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()[:32]
+        for name in ("experiments/QD-EXP-0004.md", "experiments/QD-EXP-0003.md", "decisions/QD-DEC-0005.md")
+    } == {
+        "experiments/QD-EXP-0004.md": "2cd61632dd8324e7bbc6b21bd5aa0bfc",
+        "experiments/QD-EXP-0003.md": "b9e8a8623b3946b2b2c45cbae1279379",
+        "decisions/QD-DEC-0005.md": "02460bae39d0c3868933c2266449f1bb",
+    }

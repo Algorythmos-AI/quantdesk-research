@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -328,16 +329,26 @@ def register(root: Path, code: str) -> Path:
     return root
 
 
-def capped_night(tmp: Path, mp: pytest.MonkeyPatch, code: str, registered: str | None = None) -> tuple[int, Any]:
+def capped_night(
+    tmp: Path,
+    mp: pytest.MonkeyPatch,
+    code: str,
+    registered: str | None = None,
+    *,
+    root: Path | None = None,
+    edit: Callable[[list[Any]], list[Any]] = list,
+    **staging: Any,
+) -> tuple[int, Any]:
     """The good day's one trade, taken and matched, then two later signals both desks saw: the paper desk entered
-    them, QuantDesk posted them and execution refused each with `code` before any leg."""
+    them, QuantDesk posted them and execution refused each with `code` before any leg. `root`: the registry to read
+    (the tests' copy without it); `edit` changes the order rows, `staging` any other staged input."""
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     orders = T.protected_day()
     for n, (_, ts, tail_hex) in enumerate(LATER):
         intent = f"qd-options_clone-20261223-{tail_hex}"
         row = T.ev("rejected", 31 + 2 * n, None, ts, reason_code=code, reason_codes=[code])
         orders += [{**T.ev("intent_received", 30 + 2 * n, None, ts), "intent_id": intent}, {**row, "intent_id": intent}]
-    base = T.stage(tmp / "in", orders=orders, evidence=CLEAN)
+    base = T.stage(tmp / "in", **{"orders": edit(orders), "evidence": CLEAN, **staging})
     entered = staged(base, "clone-decisions.jsonl")[0]
     (cplan,), (lplan,) = staged(base, "clone-plans.jsonl"), staged(base, "lab-plans.jsonl")
     bars = [bar for bar, _, _ in LATER]
@@ -359,7 +370,7 @@ def capped_night(tmp: Path, mp: pytest.MonkeyPatch, code: str, registered: str |
         "lab-plans.jsonl",
         [lplan, *[{**lplan, "signal_bar": b, "trade_id": f"2026-12-23-O-{n + 2}"} for n, b in enumerate(bars)]],
     )
-    root = T.registry(tmp, R)
+    root = T.registry(tmp, R) if root is None else root
     if registered is not None:
         register(root, registered)
     code_ = T.go(tmp, root)

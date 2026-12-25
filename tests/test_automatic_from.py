@@ -34,6 +34,34 @@ def dated(root: Path, day: str | None = f'"{DAY}"') -> Path:
     return root
 
 
+def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED", **fields: str) -> Path:
+    """The tests' copy of the registry with QD-EXP-0005 as the owner would write it on accepting: his values (the
+    tests' own) and `first` as its first session (the YAML text). `fields` replaces any other line. The real record is
+    never edited here, and QD-DEC-0007 is accepted only where a test says so (`accept_0007`)."""
+    p = root / "registry" / "records" / "experiments" / "QD-EXP-0005.md"
+    text = p.read_text()
+    values = {
+        "status": status,
+        "first_session": first,
+        "paper_figures_sha256": f"'{T.SHA}'",
+        "r1_protect_ceiling_s": "30",
+        **fields,
+    }
+    for key, value in values.items():
+        text, n = re.subn(rf"(?m)^{key}: .*$", lambda _, k=key, v=value: f"{k}: {v}", text, count=1)
+        assert n == 1, key
+    p.write_text(text)
+    return root
+
+
+def accept_0007(root: Path) -> Path:
+    p = root / "registry" / "records" / "decisions" / "QD-DEC-0007.md"
+    text, n = re.subn(r"(?m)^status: \w+$", "status: ACCEPTED", p.read_text(), count=1)
+    assert n == 1
+    p.write_text(text)
+    return root
+
+
 OWNER_ARM: dict[str, Any] = {
     "action": "arm",
     "ts": "2026-12-23T14:00:00.734512Z",
