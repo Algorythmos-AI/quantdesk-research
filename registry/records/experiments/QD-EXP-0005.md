@@ -30,7 +30,7 @@ session is scored exactly as it was before this record, and results already writ
 
 - While this record is not ACCEPTED, a session from `first_session` on is **refused**. No result file is written, and
   the session is never scored under QD-EXP-0004 instead. Once the owner has accepted, it can be scored, but with the
-  strict values below, not with his own.
+  QD-EXP-0004's values, not with his own (see below).
 - QD-EXP-0004's rule 5 asks for one closing report. None is written: its place would be the result file of 28 December,
   and a result is written once. This section stands in its place.
 
@@ -41,15 +41,17 @@ the time in `accepted_at`, with its zone. What checks it is the time GitHub show
 request, not the date of a commit, which its author can set. None is changed after that. No dollar figure and no
 account number is written here.
 
-**If he accepts later, every session already open or held by then is scored with the strict values**, so that no
-milder reading is chosen after a session was held. His own values count from the next session on. A time that is missing
+**If he accepts later, every session already open or held by then is scored with QD-EXP-0004's values**, so that
+nothing is chosen after a session was held. They are never milder than QD-EXP-0004, but not always harder than his own
+would have been: he may have set a ceiling under 10 seconds, and rule 14 set to true in time is harder against some
+exits. His own values count from the next session on. A time that is missing
 or cannot be read is late. Every result says which values were used, whose they are, and the `accepted_at` it read in
 this record and in QD-DEC-0007.
 
-| Figure | Front matter | Value now | Strict value |
+| Figure | Front matter | Value now | QD-EXP-0004's value |
 |---|---|---|---|
 | When he fixed these values | `accepted_at` | `<owner-set>` | none: missing is late |
-| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` | 10, as QD-EXP-0004 has it |
+| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` | 10 |
 | Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` | false |
 | Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` | false |
 | sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` | QD-EXP-0004's hash |
@@ -77,8 +79,8 @@ Written on 2026-12-26.
   listed here.
 - The services' code, the project's records and design notes, and made-up nights had been read. The rules below were
   shaped by them.
-- Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. Rule 15 and the strict
-  values were added on 2026-12-26, after an independent review of this text. The sealed sessions of
+- Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. Rule 15, and
+  the use of QD-EXP-0004's values after a late acceptance, were added on 2026-12-26, after an independent review. The sealed sessions of
   19 November to 18 December were not used for this text.
 
 **Not checked for this text:** the scorer's results of 21, 22 and 23 December, which operating records of the span had
