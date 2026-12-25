@@ -862,3 +862,79 @@ def test_an_end_of_day_known_to_be_wrong_still_fails(
     ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], "ran_at": None, **eod}}
     code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=ev)
     assert (code, doc["verdict"], doc["checks"]["R4"]) == (1, "fail", "FAIL")
+
+
+# ---- what no test above would notice if it broke -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arm", [{**ARM, "grant_seq": 40}, A.without(ARM, "grant_seq")], ids=["unknown", "none"])
+def test_an_automatic_arm_under_no_grant_fails_though_the_journal_never_took_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: dict[str, Any]
+) -> None:
+    """The owner armed the night himself and execution took his arm: the api's own, under no grant, still fails it."""
+    arm = {**arm, "ts": "2026-12-23T13:30:00.4Z", "issued_at": "2026-12-23T13:30:00Z"}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, arm, OWNER_ARM])
+    assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "arm_not_from_owner")
+
+
+@pytest.mark.parametrize("grant_first", [True, False])
+def test_two_rows_with_the_grants_number_fail_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant_first: bool
+) -> None:
+    """The arm names its grant by number: with two rows of that number nobody can say which it was made under."""
+    twin = {"action": "arm_refused", "ts": "2026-12-20T00:00:00Z", "actor_kind": "owner", "seq": GRANT["seq"]}
+    rows = [GRANT, twin] if grant_first else [twin, GRANT]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[*rows, *TONIGHT])
+    assert (code, doc["verdict"], doc["disarm"]) == (1, "fail", "arm_not_from_owner")
+
+
+def test_an_arm_taken_back_fails_the_night_though_its_own_times_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = [GRANT, {**ARM, "issued_at": None}, A.WITHDRAWN]
+    code, doc = A.night(tmp_path, monkeypatch, audit=audit)
+    assert (code, doc["verdict"], doc["disarm"], doc["unjudged"]) == (1, "fail", "arm_withdrawn", ["arm_times"])
+
+
+def test_the_first_nights_limit_holds_though_the_arms_own_times_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kw: dict[str, Any] = {"orders": ordered(5), "evidence": marked(PENDING)}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, {**ARM, "issued_at": None}], **kw)
+    assert (code, doc["verdict"], doc["one_contract_night"]) == (1, "fail", ["more_than_one_contract"])
+
+
+def test_a_revoke_between_an_arms_two_times_leaves_the_night_unjudged_not_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issued at 09:00 New York, written at 14:00, the grant revoked at 11:00: by one time it was made under the
+    grant, by the other it was not."""
+    arm = {**ARM, "ts": "2026-12-23T19:00:00Z"}
+    revoke = {**REVOKE, "ts": "2026-12-23T16:00:00Z"}
+    assert judged(tmp_path, monkeypatch, [GRANT, revoke, arm]) == (3, "insufficient", "arm_times")
+
+
+def test_one_contract_filled_on_each_of_two_entry_legs_is_two_contracts() -> None:
+    again = [
+        T.ev("sent", 14, "e2", "2026-12-23T15:40:00Z", order_type="limit", qty=1),
+        T.ev("fill", 15, "e2", "2026-12-23T15:40:05Z", "2026-12-23T15:40:05Z", broker_status="filled"),
+    ]
+    assert armed.over_one_contract([*ordered(1), *again]) == (["more_than_one_contract"], True)
+
+
+def test_a_page_after_the_sessions_own_midnight_is_never_this_nights() -> None:
+    """An end-of-day run at 07:00 New York the next morning does not make the small hours this session's."""
+    span = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY))
+    morning = "2026-12-24T12:00:00Z"
+    assert (
+        armed.standing_latch_paged(late("LATCH_EXIT_NOT_FLAT", "2026-12-24T06:00:00Z", ran_at=morning), span) is False
+    )
+    assert armed.standing_latch_paged(late("LATCH_EXIT_NOT_FLAT", "2026-12-24T04:59:00Z", ran_at=morning), span) is True
+
+
+def test_an_automatic_arm_of_another_day_still_in_force_never_reads_as_tonights_arming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_and_on = {**EVE_JOURNAL, "expires_at": "2026-12-23T21:00:00Z"}
+    _, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, EVE_ARM, EVE_TAKEN], control=[on_and_on])
+    assert (doc["armed"], doc["verdict"], doc["insufficient"]) == ("unknown", "insufficient", "earlier_arm_in_force")
