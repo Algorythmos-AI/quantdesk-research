@@ -567,3 +567,298 @@ def test_a_page_after_the_run_or_of_a_loss_limit_leaves_the_night_a_pass(
 ) -> None:
     exit_code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=late(code, ts))
     assert (exit_code, doc["verdict"], doc.get("disarm")) == (0, "pass", None)
+
+
+# ---- the first automatic night, every engine and every row -------------------------------------------------------------
+
+
+def second(engine: str | None = "options_clone", cid: str | None = f"{SECOND}-e1", n: Any = 1) -> list[Any]:
+    """An entry sent for `n` and withdrawn unfilled, under its own intent, by `engine`, with `cid` on every row."""
+    rows = [
+        T.ev("sent", 20, None, "2026-12-23T16:04:21Z", order_type="limit", qty=n),
+        T.ev("broker_response", 21, None, "2026-12-23T16:04:21.5Z", broker_status="accepted"),
+        T.ev("cancel_confirmed", 23, None, "2026-12-23T16:05:22Z", broker_status="canceled"),
+    ]
+    return [{**r, "intent_id": SECOND, "engine": engine, "client_order_id": cid} for r in rows]
+
+
+@pytest.mark.parametrize("engine", ["options_clone", "gap_hunter", "execution", None])
+def test_an_entry_of_any_engine_is_one_of_the_first_nights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str | None
+) -> None:
+    """Wanted: the owner's limit is the night's, not one engine's. Today another engine's entry is stepped over."""
+    orders = [*ordered(1), *second(engine)]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=marked(PENDING))
+    assert (code, doc["verdict"], doc.get("one_contract_night")) == (1, "fail", ["more_than_one_entry"])
+
+
+NO_LEG = [
+    pytest.param(None, id="no order id"),
+    pytest.param("", id="an empty order id"),
+    pytest.param("zzz-e1", id="an id that is not its intent's"),
+    pytest.param(f"{SECOND}-q1", id="a leg nobody knows"),
+]
+
+
+@pytest.mark.parametrize("cid", NO_LEG)
+@pytest.mark.parametrize("engine", ["options_clone", "gap_hunter"])
+def test_an_order_whose_leg_cannot_be_told_leaves_the_first_night_unjudged(cid: str | None, engine: str) -> None:
+    """Wanted: it may be a second entry. Today it is stepped over and the night reads as one contract."""
+    for row in second(engine, cid, 5):
+        assert armed.over_one_contract([*ordered(1), row]) == ([], False)
+
+
+def test_an_order_whose_leg_cannot_be_told_never_lets_the_first_night_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orders = [*ordered(1), *second(cid="zzz-e1", n=5)]
+    _, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=marked(PENDING))
+    assert doc["verdict"] != "pass" and doc["unjudged"] == ["first_night_quantity"]
+
+
+def test_what_is_already_over_fails_beside_an_order_whose_leg_cannot_be_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orders = [*ordered(5), *second(cid=None)]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=marked(PENDING))
+    assert (code, doc["verdict"], doc["one_contract_night"]) == (1, "fail", ["more_than_one_contract"])
+    assert doc["unjudged"] == ["first_night_quantity"]
+
+
+def whole_night() -> list[Any]:
+    """An ordinary first night as the order service journals it: the intent, the entry, its stop, the stop moved up
+    (the first withdrawn, a second sent), the exit, and two later signals refused before any order (no order id)."""
+    rows = [{**r, "qty": 1} if r["event"] == "sent" else r for r in ordered(1)]
+    at = next(n for n, r in enumerate(rows) if r["event"] == "sent" and r["client_order_id"] == f"{T.I1}-x1")
+    move = [
+        T.ev("cancel_requested", 8, "p1", "2026-12-23T15:20:00Z"),
+        T.ev("cancel_confirmed", 8, "p1", "2026-12-23T15:20:01Z", broker_status="canceled"),
+        T.ev("sent", 8, "p2", "2026-12-23T15:20:02Z", order_type="stop", qty=1),
+        T.ev("broker_response", 8, "p2", "2026-12-23T15:20:03Z", broker_status="new"),
+        T.ev("rerested", 8, "p2", "2026-12-23T15:20:05Z", broker_status="new"),
+    ]
+    late = [r for r in rows[at:] if r["client_order_id"] != f"{T.I1}-p1"]
+    late += [
+        T.ev("cancel_requested", 12, "p2", "2026-12-23T15:30:12Z"),
+        T.ev("cancel_confirmed", 13, "p2", "2026-12-23T15:30:13Z", broker_status="canceled"),
+    ]
+    return [*rows[:at], *move, *late]
+
+
+def test_an_ordinary_first_night_with_entry_stop_move_and_exit_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: a stop and an exit are no entry, whatever they sell."""
+    kw: dict[str, Any] = {"orders": whole_night(), "evidence": marked(PENDING)}
+    assert judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], **kw) == (0, "pass", None)
+
+
+def test_a_signal_refused_before_any_order_is_no_entry() -> None:
+    """The control: the order service's guard writes a refusal with no order id, there being no order."""
+    refused = T.ev("rejected", 40, None, "2026-12-23T18:00:00Z", reason_code=A.CAP, reason_codes=[A.CAP])
+    assert armed.over_one_contract([*whole_night(), {**refused, "intent_id": SECOND}]) == ([], True)
+
+
+STOP_FILL = T.ev("fill", 11, None, "2026-12-23T15:29:00Z", "2026-12-23T15:29:00Z", broker_status="filled")
+
+
+def test_the_brokers_own_stop_fill_is_no_entry() -> None:
+    """The control: the stop the broker made beside an entry fills under the broker's own order id, which is not
+    journaled: a fill with no order id under an intent whose own entry was sent, for no more than that entry filled."""
+    assert armed.over_one_contract([*ordered(1), STOP_FILL]) == ([], True)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param({**STOP_FILL, "qty_filled": 2}, id="for more than the entry filled"),
+        pytest.param({**STOP_FILL, "qty_filled": None}, id="for nobody knows how many"),
+        pytest.param({**STOP_FILL, "intent_id": SECOND}, id="under an intent with no entry"),
+        pytest.param({**STOP_FILL, "client_order_id": "zzz-p1"}, id="with an id that is not its intent's"),
+    ],
+)
+def test_any_other_fill_whose_leg_cannot_be_told_is_unreadable(row: dict[str, Any]) -> None:
+    assert armed.over_one_contract([*ordered(1), row]) == ([], False)
+
+
+# ---- the owner's own disarm, and the rows that neither arm nor disarm --------------------------------------------------
+
+OWN_DISARM = {"action": "disarm", "ts": "2026-12-23T19:00:00Z", "actor_kind": "owner", "reason": "OWNER"}
+LATER = dt.datetime(2026, 12, 23, 19, 30, tzinfo=dt.UTC)
+
+
+def after_disarm(action: Any, ts: str) -> dict[str, Any]:
+    return {"action": action, "ts": ts, "actor_kind": "owner"}
+
+
+def test_a_kill_cleared_by_the_owners_step_up_does_not_hide_the_owners_disarm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: the api writes a cleared kill as `kill`, `step_up_used`, `kill_clear`. Today the step-up between them
+    makes the rows unreadable, and the refusal the owner's own disarm explains fails the night."""
+    cleared = [
+        after_disarm("kill", "2026-12-23T19:05:00Z"),
+        after_disarm("step_up_used", "2026-12-23T19:09:00Z"),
+        after_disarm("kill_clear", "2026-12-23T19:09:01Z"),
+    ]
+    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, *cleared], LATER, amended=True) is True
+    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, *cleared], LATER) is False  # before `automatic_from`
+    refused = T.ev("rejected", 40, None, "2026-12-23T19:35:00Z", reason_code="NOT_ARMED", reason_codes=["NOT_ARMED"])
+    orders = [*T.protected_day(), {**refused, "intent_id": SECOND}]
+    _, doc = A.night(tmp_path, monkeypatch, audit=[OWNER_ARM, OWN_DISARM, *cleared], orders=orders)
+    assert [r["status"] for r in doc["refusals"]] == ["explained"]
+
+
+@pytest.mark.parametrize("action", sorted(armed.KNOWN_ACTIONS - {"arm", "disarm"}))
+def test_every_known_action_that_neither_arms_nor_disarms_is_passed_over(action: str) -> None:
+    row = after_disarm(action, "2026-12-23T19:10:00Z")
+    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, row], LATER, amended=True) is True
+    assert armed.owner_disarmed_before([OWNER_ARM, row], LATER, amended=True) is False
+
+
+@pytest.mark.parametrize("action", [None, "standing_pause", "Kill", ["kill"]])
+def test_an_action_nobody_knows_still_makes_the_rows_unreadable(action: Any) -> None:
+    row = after_disarm(action, "2026-12-23T19:10:00Z")
+    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, row], LATER, amended=True) is False
+
+
+# ---- a row the api writes with no account, and an automatic arm late in the day ----------------------------------------
+
+
+@pytest.mark.parametrize("action", ["close_delivery", "kill", "kill_clear", "step_up_used", "step_up_failed"])
+def test_a_row_the_api_writes_with_no_account_leaves_the_night_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    row = on(after_disarm(action, "2026-12-23T20:30:00Z"), None)
+    audit = [on(GRANT, "tok-a"), on(ARM, "tok-a"), on(TAKEN, "tok-a"), row]
+    assert judged(tmp_path, monkeypatch, audit) == (0, "pass", None)
+    assert armed.unjudged([*audit[:3], {**row, "account_ref": "tok-b"}], T.D) == ["other_account"]
+
+
+def test_a_late_automatic_arm_that_was_not_taken_fails_beside_the_owners_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: the last-entry time is for the owner's own arms. The api arms once, in the morning: an automatic arm
+    at 14:45 New York that execution did not take is one more fault, not one arm too late to count."""
+    late_arm = {**ARM, "ts": "2026-12-23T19:45:00.4Z", "issued_at": "2026-12-23T19:45:00Z"}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, OWNER_ARM, late_arm])
+    assert (code, doc["verdict"], doc.get("disarm")) == (1, "fail", "arm_not_taken")
+
+
+def test_the_owners_own_arm_after_the_last_entry_that_was_not_taken_still_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: passes today and must keep passing."""
+    late_arm = {**OWNER_ARM, "ts": "2026-12-23T19:45:00.4Z", "issued_at": "2026-12-23T19:45:00Z"}
+    assert judged(tmp_path, monkeypatch, [OWNER_ARM, late_arm]) == (0, "pass", None)
+
+
+# ---- a page that cannot be read, and an end of day that ran at no known time -------------------------------------------
+
+
+def ledger(code: Any, ts: Any, event: str = "page") -> dict[str, Any]:
+    return {
+        "ts": ts,
+        "proc": "serve",
+        "event": event,
+        "code": code,
+        "priority": 5,
+        "channel": None,
+        "outcome": "queued",
+    }
+
+
+def paged(*rows: Any, where: str = "pages") -> dict[str, Any]:
+    if where == "pages":
+        return {**A.CLEAN, "pages": list(rows)}
+    return {**A.CLEAN, "deliveries": {"serve": [], "job": [], where: list(rows)}}
+
+
+IN_SPAN = "2026-12-23T16:00:00Z"
+UNREAD = [
+    pytest.param(ledger(None, IN_SPAN), id="no code"),
+    pytest.param(A.without(ledger(None, IN_SPAN), "code"), id="the code missing"),
+    pytest.param(ledger("", IN_SPAN), id="an empty code"),
+    pytest.param(ledger(5, IN_SPAN), id="a code that is no word"),
+    pytest.param(ledger(None, None), id="no code and no time"),
+    pytest.param(ledger(None, "2026-12-23T16:00:00"), id="no code, a time with no zone"),
+    pytest.param(ledger(None, "2026-12-23T21:10:00Z"), id="no code, after the close and before the run"),
+    pytest.param("x", id="no row at all"),
+    pytest.param(None, id="null"),
+]
+
+
+@pytest.mark.parametrize("where", ["pages", "serve", "job"])
+@pytest.mark.parametrize("row", UNREAD)
+@pytest.mark.parametrize("audit", [[GRANT, *TONIGHT], [OWNER_ARM]], ids=["automatic", "by hand"])
+def test_a_page_that_cannot_be_read_leaves_the_night_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any], row: Any, where: str
+) -> None:
+    """Wanted: it may be the page of a standing latch. Today it is stepped over and the night passes."""
+    got = judged(tmp_path, monkeypatch, audit, evidence=paged(row, where=where))
+    assert got == (3, "insufficient", "unread_page")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(ledger(None, "2026-12-22T15:00:00Z"), id="no code, before the span"),
+        pytest.param(ledger(None, "2026-12-23T22:30:00Z"), id="no code, after the end-of-day run"),
+        pytest.param(ledger("FEED_LATE", IN_SPAN), id="a code of no latch"),
+        pytest.param(ledger("FEED_LATE", IN_SPAN, "resolve"), id="a page resolved"),
+    ],
+)
+def test_a_page_of_another_session_or_with_a_code_leaves_the_night_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]
+) -> None:
+    assert judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], evidence=paged(row)) == (0, "pass", None)
+
+
+def test_a_lost_page_has_no_code_by_design_and_fails_r5_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: the order service writes a lost page with a null code, which page it was being unknown."""
+    lost = {**ledger(None, IN_SPAN, "lost"), "outcome": "lost"}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=paged(lost))
+    assert (code, doc["verdict"], doc["checks"]["R5"], doc.get("unjudged")) == (1, "fail", "FAIL", None)
+
+
+def test_a_latch_page_with_no_time_still_fails_beside_a_page_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ev = paged(ledger("LATCH_EXIT_NOT_FLAT", None), "x")
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=ev)
+    assert (code, doc["verdict"], doc["disarm"], doc["unjudged"]) == (1, "fail", "standing_latch", ["unread_page"])
+
+
+@pytest.mark.parametrize(
+    "eod",
+    [
+        pytest.param({"ran_at": None}, id="no time"),
+        pytest.param({"ran_at": "x"}, id="a time that cannot be read"),
+        pytest.param({"ran_at": "2026-12-23T21:45:02"}, id="a time with no zone"),
+        pytest.param({"ran_at": "2026-12-23T20:59:59Z"}, id="before the close"),
+        pytest.param({"mismatches": None}, id="mismatches null"),
+        pytest.param({"mismatches": -1}, id="mismatches under none"),
+        pytest.param({"mismatches": False}, id="mismatches no number"),
+        pytest.param({"mismatches": True}, id="mismatches no number either"),
+        pytest.param({"mismatches": "0"}, id="mismatches a word"),
+        pytest.param({"compared": False}, id="compared no number"),
+    ],
+)
+def test_an_end_of_day_that_ran_at_no_time_after_the_close_or_counted_nothing_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, eod: dict[str, Any]
+) -> None:
+    """Wanted: the code OK is the word of a run after the close that counted. Today the code alone passes R4."""
+    ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], **eod}}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=ev)
+    assert (code, doc["verdict"], doc["checks"]["R4"]) == (3, "insufficient", "UNKNOWN")
+
+
+@pytest.mark.parametrize("eod", [{"mismatches": 2}, {"mismatches": 2, "ran_at": None}, {"code": "EOD_NOT_FLAT"}])
+def test_an_end_of_day_known_to_be_wrong_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, eod: dict[str, Any]
+) -> None:
+    ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], "ran_at": None, **eod}}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=ev)
+    assert (code, doc["verdict"], doc["checks"]["R4"]) == (1, "fail", "FAIL")
