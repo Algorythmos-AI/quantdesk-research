@@ -24,8 +24,9 @@ so a good first night with a second signal would score `fail`.
 hold. Otherwise the refusal is **unexplained** and fails the session.
 
 1. This record is ACCEPTED when the session is scored, and the owner accepted it **before that session opened** (09:30 New
-   York). He writes the time in `accepted_at`, with its zone; the time GitHub shows for the merge checks it. A time that is late, missing or cannot be read: not
-   explained. This is the record's own time; QD-EXP-0005's does not stand in for it.
+   York). He writes the time in `accepted_at`, with its zone; the time GitHub shows for the merge checks it. A
+   time that is late, missing or cannot be read: not explained. This is the record's own time; QD-EXP-0005's does not
+   stand in for it.
 2. **An earlier entry of that night is in the order service's journal:** a `sent` row of an entry leg, of another intent
    and of any engine but the order service itself, written before the refusal. A row that cannot be read is no proof.
 3. The night is an automatic one, and the order service's own mark does not say that the first night had already passed.

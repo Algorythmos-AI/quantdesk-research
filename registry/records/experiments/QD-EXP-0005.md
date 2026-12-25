@@ -29,8 +29,8 @@ session from `first_session` on is scored under this record, armed by the system
 session is scored exactly as it was before this record, and results already written are not changed.
 
 - While this record is not ACCEPTED, a session from `first_session` on is **refused**. No result file is written, and
-  the session is never scored under QD-EXP-0004 instead. Once the owner has accepted, it can be scored, but with the
-  QD-EXP-0004's values, not with his own (see below).
+  the session is never scored under QD-EXP-0004 instead. Accepted after that session opened, it can be
+  scored, but with QD-EXP-0004's values, not with the owner's own (see below).
 - QD-EXP-0004's rule 5 asks for one closing report. None is written: its place would be the result file of 28 December,
   and a result is written once. This section stands in its place.
 
@@ -44,9 +44,8 @@ account number is written here.
 **If he accepts later, every session already open or held by then is scored with QD-EXP-0004's values**, so that
 nothing is chosen after a session was held. They are never milder than QD-EXP-0004, but not always harder than his own
 would have been: he may have set a ceiling under 10 seconds, and rule 14 set to true in time is harder against some
-exits. His own values count from the next session on. A time that is missing
-or cannot be read is late. Every result says which values were used, whose they are, and the `accepted_at` it read in
-this record and in QD-DEC-0007.
+exits. His own values count from the next session on. A time that is missing or cannot be read is late. Every result
+says which values were used, whose they are, and the `accepted_at` it read in this record and in QD-DEC-0007.
 
 | Figure | Front matter | Value now | QD-EXP-0004's value |
 |---|---|---|---|
