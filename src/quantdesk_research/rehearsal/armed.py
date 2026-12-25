@@ -539,7 +539,7 @@ OTHER_EVENTS: frozenset[str] = frozenset(
     }
 )
 # What only a row of an order that was sent holds.
-OF_AN_ORDER = ("qty", "qty_filled", "broker_status", "broker_order_id", "broker_filled_at", "order_type")
+OF_AN_ORDER = ("qty", "qty_filled", "avg_price", "broker_status", "broker_order_id", "broker_filled_at", "order_type")
 
 
 def order_not_ours(o: Mapping[str, Any]) -> bool:
@@ -549,7 +549,9 @@ def order_not_ours(o: Mapping[str, Any]) -> bool:
     by design: the guard's refusal, written before any order. It names its codes and nothing of an order
     (`OF_AN_ORDER`); with any of that in it, it is no such refusal."""
     event = o.get("event")
-    if not isinstance(o.get("intent_id"), str) or event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
+    if not isinstance(o.get("intent_id"), str) or not isinstance(event, str):
+        return True
+    if event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
         return True
     if o.get("client_order_id") not in (None, ""):
         return not _leg_of(o)
@@ -574,7 +576,7 @@ def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], b
         event, leg, intent = o.get("event"), _leg_of(o), str(o.get("intent_id"))
         if leg in ("p", "x", "f"):
             closing.add(intent)
-        if leg != "e" or event not in {"sent", *ANSWERS}:
+        if leg != "e" or not isinstance(event, str) or event not in {"sent", *ANSWERS}:
             continue
         entries.add(intent)
         cid = str(o.get("client_order_id"))
