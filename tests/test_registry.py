@@ -468,3 +468,29 @@ def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(r
     rec = next(r for r in records if r.id == "QD-EXP-0004")
     assert "r1_protect_ceiling_s" in rec.meta
     assert (rec.meta["r1_protect_ceiling_s"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+
+
+@pytest.mark.parametrize(
+    ("line", "bad"),
+    [
+        ("", False),  # not written yet: as null
+        ("automatic_from: null\n", False),  # the owner has not merged the amendment
+        ('automatic_from: "2026-12-28"\n', False),
+        ('automatic_from: "2026-12-23"\n', False),  # the first session itself
+        ('automatic_from: "2026-12-22"\n', True),  # before the first paper session
+        ('automatic_from: "soon"\n', True),
+        ("automatic_from: 12\n", True),
+        ("automatic_from: true\n", True),
+        ("automatic_from: 2026-12-28 09:00:00\n", True),  # a time, not a day
+    ],
+)
+def test_qd_exp_0004_automatic_from_is_null_or_a_session_date_from_the_first_session_on(
+    tmp_path: Path, line: str, bad: bool
+) -> None:
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    extra = f'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n{line}'
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=extra))
+    assert ("bad-automatic-from" in codes(root)) is bad
