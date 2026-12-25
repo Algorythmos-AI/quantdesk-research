@@ -12,20 +12,26 @@ entry).
 from __future__ import annotations
 
 import math
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from quantdesk_research.rehearsal import armed_job
-from quantdesk_research.rehearsal.session import explanation
+from quantdesk_research.rehearsal.session import explanation as as_registered
+from quantdesk_research.rehearsal.session import key_explanation
 from tests import test_armed_job as T
 from tests import test_auto_arm_scoring as A
+from tests.test_automatic_from import dated
 from tests.test_rehearsal import lab_entry, line, tail
 
 CHANGES = A.CHANGES
 STALE = A.STALE
 BAR2 = A.BAR2
+# These rules are read only where the owner said yes to QD-EXP-0005 rule 15.
+explanation = partial(as_registered, stale_refusals=True)
+YES = {"stale_refusal_is_quote_age": "true"}
 BOTH = pytest.mark.parametrize("armed_night", [True, False])
 
 
@@ -259,15 +265,18 @@ def test_neither_staged_shape_is_explained_for_anything_else(sig: dict[str, Any]
     assert explanation(sig, CHANGES) is None
 
 
-def refused_night(tmp: Path, mp: pytest.MonkeyPatch, sig: dict[str, Any], action: str) -> tuple[int, dict[str, Any]]:
+def refused_night(
+    tmp: Path, mp: pytest.MonkeyPatch, sig: dict[str, Any], action: str, day: str | None = '"2026-12-23"', **owner: str
+) -> tuple[int, dict[str, Any]]:
     """The good armed day plus a second key the paper desk entered and the clone refused with `sig` on a line whose
-    action is `action`: no plan and no order of the clone's at that key."""
+    action is `action`: no plan and no order of the clone's at that key. Scored under QD-EXP-0005 from `day` on
+    (None: under QD-EXP-0004), with the owner's yes on rule 15 unless `owner` says otherwise."""
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     base = T.stage(tmp / "in", orders=T.protected_day(), evidence=T.EVIDENCE_CLEAN)
     A.restage(base, "lab.jsonl", [lab_entry("10:04"), lab_entry(BAR2), tail()])
     first = A.staged(base, "clone-decisions.jsonl")
     A.restage(base, "clone-decisions.jsonl", [*first, line(BAR2, [sig], action=action)])
-    code = T.go(tmp, T.registry(tmp, Path(T.__file__).resolve().parents[1]))
+    code = T.go(tmp, dated(T.registry(tmp, Path(T.__file__).resolve().parents[1]), day, **{**YES, **owner}))
     return code, T.result(tmp)
 
 
@@ -308,3 +317,37 @@ def test_a_night_whose_refusal_is_anything_else_still_fails(
     code, doc = refused_night(tmp_path, monkeypatch, sig, action)
     assert [(r["kind"], r["bar"], r["status"]) for r in doc["runs"]] == [("entry", BAR2, "unexplained")]
     assert (code, doc["verdict"]) == (1, "fail")
+
+
+# ---- milder than QD-EXP-0003's table, so only on the owner's own yes and never before QD-EXP-0005 --------------------------
+
+
+REFUSALS = [
+    pytest.param(staged_last_look([STALE], 5.3, False), "entry-refused", id="last look"),
+    pytest.param(staged_chain_miss([STALE], 45.0), "signal-refused", id="chain"),
+]
+
+
+@pytest.mark.parametrize(("sig", "action"), REFUSALS)
+@pytest.mark.parametrize("answer", ["null", "false", '"true"', "1"])
+def test_unless_the_owner_says_true_such_a_night_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: dict[str, Any], action: str, answer: str
+) -> None:
+    code, doc = refused_night(tmp_path, monkeypatch, sig, action, stale_refusal_is_quote_age=answer)
+    assert (code, doc["verdict"], doc["experiment"]) == (1, "fail", "QD-EXP-0005")
+
+
+@pytest.mark.parametrize(("sig", "action"), REFUSALS)
+@pytest.mark.parametrize("day", [None, '"2026-12-24"'], ids=["not accepted", "accepted from the next day"])
+def test_no_session_before_the_new_record_is_read_so_whatever_the_owner_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: dict[str, Any], action: str, day: str | None
+) -> None:
+    """QD-EXP-0003's table names the reason `stale-quote` alone."""
+    code, doc = refused_night(tmp_path, monkeypatch, sig, action, day=day)
+    assert (code, doc["verdict"], doc["experiment"]) == (1, "fail", "QD-EXP-0004")
+
+
+def test_qd_exp_0003_and_every_other_reader_keep_the_table_as_registered() -> None:
+    for sig in (staged_last_look([STALE], 5.3, False), staged_chain_miss([STALE], 45.0)):
+        assert as_registered(sig, CHANGES) is None and key_explanation([sig], CHANGES) is None
+        assert key_explanation([sig], CHANGES, stale_refusals=True) == ["quote_max_age"]

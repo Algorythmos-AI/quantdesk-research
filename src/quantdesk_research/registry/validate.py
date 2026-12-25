@@ -188,6 +188,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period (D-032)
 SUCCESSOR = "QD-EXP-0005"  # supersedes it from its own first_session on
 SCORING = frozenset({WINDOW_RECORD, SUCCESSOR})  # each names the owner's values for its own sessions, and live_from
+OWNER_ANSWERS = ("stop_fill_decides_exit", "stale_refusal_is_quote_age")  # QD-EXP-0005 rules 14 and 15
 FIGURES_REQUIRED = SCORING  # records that name the owner's private figures file
 
 
@@ -238,7 +239,8 @@ def _live_from(rec: Record) -> list[Issue]:
 def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
     """QD-EXP-0005 says itself which record it supersedes and from which session on, since QD-EXP-0004 is not edited:
     the scorer reads the cut-over there and refuses without it. Should QD-EXP-0004 ever name it as its successor, both
-    must say the same day. `stop_fill_decides_exit` is the owner's yes or no: null only until the record is ACCEPTED."""
+    must say the same day. Each of `OWNER_ANSWERS` is the owner's yes or no: null only until the record is
+    ACCEPTED."""
     if rec.id != SUCCESSOR:
         return []
     issues: list[Issue] = []
@@ -252,11 +254,12 @@ def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
         issues.append(Issue("bad-supersedes", rec.id, f"does not name {WINDOW_RECORD}"))
     elif old.meta.get("superseded_by") == rec.id and _date_of(old.meta.get("superseded_from")) != first:
         issues.append(Issue("bad-supersedes", rec.id, f"{WINDOW_RECORD} names another day"))
-    answer = rec.meta.get("stop_fill_decides_exit")
-    if "stop_fill_decides_exit" not in rec.meta or not (answer is None or isinstance(answer, bool)):
-        issues.append(Issue("bad-stop-fill-decides-exit", rec.id, "not null, true or false"))
-    elif answer is None and rec.status == Status.ACCEPTED.value:
-        issues.append(Issue("bad-stop-fill-decides-exit", rec.id, "accepted with no answer"))
+    for key in OWNER_ANSWERS:
+        answer, code = rec.meta.get(key), "bad-" + key.replace("_", "-")
+        if key not in rec.meta or not (answer is None or isinstance(answer, bool)):
+            issues.append(Issue(code, rec.id, "not null, true or false"))
+        elif answer is None and rec.status == Status.ACCEPTED.value:
+            issues.append(Issue(code, rec.id, "accepted with no answer"))
     return issues
 
 

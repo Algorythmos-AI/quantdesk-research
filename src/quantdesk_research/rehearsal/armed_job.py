@@ -645,7 +645,10 @@ def score(
                 return
         if k in lab_keys and qp is None:
             sigs = [x.sig for x in seen.get(k, [])]
-            st = "explained" if key_explanation(sigs, codes) is not None else "unexplained"
+            # milder than QD-EXP-0003's table, so only on the owner's own word (QD-EXP-0005 rule 15)
+            stale = amended and rec.meta.get("stale_refusal_is_quote_age") is True
+            told = key_explanation(sigs, codes, stale_refusals=stale) is not None
+            st = "explained" if told else "unexplained"
             add(k, "entry", st, one_sided=True)  # the paper desk's entry alone
             return
         if qp is not None and k not in lab_keys:

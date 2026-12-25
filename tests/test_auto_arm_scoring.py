@@ -195,7 +195,7 @@ def test_todays_stale_quote_reason_is_explained_up_to_60_seconds(armed_night: bo
 
 def test_what_the_clone_writes_today_for_an_old_quote_is_not_explained() -> None:
     """`quote-not-usable` with no code and no age (the clone's line today) says nothing of why: never explained."""
-    assert explanation(miss(True, "quote-not-usable"), CHANGES) is None
+    assert explanation(miss(True, "quote-not-usable"), CHANGES, stale_refusals=True) is None
 
 
 @pytest.mark.parametrize("armed_night", [True, False])
@@ -213,7 +213,7 @@ def test_a_refusal_carrying_the_stale_code_and_an_age_of_at_most_60_seconds_is_e
         codes=[STALE],  # PROPOSED NAME: `contract_miss.codes`, market-data's quality codes of the refused quote
         age_s=age,  # PROPOSED NAME on this reason: today only `stale-quote` carries an age
     )
-    assert explanation(sig, CHANGES) == ["quote_max_age"]
+    assert explanation(sig, CHANGES, stale_refusals=True) == ["quote_max_age"]
 
 
 @pytest.mark.parametrize(
@@ -242,20 +242,21 @@ def test_a_quote_refusal_that_is_not_a_stale_quote_of_at_most_60_seconds_is_not_
     armed_night: bool, fields: dict[str, Any]
 ) -> None:
     """Passes today and must keep passing: the one word covers halted, crossed and locked quotes too."""
-    assert explanation(miss(armed_night, "quote-not-usable", **fields), CHANGES) is None
+    assert explanation(miss(armed_night, "quote-not-usable", **fields), CHANGES, stale_refusals=True) is None
 
 
 BAR2 = "11:10"
 
 
 def untaken_night(tmp: Path, mp: pytest.MonkeyPatch, reason: str, **fields: Any) -> tuple[int, dict[str, Any]]:
-    """The good day plus a second key the paper desk entered and the armed clone refused for its contract's quote."""
+    """The good day plus a second key the paper desk entered and the armed clone refused for its contract's quote,
+    with the owner's yes on QD-EXP-0005 rule 15."""
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     base = T.stage(tmp / "in", orders=T.protected_day(), evidence=CLEAN)
     restage(base, "lab.jsonl", [lab_entry("10:04"), lab_entry(BAR2), tail()])
     first = staged(base, "clone-decisions.jsonl")
     restage(base, "clone-decisions.jsonl", [*first, line(BAR2, [miss(True, reason, **fields)])])
-    code = T.go(tmp, T.registry(tmp, R))
+    code = T.go(tmp, dated(T.registry(tmp, R), stale_refusal_is_quote_age="true"))
     return code, T.result(tmp)
 
 

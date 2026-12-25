@@ -486,11 +486,13 @@ FIFTH = {
     "paper_figures_sha256": "null",
     "r1_protect_ceiling_s": "null",
     "stop_fill_decides_exit": "null",
+    "stale_refusal_is_quote_age": "null",
 }
 SET: dict[str, str | None] = {
     "paper_figures_sha256": f"'{'a' * 64}'",
     "r1_protect_ceiling_s": "10",
     "stop_fill_decides_exit": "false",
+    "stale_refusal_is_quote_age": "false",
 }
 
 
@@ -522,6 +524,7 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
     assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
         "bad-paper-figures-sha256",
         "bad-r1-ceiling",
+        "bad-stale-refusal-is-quote-age",
         "bad-stop-fill-decides-exit",
     ]
 
@@ -550,6 +553,9 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
         ({"stop_fill_decides_exit": None}, "bad-stop-fill-decides-exit"),
         ({"stop_fill_decides_exit": "1"}, "bad-stop-fill-decides-exit"),
         ({"stop_fill_decides_exit": '"true"'}, "bad-stop-fill-decides-exit"),
+        ({"stale_refusal_is_quote_age": None}, "bad-stale-refusal-is-quote-age"),
+        ({"stale_refusal_is_quote_age": "1"}, "bad-stale-refusal-is-quote-age"),
+        ({"stale_refusal_is_quote_age": '"true"'}, "bad-stale-refusal-is-quote-age"),
     ],
 )
 def test_qd_exp_0005_s_link_dates_and_owner_values_are_checked(
@@ -576,7 +582,7 @@ def test_the_real_qd_exp_0005_leaves_every_owner_value_unset_while_proposed(repo
     rec = next(r for r in records if r.id == "QD-EXP-0005")
     assert (rec.meta["first_session"], rec.meta["supersedes"]) == ("2026-12-28", "QD-EXP-0004")
     assert rec.meta["live_from"] is None and rec.meta["superseded_by"] is None and rec.meta["superseded_from"] is None
-    for key in ("paper_figures_sha256", "r1_protect_ceiling_s", "stop_fill_decides_exit"):
+    for key in ("paper_figures_sha256", "r1_protect_ceiling_s", "stop_fill_decides_exit", "stale_refusal_is_quote_age"):
         assert (rec.meta[key] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
 
 

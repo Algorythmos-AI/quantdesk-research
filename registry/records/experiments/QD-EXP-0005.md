@@ -14,6 +14,7 @@ paper_figures_sha256: null
 live_from: null
 r1_protect_ceiling_s: null
 stop_fill_decides_exit: null
+stale_refusal_is_quote_age: null
 ---
 
 ## What this record is
@@ -24,7 +25,7 @@ record says how such sessions are scored.
 
 **It supersedes QD-EXP-0004 from 2026-12-28.** QD-EXP-0004 is not edited: the link is written here only. Every full
 session from `first_session` on is scored under this record, armed by the system, by hand or not at all. Every earlier
-session stays QD-EXP-0004's, by its own rules, and results already written are not changed.
+session is scored exactly as it was before this record, and results already written are not changed.
 
 - While this record is not ACCEPTED, a session from `first_session` on is **refused**. No result file is written, and
   the session is never scored under QD-EXP-0004 instead. It can be scored later, once the owner has accepted.
@@ -41,10 +42,12 @@ dollar figure and no account number is written here.
 | sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` |
 | The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` |
 | Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` |
+| Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` |
 | First live session, at the swap | `live_from` | null until the swap |
 
 The scorer takes these values from this record only. It never reads QD-EXP-0004's value in place of a missing one.
-With no hash it refuses. With no ceiling R1 is `UNKNOWN`. With no answer to the third, QD-EXP-0004's reading stays.
+With no hash it refuses. With no ceiling R1 is `UNKNOWN`. With no answer to the third or the fourth, QD-EXP-0004's
+reading stays.
 
 ## What had been seen when this was written
 
@@ -65,8 +68,8 @@ Written on 2026-12-26.
 ## Rules
 
 QD-EXP-0004's question, session selection, inputs, checks R1 to R6, comparison of entries and exits, cascade, verdicts
-and stop rule hold here, word for word, with "this record" read as this one. The rules below are the only changes. A
-session needs this record, QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD-DEC-0005 to be ACCEPTED.
+and stop rule hold here, word for word, with "this record" read as this one. So does QD-EXP-0003's table of explained entries, which
+QD-EXP-0004 uses. Rules 1 to 15 below are the only changes. A session needs this record, QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD-DEC-0005 to be ACCEPTED.
 
 "Automatic night" means a session with an arming of its own day that the api made by itself.
 
@@ -148,6 +151,15 @@ session needs this record, QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD
       nothing chooses it for him.
     - Whatever he chooses: when two or more of the bot's plans name the same entry, the exit of each is unknown and the
       night is at best `insufficient`.
+15. **A quote refused as not usable, for its age alone.** QD-EXP-0003's table explains a contract the clone refused for
+    its quote's age only under the reason `stale-quote`. The clone now also writes `quote-not-usable`.
+    - **`stale_refusal_is_quote_age` null or false:** the table as it is. `quote-not-usable` is unexplained, so an entry
+      only the paper desk made fails the night.
+    - **`stale_refusal_is_quote_age: true`:** that reason too is `quote_max_age`, only when market-data's code list holds
+      `QUOTE_STALE` and nothing else, the quote's age is over 5 and at most 60 seconds, and the name is not marked
+      halted.
+    - **True is milder than QD-EXP-0004**, so it is the owner's to choose. It is read for no session before
+      `first_session`, and never by QD-EXP-0003.
 
 ## An exit that was held
 
@@ -170,12 +182,13 @@ apply it.
 
 As in QD-EXP-0004. This is **rehearsal evidence only**: no session here counts toward a live evidence gate.
 
-Four things are known that can give a better verdict here than under QD-EXP-0004.
+Five things are known that can give a better verdict here than under QD-EXP-0004.
 
 - An automatic arming under the owner's yes counts as his (rule 2), one of a half day in the span too (rule 6).
 - The refusal of a second entry on the first automatic night is explained, once QD-DEC-0007 is ACCEPTED (rule 8).
 - A kill or another known row after the owner's own disarm does not hide that disarm (rule 12).
 - A stop that sold decides the exit, only if the owner sets it so (rule 14).
+- A quote refused as not usable for its age alone is explained, only if the owner sets it so (rule 15).
 
 The paper window of QD-EXP-0004 rule 4 stays open and still starts where it did. From this record's acceptance its end
 is this record's `live_from`. While this record is not accepted, nothing in it can end the window.
