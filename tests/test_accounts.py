@@ -16,6 +16,7 @@ from quantdesk_research.accounts import LIVE_ACCOUNT_REFS, NotLiveEvidence, is_l
 from quantdesk_research.jobs.cli import main as job_main
 from quantdesk_research.tca import EventError, normalise
 from tests.builders import core_event, core_intent
+from tests.test_armed_job import not_accepted_yet
 from tests.test_reports_jobs import NOW, write_jsonl
 
 
@@ -145,7 +146,7 @@ def with_live_from(tmp_path: Path, repo_root: Path, value: str) -> Path:
     shutil.copytree(repo_root / "registry", root / "registry")
     p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
     p.write_text(p.read_text().replace("live_from: null", f"live_from: {value}", 1))
-    return root
+    return not_accepted_yet(root)  # QD-EXP-0004 ends the window until QD-EXP-0005 is accepted
 
 
 @pytest.mark.parametrize("kind", ["tca", "drift", "attribution"])
@@ -225,3 +226,42 @@ def test_the_paper_window_from_the_records() -> None:
     assert paper_window([]) is None  # no start: unreadable
     assert paper_window([r3, SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23"})]) is None
     assert paper_window([r3, SimpleNamespace(id="QD-EXP-0004", meta={**r4.meta, "live_from": "soon"})]) is None
+
+
+# ---- QD-EXP-0005, once accepted, says when the window ends --------------------------------------------------------------
+
+
+def window_of(status: str, live_from: object = None, older: object = None, **drop: bool) -> object:
+    from types import SimpleNamespace
+
+    from quantdesk_research.accounts import paper_window
+
+    meta = {} if drop.get("no_key") else {"live_from": live_from}
+    records = [
+        SimpleNamespace(id="QD-EXP-0003", meta={"superseded_from": "2026-12-24"}),
+        SimpleNamespace(id="QD-EXP-0004", meta={"first_session": "2026-12-23", "live_from": older}),
+        SimpleNamespace(id="QD-EXP-0005", status=status, meta={"first_session": "2026-12-28", **meta}),
+    ]
+    w = paper_window(records)
+    return None if w is None else (str(w.start), None if w.end is None else str(w.end))
+
+
+def test_an_accepted_qd_exp_0005_ends_the_paper_window_and_never_moves_its_start() -> None:
+    assert window_of("ACCEPTED") == ("2026-12-23", None)
+    assert window_of("ACCEPTED", "2027-01-11") == ("2026-12-23", "2027-01-11")
+
+
+def test_a_proposed_qd_exp_0005_never_ends_or_shortens_the_paper_window() -> None:
+    """What only the owner may accept changes nothing before he has."""
+    assert window_of("PROPOSED", "2027-01-11") == ("2026-12-23", None)
+    assert window_of("PROPOSED", "soon") == ("2026-12-23", None)
+    assert window_of("PROPOSED", older="2027-02-01") == ("2026-12-23", "2027-02-01")
+
+
+def test_an_end_that_cannot_be_read_or_is_told_twice_is_no_window() -> None:
+    assert window_of("ACCEPTED", "soon") is None
+    assert window_of("ACCEPTED", "2026-12-28") is None  # on its own first session
+    assert window_of("ACCEPTED", no_key=True) is None
+    assert window_of("ACCEPTED", None, "2027-01-11") is None  # the older record alone cannot end it any more
+    assert window_of("ACCEPTED", "2027-01-18", "2027-01-11") is None
+    assert window_of("ACCEPTED", "2027-01-11", "2027-01-11") == ("2026-12-23", "2027-01-11")

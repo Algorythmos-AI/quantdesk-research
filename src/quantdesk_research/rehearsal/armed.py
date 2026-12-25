@@ -1,5 +1,6 @@
-"""QD-EXP-0004, the armed paper sessions of the Options Clone: the rules of the record as pure functions over staged
-facts. The gate (the three records ACCEPTED, the figures' hash written), the arming that counts (env paper, covering
+"""QD-EXP-0004 and QD-EXP-0005, the armed paper sessions of the Options Clone: the rules of the records as pure
+functions over staged facts. Which record scores a day (`record_of`; `amended` below: QD-EXP-0005 does), the gate (its
+records ACCEPTED, the figures' hash written), the arming that counts (env paper, covering
 the clone's entry window), R6 from the staged hash and booleans (never a figure), gateway refusals against
 QD-DEC-0005's table, the exit bar and the exit table, the cascade, and the one verdict list."""
 
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantdesk_research.registry.validate import CUT_OVER
+
 NY = ZoneInfo("America/New_York")
 
 # The session's span (QD-EXP-0004 rule 2): from the previous session's close (exclusive) to this session's close
@@ -27,6 +30,7 @@ def in_span(t: dt.datetime, span: Span) -> bool:
 
 
 EXPERIMENT = "QD-EXP-0004"
+SUCCESSOR = "QD-EXP-0005"  # scores every session from its own first_session on (`record_of`)
 REQUIRED = (EXPERIMENT, "QD-DEC-0004", "QD-DEC-0005")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 FIGURE_FIELDS = (
@@ -45,6 +49,21 @@ PAPER_POLL_S = 10
 WINDOW_BARS = max(1, math.ceil(PAPER_POLL_S / BAR.total_seconds()))
 BROKER_STOP = "broker-stop"
 RESTING_STOP_PAIRS = frozenset({"premium", "breakeven", BROKER_STOP})
+# The rules of the clone's `decide.exit_reason`, as the record lists them: the only words of a plan a note repeats.
+EXIT_RULES = frozenset(
+    {
+        "flatten",
+        "day-loss",
+        "blind",
+        "stock-feed-stalled",
+        "chart",
+        "breakeven",
+        "premium",
+        "time",
+        "next-level",
+        "target",
+    }
+)
 VERDICTS = ("pass", "fail", "insufficient", "not_armed")
 CHECKS = ("R1", "R2", "R3", "R4", "R5", "R6")
 
@@ -53,18 +72,92 @@ class ArmedError(ValueError):
     """The scorer refuses: a record is not accepted, the figures are not named, or an input cannot be read."""
 
 
-def gate(records: Iterable[Any]) -> str:
-    """The scorer runs only when QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 are ACCEPTED and QD-EXP-0004 names the
-    owner's figures by their sha256. Returns that hash."""
+def named_day(v: Any) -> dt.date | None:
+    """The calendar date a record's front matter names, or None for anything that is not one (a time included)."""
+    if isinstance(v, dt.date):
+        return None if isinstance(v, dt.datetime) else v
+    try:
+        return dt.date.fromisoformat(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
+
+
+def record_of(records: Iterable[Any], day: dt.date) -> str:
+    """The one record that scores `day`: QD-EXP-0005 from the first session its own front matter names, QD-EXP-0004
+    before it. Which record counts is never guessed, so it refuses when QD-EXP-0005 is not there, names no such date or
+    is not linked to QD-EXP-0004; when it names a first session later than `CUT_OVER`, which would hand sessions back
+    to QD-EXP-0004; and when QD-EXP-0005 is due and not ACCEPTED it refuses too, and never falls back."""
+    rec = next((r for r in records if r.id == SUCCESSOR), None)
+    if rec is None:
+        raise ArmedError(f"{SUCCESSOR} cannot be read: which record scores {day.isoformat()} is unknown")
+    first = named_day(rec.meta.get("first_session"))
+    if first is None or rec.meta.get("supersedes") != EXPERIMENT:
+        raise ArmedError(f"{SUCCESSOR} does not say from which day it supersedes {EXPERIMENT}")
+    if first > CUT_OVER:  # the registry check says so too; here it holds even when nobody ran that
+        raise ArmedError(
+            f"{SUCCESSOR} names {first.isoformat()} as its first session, later than {CUT_OVER.isoformat()}: nothing "
+            f"is scored, and no session goes back to {EXPERIMENT}"
+        )
+    if day < first:
+        return EXPERIMENT
+    if rec.status != "ACCEPTED":
+        raise ArmedError(
+            f"{SUCCESSOR} is not ACCEPTED, and it scores every session from {first.isoformat()} on: nothing is "
+            f"written, and {EXPERIMENT} does not score this day"
+        )
+    return SUCCESSOR
+
+
+def gate(records: Iterable[Any], experiment: str = EXPERIMENT) -> str:
+    """The scorer runs only when the scoring record, QD-EXP-0004 (whose rules QD-EXP-0005 uses), QD-DEC-0004 and
+    QD-DEC-0005 are ACCEPTED and the scoring record names the owner's figures by their sha256. Returns that hash."""
     by_id = {r.id: r for r in records}
-    for rid in REQUIRED:
+    for rid in dict.fromkeys((experiment, *REQUIRED)):
         r = by_id.get(rid)
         if r is None or r.status != "ACCEPTED":
-            raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {EXPERIMENT}")
-    sha = by_id[EXPERIMENT].meta.get("paper_figures_sha256")
+            raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {experiment}")
+    return figures_of(by_id[experiment])
+
+
+def figures_of(rec: Any) -> str:
+    """The sha256 by which `rec` names the owner's figures file."""
+    sha = rec.meta.get("paper_figures_sha256")
     if not (isinstance(sha, str) and SHA256_RE.match(sha)):
-        raise ArmedError("paper_figures_sha256 is not written: the owner's figures are not named")
+        raise ArmedError(f"{rec.id}'s paper_figures_sha256 is not written: the owner's figures are not named")
     return sha
+
+
+@dataclass(frozen=True)
+class OwnerValues:
+    """The values of the owner's a session is scored with. `late`: his own came too late for it, and
+    these are QD-EXP-0004's."""
+
+    figures: str
+    ceiling: Any
+    stop_fill_decides: bool
+    stale_refusals: bool
+    late: bool
+
+
+def accepted_in_time(rec: Any, day: dt.date) -> bool:
+    """Whether `rec`'s own `accepted_at` lies before the session of `day` opened, 09:30 New York. Missing, unreadable
+    or with no zone: no."""
+    at = _utc(rec.meta.get("accepted_at"))
+    return at is not None and at < dt.datetime.combine(day, dt.time(9, 30), NY)
+
+
+def owner_values(rec: Any, old: Any, day: dt.date) -> OwnerValues:
+    """The owner's values for `day`. Under QD-EXP-0005 his own count only when he fixed them (`accepted_at`) before that
+    session opened, 09:30 New York; a session already open or held then, or a time that cannot be read, takes
+    QD-EXP-0004's: its figures file and ceiling, and no to both questions, so that nothing is chosen after the fact.
+    Under QD-EXP-0004 its file and ceiling, as ever. Refuses when the record it reads names no figures file."""
+    figures, ceiling = figures_of(rec), rec.meta.get("r1_protect_ceiling_s")
+    if rec.id != SUCCESSOR:
+        return OwnerValues(figures, ceiling, False, False, False)
+    if not accepted_in_time(rec, day):
+        return OwnerValues(figures_of(old), old.meta.get("r1_protect_ceiling_s"), False, False, True)
+    stop, stale = rec.meta.get("stop_fill_decides_exit"), rec.meta.get("stale_refusal_is_quote_age")
+    return OwnerValues(figures, ceiling, stop is True, stale is True, False)
 
 
 def _utc(v: Any) -> dt.datetime | None:
@@ -219,19 +312,100 @@ def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
 
 
 # The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
-# limits, and the standing latches (faults of execution itself) with an unreadable latch.
+# limits, and the standing latches (faults of execution itself) with an unreadable latch. The standing latches hold
+# the two execution has had from the start (`FIRST_FAULT_LATCHES`, with the unreadable one: the only ones read under
+# QD-EXP-0004) and its six stops of an armed night: a silent engine, an exit that did
+# not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day, a
+# lost database.
 LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
-FAULT_LATCHES: frozenset[str] = frozenset({"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"})
+FIRST_FAULT_LATCHES: frozenset[str] = frozenset({"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"})
+FAULT_LATCHES: frozenset[str] = frozenset(
+    {
+        *FIRST_FAULT_LATCHES,
+        "LATCH_ENGINE_SILENT",
+        "LATCH_EXIT_NOT_FLAT",
+        "LATCH_SELL_REFUSED",
+        "LATCH_HELD_PAST_CLOSE",
+        "LATCH_BLIND_EXITS",
+        "LATCH_DATABASE_LOST",
+    }
+)
 
 
-def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool) -> bool:
+def fault_latch(code: Any) -> bool:
+    """Whether a refusal or page code names a latch that is not one of the owner's loss limits: a standing or
+    unreadable latch by its name (`FAULT_LATCHES`), and any other `LATCH_` code, so a kind the scorer has never heard
+    of is a fault until it is listed. A loss latch is one only by its exact name: `LATCH_ENGINE` is the engine's own
+    loss latch, `LATCH_ENGINE_SILENT` is not."""
+    return isinstance(code, str) and (code in FAULT_LATCHES or (code.startswith("LATCH_") and code not in LOSS_LATCHES))
+
+
+def _page_rows(evidence: Mapping[str, Any] | None, span: Span) -> list[Any]:
+    """Every staged row of a page in `span`: the lines of the page ledger, and the delivery latches of both pager
+    folders. The delivery latches are staged by date, the previous session's afternoon among them: a page timed
+    outside the span is another session's, as a disarm is; one whose time cannot be read counts here, and so does a
+    row that is no object. Evidence not staged or not read shows nothing (its checks are UNKNOWN already)."""
+    if not isinstance(evidence, Mapping):
+        return []
+    pages = evidence.get("pages")
+    rows = list(pages) if isinstance(pages, list) else []
+    d = evidence.get("deliveries")
+    for folder in d.values() if isinstance(d, Mapping) else ():
+        rows += folder if isinstance(folder, list) else []
+    times = [(r, _utc(r.get("ts")) if isinstance(r, Mapping) else None) for r in rows]
+    return [r for r, t in times if t is None or in_span(t, span)]
+
+
+def paged_in(evidence: Mapping[str, Any] | None, span: Span) -> list[Any]:
+    """The code of every page the staged evidence shows sent in `span` (`_page_rows`)."""
+    return [r.get("code") for r in _page_rows(evidence, span) if isinstance(r, Mapping)]
+
+
+def _to_the_run(evidence: Mapping[str, Any] | None, span: Span) -> Span:
+    """The session's span and what follows its close up to its own end-of-day run (`eod.ran_at`; with no such time on
+    the session's New York day after the close, up to that day's end)."""
+    start, close = span
+    midnight = dt.datetime.combine(close.astimezone(NY).date() + dt.timedelta(days=1), dt.time(0), NY)
+    eod = evidence.get("eod") if isinstance(evidence, Mapping) else None
+    ran = _utc(eod.get("ran_at")) if isinstance(eod, Mapping) else None
+    return start, ran if ran is not None and close <= ran < midnight else midnight
+
+
+def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool:
+    """Whether a page of a standing latch (`fault_latch`) was sent in the session's span, or after its close up to its
+    own end-of-day run (`_to_the_run`). The latch tripped then, whatever the journal holds, so the session is a fault
+    with no disarm row too. Such a page counts for the next session as well, whose span starts at this close: the
+    disarm that comes with it already counts there (rule 2), and the page must not be lost for its own night."""
+    return any(fault_latch(c) for c in paged_in(evidence, _to_the_run(evidence, span)))
+
+
+def unread_page(evidence: Mapping[str, Any] | None, span: Span) -> bool:
+    """Whether a page of the same stretch cannot be read: a row that is no object, or one with no code. It may be a
+    standing latch's. The order service's `lost` line has none by design, and R5 fails on it whatever this says."""
+    rows = _page_rows(evidence, _to_the_run(evidence, span))
+    return not all(isinstance(r, Mapping) and isinstance(r.get("code"), str) and r["code"] for r in rows)
+
+
+# Execution's page that a held position has no stop while an order's outcome is unknown (oms/manager.py), once a trade
+# under the trade's number of the day: a whole code, never a prefix.
+NO_STOP_PAGE = re.compile(r"NO_STOP_ORDER_UNKNOWN(_T\d+)?")
+
+
+def latch_loss(
+    refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool, amended: bool = False
+) -> bool:
     """Whether the day's LATCH disarm can be the owner's loss limit. Execution's disarm record does not name the latch;
     its refusals do. So only when: the build tells an unreadable latch apart (`build_ok`, LATCH_BUILDS); a refusal of
-    the day names a loss latch; none names a standing or unreadable latch; and the staged evidence was read and shows
-    no standing latch (no `unprotected` latch file, no LATCH_UNPROTECTED or LATCH_STOP_SLIPPAGE page in the ledger or
-    the delivery latches). Anything else, a missing or unreadable input included, is a fault."""
+    the day names a loss latch; none names a standing or unreadable latch, or a latch the scorer does not know
+    (`fault_latch`); and the staged evidence was read and shows no standing latch (no `unprotected` latch file, no
+    page of such a latch in the ledger or the delivery latches). Anything else, a missing or unreadable input
+    included, is a fault. Under QD-EXP-0004 (`amended` False) only `FIRST_FAULT_LATCHES` are read as standing."""
+
+    def standing(c: str) -> bool:
+        return fault_latch(c) if amended else c in FIRST_FAULT_LATCHES
+
     codes = set(refusal_codes)
-    if not build_ok or not codes & LOSS_LATCHES or codes & FAULT_LATCHES:
+    if not build_ok or not codes & LOSS_LATCHES or any(standing(c) for c in codes):
         return False
     if not isinstance(evidence, Mapping) or evidence.get("latch_unprotected") is not None:
         return False
@@ -247,17 +421,328 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
             return False
         if isinstance(rows, list):
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
-    return not paged & FAULT_LATCHES
+    return not any(standing(c) for c in paged)
 
 
-def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
+# ---- an arming the api made by itself under the owner's standing grant (the api's audit rows) ------------------------
+
+# The actor kind the evening command stages for the api's own automatic actor: never the owner, never a machine key.
+AUTO_ACTOR = "auto"
+GRANT, REVOKE = "standing_grant", "standing_revoke"
+# What ends a standing grant, as the api reads it: a newer word on the grant itself, and any disarm, kill or cleared
+# kill after it.
+GRANT_ENDS: frozenset[str] = frozenset({GRANT, REVOKE, "disarm", "kill", "kill_clear"})
+# The rows the automatic actor writes besides its arm: the night's one attempt, a request turned away, an arming
+# taken back.
+AUTO_ROWS: frozenset[str] = frozenset({"auto_attempt", "auto_refused", "auto_withdrawn"})
+# Every action of the grant and of the automatic arming that is neither an arm nor a disarm.
+GRANT_ROWS: frozenset[str] = frozenset({GRANT, REVOKE, "grant_refused", "arm_taken", *AUTO_ROWS})
+# The owner's kill and its clearing: they end a standing grant, and are neither an arm nor a disarm either.
+KILL_ROWS: frozenset[str] = frozenset({"kill", "kill_clear"})
+# The rows the api writes with no account: a kill, its clearing, the owner's step-up for one, and the closing of a
+# delivery.
+NO_ACCOUNT_ROWS: frozenset[str] = frozenset({*KILL_ROWS, "step_up_used", "step_up_failed", "close_delivery"})
+# Every action the api writes to its audit log (quantdesk-api at 1d3f31d, each call of its `audit.append`). A row with
+# any other action, or none, may be anything, an end of the grant included: the night is not judged.
+KNOWN_ACTIONS: frozenset[str] = frozenset(
+    {"arm", "disarm", "arm_refused", "step_up_failed", "step_up_used", "close_delivery", *GRANT_ROWS, *KILL_ROWS}
+)
+
+
+def _number(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _action(row: Any) -> str | None:
+    """The row's action when it is one the scorer knows (`KNOWN_ACTIONS`), else None."""
+    a = row.get("action") if isinstance(row, Mapping) else None
+    return a if isinstance(a, str) and a in KNOWN_ACTIONS else None
+
+
+def is_automatic(row: Any) -> bool:
+    """Whether an audit row is an arm made by the api's automatic actor."""
+    return isinstance(row, Mapping) and row.get("action") == "arm" and row.get("actor_kind") == AUTO_ACTOR
+
+
+def known_actor(row: Any) -> bool:
+    """Whether an audit row's staged actor is one the scorer knows for that row: the owner, execution's key, or the
+    automatic actor on its own kinds of row (its arm, read by `under_grant`, and `AUTO_ROWS`). The automatic actor on
+    any other action (a disarm, a grant, a revoke, an action not listed) is not known."""
+    if not isinstance(row, Mapping):
+        return False
+    kind = row.get("actor_kind")
+    return kind in ("owner", "execution") or (kind == AUTO_ACTOR and _action(row) in {"arm", *AUTO_ROWS})
+
+
+# The api writes an automatic arm's `issued_at` as its row's own time cut to the second: further apart than this, the
+# two do not speak of one moment.
+TIMES_AGREE = dt.timedelta(seconds=5)
+
+
+def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> str:
+    """Whether the automatic arm row `arm` was made under the owner's standing grant in force at that time: `yes`,
+    `no`, or `unclear`. `yes` needs all of: the arm is for paper and names a grant by its row number (`grant_seq`);
+    exactly one staged row carries that number (`seq`), and it is a `standing_grant` the owner's route wrote, for
+    paper; the arm's two times (`issued_at` and the row's own `ts`) agree within `TIMES_AGREE` and both lie after the
+    grant; and from that grant to the arm no other row ends it (`GRANT_ENDS`: a newer grant, a revoke, a disarm, a
+    kill or a cleared kill, whatever its actor; one whose time cannot be read counts against the arm). `unclear` only
+    when nothing but the arm's own times is in doubt: `issued_at` missing or not a time, the two apart, or the grant
+    between them. A grant that both times lie before, or one ended before both, is `no`."""
+    at, named = _utc(arm.get("ts")), _number(arm.get("grant_seq"))
+    if at is None or named is None or arm.get("env") != "paper":
+        return "no"
+    rows = [r for r in audit if isinstance(r, Mapping)]
+    grants = [r for r in rows if _number(r.get("seq")) == named]
+    if len(grants) != 1:
+        return "no"
+    g = grants[0]
+    since = _utc(g.get("ts"))
+    if g.get("action") != GRANT or g.get("actor_kind") != "owner" or g.get("env") != "paper" or since is None:
+        return "no"
+    issued = _utc(arm.get("issued_at"))
+    first, last = (at, at) if issued is None else (min(at, issued), max(at, issued))
+    if last <= since:
+        return "no"
+    clear = issued is not None and last - first <= TIMES_AGREE and since < first
+    until = at if clear else first
+    for r in rows:
+        if r is g or _action(r) not in GRANT_ENDS:
+            continue
+        t = _utc(r.get("ts"))
+        if t is None or since <= t <= until:
+            return "no"
+    return "yes" if clear else "unclear"
+
+
+def of_day(row: Mapping[str, Any], day: dt.date) -> bool:
+    """Whether a row of the automatic arming is of the session's own New York day, by its time or, for an arm, by its
+    `issued_at` (an arm that names two days is judged on both). Only such rows are judged; the grant may be older."""
+    times = (_utc(row.get("ts")), _utc(row.get("issued_at")) if row.get("action") == "arm" else None)
+    return any(t is not None and t.astimezone(NY).date() == day for t in times)
+
+
+def _takes_back(row: Any) -> bool:
+    """Whether an audit row takes an automatic arming back: the api's withdrawal, or the order service's report of its
+    take (`arm_taken`) that does not say `taken: true`."""
+    a = _action(row)
+    return a == "auto_withdrawn" or (a == "arm_taken" and row.get("taken") is not True)
+
+
+def taken_back(audit: Sequence[Any], arm: Mapping[str, Any], day: dt.date) -> bool:
+    """Whether the api took the automatic arm row `arm` of `day` back: a row that takes one back (`_takes_back`) names
+    it by the arm row's number (`arm_seq` against the arm's `seq`). Where either number is not staged the row cannot be
+    told from one about this arming, and one of the same day counts against it."""
+    own = _number(arm.get("seq"))
+    for r in audit:
+        if _takes_back(r):
+            named = _number(r.get("arm_seq"))
+            if named == own if own is not None and named is not None else of_day(r, day):
+                return True
+    return False
+
+
+def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
+    """Why a night of QD-EXP-0005 cannot be judged from its audit rows, whoever armed it: it is then at best
+    `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
+    `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`).
+    `arm_times`: an automatic arm of the day whose own two times are missing or contradict (`under_grant`).
+    `withdrawn_arm_not_staged`: a row of the day that takes back an arming that no staged automatic arm is known to
+    be, by its number.
+    `other_account`: the rows that say whose they are do not all say the same, or some that should say do not."""
+    out = []
+    if any(_action(r) is None for r in audit):
+        out.append("unknown_action")
+    if any(is_automatic(r) and of_day(r, day) and under_grant(audit, r) == "unclear" for r in audit):
+        out.append("arm_times")
+    arms = {_number(r.get("seq")) for r in audit if is_automatic(r)} - {None}
+    if any(_takes_back(r) and of_day(r, day) and _number(r.get("arm_seq")) not in arms for r in audit):
+        out.append("withdrawn_arm_not_staged")
+    whose = [r.get("account_ref") for r in audit if isinstance(r, Mapping) and not _names_no_account(r)]
+    if any(a != whose[0] for a in whose):
+        out.append("other_account")
+    return out
+
+
+def _names_no_account(row: Mapping[str, Any]) -> bool:
+    """Whether the row names no account and is one the api writes so (`NO_ACCOUNT_ROWS`)."""
+    return row.get("account_ref") is None and _action(row) in NO_ACCOUNT_ROWS
+
+
+# The order service's refusal of a further entry on the first automatic night (execution auto_arm/chain.py ONE_ENTRY),
+# and the record that says when it is explained.
+FIRST_NIGHT_RECORD = "QD-DEC-0007"
+FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
+
+
+def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
+    """What the order service's own mark of the first automatic night (`auto_first_night`: its `state` and `ts`) says
+    of a session that closed at `close`: `first` (state `pending`; staged as null, the order service has no such file
+    yet; or `passed` only after this close, which this session's own end-of-day run writes), `passed` (before it),
+    `unreadable` (staged, and none of these) or `missing` (not staged)."""
+    if not isinstance(evidence, Mapping) or "auto_first_night" not in evidence:
+        return "missing"
+    mark = evidence["auto_first_night"]
+    if mark is None or (isinstance(mark, Mapping) and mark.get("state") == "pending"):
+        return "first"
+    passed = _utc(mark.get("ts")) if isinstance(mark, Mapping) and mark.get("state") == "passed" else None
+    if passed is None:
+        return "unreadable"
+    return "first" if passed > close else "passed"
+
+
+def first_night_capped(orders: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether an entry was refused that day under `FIRST_NIGHT_CAP`: the order service held it to the first night's
+    limit, whatever its mark says."""
+    return any(o.get("event") == "rejected" and FIRST_NIGHT_CAP in _codes_of(o) for o in orders)
+
+
+def entry_before(orders: Sequence[Mapping[str, Any]], refusal: Mapping[str, Any]) -> bool:
+    """Whether the order service's journal holds an entry sent before `refusal` on its New York day (QD-DEC-0007): a
+    `sent` row of an entry leg that is ours to read (`order_not_ours`), of another intent, of an engine that is named
+    and is not the order service itself, earlier both in the journal (`seq`) and by its time. Without one the limit
+    cannot be told from the order service's fault under the same code. Whatever cannot be read is no proof."""
+    at, place = _utc(refusal.get("ts")), _number(refusal.get("seq"))
+    if at is None or place is None:
+        return False
+    for o in orders:
+        if o.get("event") != "sent" or _leg_of(o) != "e" or order_not_ours(o):
+            continue
+        if o.get("intent_id") == refusal.get("intent_id") or o.get("engine") in (None, "", "execution"):
+            continue
+        t, n = _utc(o.get("ts")), _number(o.get("seq"))
+        if t is None or n is None or t > at or n >= place:
+            continue
+        if t.astimezone(NY).date() == at.astimezone(NY).date():
+            return True
+    return False
+
+
+def _codes_of(o: Mapping[str, Any]) -> list[Any]:
+    many = o.get("reason_codes")
+    return [o.get("reason_code"), *(many if isinstance(many, list) else [])]
+
+
+# What an order row can say happened (contracts order_event@1), beside `sent` and its answers.
+OTHER_EVENTS: frozenset[str] = frozenset(
+    {
+        "intent_received",
+        "cancel_requested",
+        "cancel_refused",
+        "protected",
+        "protect_missing",
+        "rerested",
+        "pending_unresolved",
+    }
+)
+# What only a row of an order that was sent holds.
+OF_AN_ORDER = ("qty", "qty_filled", "avg_price", "broker_status", "broker_order_id", "broker_filled_at", "order_type")
+
+
+def order_not_ours(o: Mapping[str, Any]) -> bool:
+    """Whether an order row cannot be tied to a leg of our own. Every row of an order carries the leg's own id, made of
+    its intent's: an id that is not is nobody's we know, on any row, and so is a `sent` or answered row with no id (the
+    fill of a stop the broker made itself among them), and a row that does not say what happened. One answer has no id
+    by design: the guard's refusal, written before any order. It names its codes and nothing of an order
+    (`OF_AN_ORDER`); with any of that in it, it is no such refusal. The other rows may stand without one (a stop the
+    broker made is `protected` by its broker id alone) as long as they show no fill (`_shows_fill`)."""
+    event = o.get("event")
+    if not isinstance(o.get("intent_id"), str) or not isinstance(event, str):
+        return True
+    if event not in {"sent", *ANSWERS, *OTHER_EVENTS}:
+        return True
+    if o.get("client_order_id") not in (None, ""):
+        return not _leg_of(o)
+    if event == "rejected":
+        return any(o.get(k) is not None for k in OF_AN_ORDER)
+    return event not in OTHER_EVENTS or _shows_fill(o)
+
+
+def _shows_fill(o: Mapping[str, Any]) -> bool:
+    """Whether a row names a fill in any of its fields: a count that is not 0 (one that is no whole number too), a
+    price, a fill's time or a fill's status."""
+    if o.get("qty_filled") is not None and _number(o.get("qty_filled")) != 0:
+        return True
+    if o.get("avg_price") is not None or o.get("broker_filled_at") is not None:
+        return True
+    return o.get("broker_status") in ("filled", "partially_filled")
+
+
+def closed_by_the_stop(orders: Sequence[Mapping[str, Any]], intent: str) -> Mapping[str, Any] | None:
+    """The fill that closed the entry `intent` when the stop resting at the broker sold all of it, else None. Of the
+    entry's closing legs only one protect leg may show a fill, and it sold exactly what the entry legs bought, by the
+    running counts (`qty_filled`) of their rows. Any doubt is None: an order of the night that is not ours to read
+    (`order_not_ours`), a fill of any kind (`_shows_fill`) whose count is no whole number of at least 1, one on an exit
+    or flatten leg or on a second protect leg, or a last fill that is not the leg's highest count."""
+    if any(order_not_ours(o) for o in orders):
+        return None
+    held: dict[str, dict[str, int]] = {"e": {}, "p": {}, "x": {}, "f": {}}
+    last: Mapping[str, Any] | None = None
+    for o in orders:
+        leg, count = _leg_of(o), _number(o.get("qty_filled"))
+        if o.get("intent_id") != intent or not leg:
+            continue
+        fill = o.get("event") in ("fill", "partial_fill")
+        if not fill and not _shows_fill(o):
+            continue
+        if count is None or count < 1:
+            return None
+        cid = str(o.get("client_order_id"))
+        held[leg][cid] = max(held[leg].get(cid, 0), count)
+        if fill and leg == "p":
+            last = o
+    if last is None or held["x"] or held["f"]:
+        return None
+    sold = sum(held["p"].values())  # of two legs that sold, neither one's count is the sum
+    return last if last.get("qty_filled") == sold == sum(held["e"].values()) else None
+
+
+def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
+    """What the day's entries, of every engine, hold beyond one contract and one entry, and whether their quantity can
+    be read. An entry is an intent whose entry leg was sent, filled or not. More than one contract is an order for
+    more (`qty` of a `sent` row) or more filled over all the entry legs (`qty_filled`, a running count of its leg). The
+    second value is False when an entry leg has no `sent` row with a `qty` of at least one, or a fill no count, when an
+    order is not ours to read (`order_not_ours`: it may be an entry), or when a protect, exit or flatten leg has no
+    entry of its own intent that day. Such a leg beside its entry counts for nothing."""
+    entries: set[str] = set()
+    closing: set[str] = set()
+    ordered: dict[str, int] = {}
+    filled: dict[str, int] = {}
+    readable = not any(order_not_ours(o) for o in orders)
+    for o in orders:
+        event, leg, intent = o.get("event"), _leg_of(o), str(o.get("intent_id"))
+        if leg in ("p", "x", "f"):
+            closing.add(intent)
+        if leg != "e" or not isinstance(event, str) or event not in {"sent", *ANSWERS}:
+            continue
+        entries.add(intent)
+        cid = str(o.get("client_order_id"))
+        ordered.setdefault(cid, 0)
+        n = _number(o.get("qty") if event == "sent" else o.get("qty_filled"))
+        if event == "sent":
+            readable = readable and n is not None and n > 0
+            ordered[cid] = max(ordered[cid], n or 0)
+        else:
+            readable = readable and not (event in ("fill", "partial_fill") and n is None)
+            filled[cid] = max(filled.get(cid, 0), n or 0)
+    readable = readable and closing <= entries and 0 not in ordered.values()
+    more = max(ordered.values(), default=0) > 1 or sum(filled.values()) > 1
+    over = ["more_than_one_contract"] if more else []
+    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable
+
+
+def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:
     """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
-    disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False."""
+    disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. Every other action
+    the api writes (`KNOWN_ACTIONS`: the grant's and the automatic arming's, a kill, its clearing, a step-up, a
+    refusal, a delivery closed) is neither and is passed over; an automatic arm is an arm; an action it does not write
+    cannot be read. Under QD-EXP-0004 (`amended` False) every such row is one that cannot be read."""
     if audit is None:
         return False
     last: Mapping[str, Any] | None = None
     last_t: dt.datetime | None = None
     for r in audit:
+        if amended and _action(r) in KNOWN_ACTIONS - {"arm", "disarm"}:
+            continue
         if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
             return False
         at = _utc(r.get("ts"))
@@ -491,13 +976,16 @@ def _ceiling(v: Any) -> float | None:
     return float(v)
 
 
-def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any) -> tuple[str, list[int]]:
+def _r1(
+    orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any, span: Span, *, amended: bool
+) -> tuple[str, list[int]]:
     """Every fill had a stop resting at the broker within the owner's ceiling: each filled entry's `protected` time
     (execution #47's order event, written when a poll sees the trade's stop resting) minus its fill time (the broker's
     `broker_filled_at` on the fill event, else the fill event's own time) is at or under `r1_protect_ceiling_s`; one
     over it is FAIL; with the ceiling null (the owner has not set it) R1 is UNKNOWN. Also: the `unprotected` latch
     (the gateway's own bound, counted in polls) is not in force and was not paged (the ledger and the delivery
-    latches, so a removed latch file cannot hide a trip), every `protect_missing` was re-rested, and every filled
+    latches, so a removed latch file cannot hide a trip), no page of the span says a held position had no stop
+    (`NO_STOP_PAGE`, read under QD-EXP-0005), every `protect_missing` was re-rested, and every filled
     entry has its `protected` row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row). A page
     ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
@@ -512,6 +1000,8 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any
         if isinstance(rows, list):
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
     if "LATCH_UNPROTECTED" in paged:
+        return "FAIL", []
+    if amended and any(isinstance(c, str) and NO_STOP_PAGE.fullmatch(c) for c in paged_in(ev, span)):
         return "FAIL", []
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
@@ -606,9 +1096,32 @@ def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
     return "UNKNOWN" if unknown or not isinstance(orphans, int) else "PASS"
 
 
-def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool) -> str:
-    """End-of-day reconcile clean: the day's result file with no mismatch, no reconcile block, no RECONCILE_MISMATCH
-    disarm. No result file is FAIL on a build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
+# The end-of-day result's code (execution reconcile/eod.py, jobs.py): only `OK` is a clean end. These say the run could
+# not read what it judges, so it says nothing of the day, as a null figure does; every other code names a fault
+# (`RECONCILE_MISMATCH`, `EOD_NOT_FLAT`), and one not known here is a fault until it is listed.
+EOD_OK = "OK"
+EOD_NOT_READ: frozenset[str] = frozenset(
+    {"EOD_RECONCILE_FAILED", "EOD_RECONCILE_BROKER_UNREADABLE", "EOD_POSITIONS_UNREADABLE"}
+)
+
+
+def _r4(
+    ev: Mapping[str, Any],
+    control: Sequence[Any],
+    day: dt.date,
+    span: Span,
+    orders: Sequence[Mapping[str, Any]],
+    *,
+    evidence_build: bool,
+    amended: bool,
+) -> str:
+    """End-of-day reconcile clean: the day's result file with the code OK and no mismatch, no reconcile block, no
+    RECONCILE_MISMATCH disarm. A code that names a fault is FAIL whatever the figures and the block say; one that
+    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN (the code is read
+    under QD-EXP-0005). There an account that is not flat is FAIL; a run with no readable time, or
+    one before the close, a figure (compared, mismatches, orphans) that is no whole number of at least 0, and no order
+    compared on a night with fills are UNKNOWN. No result file is FAIL on a build that writes it every run
+    (EVIDENCE_BUILDS), UNKNOWN before."""
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
             t = _utc(r.get("ts"))
@@ -622,11 +1135,29 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span,
     if not isinstance(eod, Mapping) or eod.get("date") != day.isoformat():
         return "UNKNOWN"
     mism, comp = eod.get("mismatches"), eod.get("compared")
-    if isinstance(mism, int) and mism > 0:
+    if amended:
+        mism, comp = _number(mism), _number(comp)
+    if (isinstance(mism, int) and mism > 0) or (amended and eod.get("not_flat") is True):
         return "FAIL"
+    code = eod.get("code")
+    if amended and code != EOD_OK:
+        return "UNKNOWN" if not isinstance(code, str) or code in EOD_NOT_READ else "FAIL"
+    if amended:
+        ran = _utc(eod.get("ran_at"))
+        figures = (mism, comp, _number(eod.get("orphans")))
+        if ran is None or ran < span[1] or any(n is None or n < 0 for n in figures):
+            return "UNKNOWN"
+        if (comp == 0 and any(map(_filled, orders))) or eod.get("not_flat") not in (None, False):
+            return "UNKNOWN"
     if not (isinstance(mism, int) and isinstance(comp, int)) or ev.get("reconcile_block") is not False:
         return "UNKNOWN"
     return "PASS"
+
+
+def _filled(o: Mapping[str, Any]) -> bool:
+    """Whether an order row says something was filled, a fill with no count that can be read among them."""
+    n = _number(o.get("qty_filled"))
+    return n > 0 if n is not None else o.get("event") in ("fill", "partial_fill")
 
 
 def _delivered(ev: Mapping[str, Any]) -> set[tuple[str, str]] | None:
@@ -750,19 +1281,21 @@ def robustness_checks(
     span: Span,
     evidence_build: bool,
     r1_ceiling_s: Any,
+    amended: bool = False,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, compared with the owner's
     `r1_protect_ceiling_s`; null is UNKNOWN). Disarms, latches, pages and arms are read over `span`. Every check is
     UNKNOWN unless the staged evidence says execution's journal hash chain verified (`journal_chain_ok`): a broken or
-    unverified chain, or no evidence staged, reads nothing."""
+    unverified chain, or no evidence staged, reads nothing. `amended`: the day is scored under QD-EXP-0005
+    (`record_of`)."""
     if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
         return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
-    r1, secs = _r1(orders, evidence, r1_ceiling_s)
+    r1, secs = _r1(orders, evidence, r1_ceiling_s, span, amended=amended)
     out = {
         "R1": r1,
         "R2": _r2(orders),
         "R3": _r3(orders, evidence),
-        "R4": _r4(evidence, control, day, span, evidence_build=evidence_build),
+        "R4": _r4(evidence, control, day, span, orders, evidence_build=evidence_build, amended=amended),
         "R5": _r5(evidence, day, span, orders, control, evidence_build=evidence_build),
     }
     return out, {"r1_seconds": secs}

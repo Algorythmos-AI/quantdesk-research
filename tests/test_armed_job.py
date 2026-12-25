@@ -89,9 +89,33 @@ def protected_day() -> list[Any]:
     ]
 
 
+OWNER_FIELDS = (
+    "paper_figures_sha256",
+    "live_from",
+    "r1_protect_ceiling_s",
+    "stop_fill_decides_exit",
+    "stale_refusal_is_quote_age",
+    "accepted_at",
+)
+
+
+def not_accepted_yet(root: Path) -> Path:
+    """The copy's QD-EXP-0005 and QD-DEC-0007 as they were written: PROPOSED, every value of the owner's null. A test
+    that needs them accepted says so itself, so each holds whether or not he has accepted the real ones."""
+    records = root / "registry" / "records"
+    for rel, fields in (("experiments/QD-EXP-0005.md", OWNER_FIELDS), ("decisions/QD-DEC-0007.md", ("accepted_at",))):
+        text = re.sub(r"(?m)^status: \w+$", "status: PROPOSED", (records / rel).read_text(), count=1)
+        for key in fields:
+            text, n = re.subn(rf"(?m)^{key}: .*$", f"{key}: null", text, count=1)
+            assert n == 1, key
+        (records / rel).write_text(text)
+    return root
+
+
 def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
     """A copy of the registry with QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 accepted, the figures named by the tests'
-    own hash and ceiling, and QD-EXP-0003 not superseded, whatever the real records say (they are never edited here)."""
+    own hash and ceiling, QD-EXP-0003 not superseded, and QD-EXP-0005 and QD-DEC-0007 not accepted yet, whatever the
+    real records say (they are never edited here)."""
     root = tmp_path / "root"
     shutil.copytree(repo_root / "registry", root / "registry")
     old = root / "registry" / "records" / "experiments" / "QD-EXP-0003.md"
@@ -108,7 +132,7 @@ def registry(tmp_path: Path, repo_root: Path, sha: str | None = SHA) -> Path:
         # a test value only: the real ceiling is the owner's, null in the record until he accepts it
         text = re.sub(r"(?m)^r1_protect_ceiling_s: .*$", "r1_protect_ceiling_s: 30", text, count=1)
         p.write_text(text)
-    return root
+    return not_accepted_yet(root)
 
 
 def jl(rows: list[Any]) -> str:

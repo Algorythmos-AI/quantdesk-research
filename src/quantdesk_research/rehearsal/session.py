@@ -25,6 +25,8 @@ NY = ZoneInfo("America/New_York")
 ENGINE = "options_clone"
 EXPERIMENT = "QD-EXP-0003"
 PAPER_QUOTE_MAX_AGE_S = 60.0  # the paper desk's quote-age limit that QD-DEC-0001's quote_max_age replaced
+STALE_CODE = "QUOTE_STALE"  # market-data's quality code for a quote older than its limit (5 s for an option)
+CLONE_QUOTE_MAX_AGE_S = 5.0  # QD-DEC-0001 `quote_max_age`: a quote "older than 5 seconds" is not an entry candidate
 OPEN, CLOSE = dt.time(9, 30), dt.time(16, 0)
 AFTERNOON = "14:00"  # a paper-desk file with no bar at or after this did not run its entry window
 LAB_ENTRY_ACTIONS = ("entered", "entry-refused")
@@ -186,7 +188,7 @@ def _gate_value(s: Mapping[str, Any], name: str) -> Any:
     return one.get("value") if isinstance(one, Mapping) else None
 
 
-def _gate_code(s: Mapping[str, Any], gate: str) -> str | None:
+def _gate_code(s: Mapping[str, Any], gate: str, *, stale_refusals: bool) -> str | None:
     value = _gate_value(s, gate)
     if gate == "halt":
         return "halt_pause"
@@ -202,13 +204,35 @@ def _gate_code(s: Mapping[str, Any], gate: str) -> str | None:
         age = miss.get("age_s") if isinstance(miss, Mapping) else None
         stale = isinstance(miss, Mapping) and miss.get("reason") == "stale-quote"
         ok = stale and isinstance(age, int | float) and not isinstance(age, bool) and age <= PAPER_QUOTE_MAX_AGE_S
-        return "quote_max_age" if ok else None
+        return "quote_max_age" if ok or (stale_refusals and _stale_only(miss)) else None
     return None
 
 
-def explanation(s: Mapping[str, Any], changes: Mapping[str, str]) -> list[str] | None:
+def _stale_only(miss: Any) -> bool:
+    """A `quote-not-usable` refusal that was for the quote's age alone, at an age QD-DEC-0001's change covers.
+    QD-EXP-0003's table does not name this reason: it is read so only under QD-EXP-0005 rule 15, on the owner's yes
+    (`stale_refusals`), and by nobody else. The clone
+    writes that one reason for every quote market-data does not call usable (stale, crossed, locked, no size,
+    future-dated, a halted name), so the reason says nothing by itself. It is the record's change only when all of
+    these hold: `codes`, market-data's quality codes for that quote as the clone received them, is a list holding the
+    stale code and nothing else; `age_s` is a real number over 5 and at most 60 (QD-DEC-0001: a quote "older than 5
+    seconds" is not a candidate, where the paper desk took one of at most 60 s; exactly 5 s is not older than 5 s);
+    and `halted`, which the clone writes at its last look, where market-data's word covers the halt state too, is
+    absent or exactly false. Anything else, a missing field included, is not."""
+    if not isinstance(miss, Mapping) or miss.get("reason") != "quote-not-usable":
+        return False
+    codes, age = miss.get("codes"), miss.get("age_s")
+    if not isinstance(codes, list) or codes != [STALE_CODE] or miss.get("halted", False) is not False:
+        return False
+    if not isinstance(age, int | float) or isinstance(age, bool):
+        return False
+    return CLONE_QUOTE_MAX_AGE_S < age <= PAPER_QUOTE_MAX_AGE_S
+
+
+def explanation(s: Mapping[str, Any], changes: Mapping[str, str], *, stale_refusals: bool = False) -> list[str] | None:
     """The QD-DEC-0001 codes that explain why this signal is not a would-be entry, sorted; None when any failed gate
-    has no code in the record's table, or a code is not registered in the decision record."""
+    has no code in the record's table, or a code is not registered in the decision record. `stale_refusals`: see
+    `_stale_only`."""
     failed = s.get("failed")
     if not isinstance(failed, list) or not failed or would_be(s):
         return None
@@ -227,7 +251,7 @@ def explanation(s: Mapping[str, Any], changes: Mapping[str, str]) -> list[str] |
                     return None
                 codes.add(mapped)
             continue
-        code = _gate_code(s, str(gate))
+        code = _gate_code(s, str(gate), stale_refusals=stale_refusals)
         if code is None:
             return None
         codes.add(code)
@@ -311,14 +335,16 @@ class SessionResult:
     live_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
-def key_explanation(sigs: Sequence[Mapping[str, Any]], changes: Mapping[str, str]) -> list[str] | None:
+def key_explanation(
+    sigs: Sequence[Mapping[str, Any]], changes: Mapping[str, str], *, stale_refusals: bool = False
+) -> list[str] | None:
     """The stricter rule for several signals at one key: explained only when every one of them is, with all their
     codes; one unexplained signal (or none at all) leaves the key unexplained."""
     if not sigs:
         return None
     codes: set[str] = set()
     for one in sigs:
-        c = explanation(one, changes)
+        c = explanation(one, changes, stale_refusals=stale_refusals)
         if c is None:
             return None
         codes |= set(c)
