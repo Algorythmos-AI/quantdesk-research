@@ -574,10 +574,9 @@ def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], b
     readable = not any(order_not_ours(o) for o in orders)
     for o in orders:
         event, leg, intent = o.get("event"), _leg_of(o), str(o.get("intent_id"))
-        if event not in {"sent", *ANSWERS} or not leg:
-            continue
-        if leg != "e":
+        if leg in ("p", "x", "f"):
             closing.add(intent)
+        if leg != "e" or event not in {"sent", *ANSWERS}:
             continue
         entries.add(intent)
         cid = str(o.get("client_order_id"))
