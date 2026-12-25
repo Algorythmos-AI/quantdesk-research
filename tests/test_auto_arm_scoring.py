@@ -191,7 +191,9 @@ def test_what_the_clone_writes_today_for_an_old_quote_is_not_explained() -> None
 
 
 @pytest.mark.parametrize("armed_night", [True, False])
-@pytest.mark.parametrize("age", [0.4, 45.0, 60, 60.0])
+# the youngest age is just over the 5 s the bot allows (QD-DEC-0001: "older than 5 seconds"): a younger "stale" quote
+# cannot be the record's change and is pinned as unexplained in test_quote_refusal_scoring.py
+@pytest.mark.parametrize("age", [5.01, 45.0, 60, 60.0])
 def test_a_refusal_carrying_the_stale_code_and_an_age_of_at_most_60_seconds_is_explained(
     armed_night: bool, age: float
 ) -> None:
