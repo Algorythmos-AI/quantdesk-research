@@ -56,6 +56,7 @@ from quantdesk_research.rehearsal.armed import (
     r6,
     refusal_status,
     robustness_checks,
+    standing_latch_paged,
     taken_back,
     under_grant,
     verdict,
@@ -413,6 +414,10 @@ def score(
         doc["unplanned_entries"] = len(unplanned)
     if fault == "fault":
         doc["disarm"] = "fault"
+    elif standing_latch_paged(_evidence(base), span):
+        # a standing latch paged in the span with no disarm row counted above: execution latched itself all the same
+        fault = "fault"
+        doc["disarm"] = "standing_latch"
     elif withdrawn:
         fault = "fault"
         doc["disarm"] = "arm_withdrawn"

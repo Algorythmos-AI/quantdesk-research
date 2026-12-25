@@ -219,19 +219,62 @@ def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
 
 
 # The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
-# limits, and the standing latches (faults of execution itself) with an unreadable latch.
+# limits, and the standing latches (faults of execution itself) with an unreadable latch. The standing latches hold
+# the two execution has had from the start and its five stops of an armed night: a silent engine, an exit that did
+# not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day.
 LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
-FAULT_LATCHES: frozenset[str] = frozenset({"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"})
+FAULT_LATCHES: frozenset[str] = frozenset(
+    {
+        "LATCH_UNPROTECTED",
+        "LATCH_STOP_SLIPPAGE",
+        "LATCH_UNREADABLE",
+        "LATCH_ENGINE_SILENT",
+        "LATCH_EXIT_NOT_FLAT",
+        "LATCH_SELL_REFUSED",
+        "LATCH_HELD_PAST_CLOSE",
+        "LATCH_BLIND_EXITS",
+    }
+)
+
+
+def fault_latch(code: Any) -> bool:
+    """Whether a refusal or page code names a latch that is not one of the owner's loss limits: a standing or
+    unreadable latch by its name (`FAULT_LATCHES`), and any other `LATCH_` code, so a kind the scorer has never heard
+    of is a fault until it is listed. A loss latch is one only by its exact name: `LATCH_ENGINE` is the engine's own
+    loss latch, `LATCH_ENGINE_SILENT` is not."""
+    return isinstance(code, str) and (code in FAULT_LATCHES or (code.startswith("LATCH_") and code not in LOSS_LATCHES))
+
+
+def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool:
+    """Whether the staged evidence holds a page of a standing latch (`fault_latch`) sent in the session's span: a line
+    of the page ledger, or a delivery latch in either pager folder. The latch tripped then, whatever the journal
+    holds, so the session is a fault with no disarm row too. The delivery latches are staged by date, the previous
+    session's afternoon among them: a page timed outside the span is another session's, as a disarm is; one whose
+    time cannot be read counts here. Evidence not staged or not read shows nothing (its checks are UNKNOWN already)."""
+    if not isinstance(evidence, Mapping):
+        return False
+    pages = evidence.get("pages")
+    rows = list(pages) if isinstance(pages, list) else []
+    d = evidence.get("deliveries")
+    for folder in d.values() if isinstance(d, Mapping) else ():
+        rows += folder if isinstance(folder, list) else []
+    for r in rows:
+        if isinstance(r, Mapping) and fault_latch(r.get("code")):
+            t = _utc(r.get("ts"))
+            if t is None or in_span(t, span):
+                return True
+    return False
 
 
 def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool) -> bool:
     """Whether the day's LATCH disarm can be the owner's loss limit. Execution's disarm record does not name the latch;
     its refusals do. So only when: the build tells an unreadable latch apart (`build_ok`, LATCH_BUILDS); a refusal of
-    the day names a loss latch; none names a standing or unreadable latch; and the staged evidence was read and shows
-    no standing latch (no `unprotected` latch file, no LATCH_UNPROTECTED or LATCH_STOP_SLIPPAGE page in the ledger or
-    the delivery latches). Anything else, a missing or unreadable input included, is a fault."""
+    the day names a loss latch; none names a standing or unreadable latch, or a latch the scorer does not know
+    (`fault_latch`); and the staged evidence was read and shows no standing latch (no `unprotected` latch file, no
+    page of such a latch in the ledger or the delivery latches). Anything else, a missing or unreadable input
+    included, is a fault."""
     codes = set(refusal_codes)
-    if not build_ok or not codes & LOSS_LATCHES or codes & FAULT_LATCHES:
+    if not build_ok or not codes & LOSS_LATCHES or any(fault_latch(c) for c in codes):
         return False
     if not isinstance(evidence, Mapping) or evidence.get("latch_unprotected") is not None:
         return False
@@ -247,7 +290,7 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
             return False
         if isinstance(rows, list):
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
-    return not paged & FAULT_LATCHES
+    return not any(fault_latch(c) for c in paged)
 
 
 # ---- an arming the api made by itself under the owner's standing grant (the api's audit rows) ------------------------
