@@ -163,6 +163,17 @@ def test_a_session_of_a_record_that_is_not_ready_is_refused_and_nothing_is_writt
     assert ("hash" in line or "sha256" in line) if name == "accepted, no hash" else (NEW in line or OLD in line)
 
 
+@pytest.mark.parametrize("status", ["PROPOSED", "ACCEPTED"])
+@pytest.mark.parametrize("day", [WEDNESDAY, MONDAY, TUESDAY], ids=str)
+@pytest.mark.parametrize("first", ['"2026-12-29"', "2026-12-29", '"2027-01-04"'])
+def test_a_first_session_later_than_the_agreed_one_is_refused_and_never_the_old_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, day: dt.date, status: str
+) -> None:
+    """Wanted: a changed date never hands Monday back to QD-EXP-0004, whatever the registry check said."""
+    code, line, doc = score(tmp_path, monkeypatch, day, accept_0005(T.registry(tmp_path, A.R), first, status))
+    assert (code, doc, written(tmp_path)) == (2, None, []) and NEW in line and "2026-12-28" in line
+
+
 def test_once_the_owner_accepts_the_refused_session_can_be_scored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

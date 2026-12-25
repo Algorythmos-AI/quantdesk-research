@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantdesk_research.registry.validate import CUT_OVER
+
 NY = ZoneInfo("America/New_York")
 
 # The session's span (QD-EXP-0004 rule 2): from the previous session's close (exclusive) to this session's close
@@ -83,13 +85,19 @@ def named_day(v: Any) -> dt.date | None:
 def record_of(records: Iterable[Any], day: dt.date) -> str:
     """The one record that scores `day`: QD-EXP-0005 from the first session its own front matter names, QD-EXP-0004
     before it. Which record counts is never guessed, so it refuses when QD-EXP-0005 is not there, names no such date or
-    is not linked to QD-EXP-0004; and when QD-EXP-0005 is due and not ACCEPTED it refuses too, and never falls back."""
+    is not linked to QD-EXP-0004; when it names a first session later than `CUT_OVER`, which would hand sessions back
+    to QD-EXP-0004; and when QD-EXP-0005 is due and not ACCEPTED it refuses too, and never falls back."""
     rec = next((r for r in records if r.id == SUCCESSOR), None)
     if rec is None:
         raise ArmedError(f"{SUCCESSOR} cannot be read: which record scores {day.isoformat()} is unknown")
     first = named_day(rec.meta.get("first_session"))
     if first is None or rec.meta.get("supersedes") != EXPERIMENT:
         raise ArmedError(f"{SUCCESSOR} does not say from which day it supersedes {EXPERIMENT}")
+    if first > CUT_OVER:  # the registry check says so too; here it holds even when nobody ran that
+        raise ArmedError(
+            f"{SUCCESSOR} names {first.isoformat()} as its first session, later than {CUT_OVER.isoformat()}: nothing "
+            f"is scored, and no session goes back to {EXPERIMENT}"
+        )
     if day < first:
         return EXPERIMENT
     if rec.status != "ACCEPTED":
