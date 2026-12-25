@@ -250,14 +250,96 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
     return not paged & FAULT_LATCHES
 
 
+# ---- an arming the api made by itself under the owner's standing grant (the api's audit rows) ------------------------
+
+# The actor kind the evening command stages for the api's own automatic actor: never the owner, never a machine key.
+AUTO_ACTOR = "auto"
+GRANT, REVOKE = "standing_grant", "standing_revoke"
+# What ends a standing grant, as the api reads it: a newer word on the grant itself, and any disarm, kill or cleared
+# kill after it.
+GRANT_ENDS: frozenset[str] = frozenset({GRANT, REVOKE, "disarm", "kill", "kill_clear"})
+# The rows the automatic actor writes besides its arm: the night's one attempt, a request turned away, an arming
+# taken back.
+AUTO_ROWS: frozenset[str] = frozenset({"auto_attempt", "auto_refused", "auto_withdrawn"})
+# Every action of the grant and of the automatic arming that is neither an arm nor a disarm.
+GRANT_ROWS: frozenset[str] = frozenset({GRANT, REVOKE, "grant_refused", "arm_taken", *AUTO_ROWS})
+
+
+def _number(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def is_automatic(row: Any) -> bool:
+    """Whether an audit row is an arm made by the api's automatic actor."""
+    return isinstance(row, Mapping) and row.get("action") == "arm" and row.get("actor_kind") == AUTO_ACTOR
+
+
+def known_actor(row: Any) -> bool:
+    """Whether an audit row's staged actor is one the scorer knows for that row: the owner, execution's key, or the
+    automatic actor on its own kinds of row (its arm, read by `under_grant`, and `AUTO_ROWS`). The automatic actor on
+    any other action (a disarm, a grant, a revoke, an action not listed) is not known."""
+    if not isinstance(row, Mapping):
+        return False
+    kind = row.get("actor_kind")
+    return kind in ("owner", "execution") or (kind == AUTO_ACTOR and row.get("action") in {"arm", *AUTO_ROWS})
+
+
+def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
+    """Whether the automatic arm row `arm` was made under the owner's standing grant in force at that time. All of:
+    the arm is for paper and names a grant by its row number (`grant_seq`); exactly one staged row carries that number
+    (`seq`), and it is a `standing_grant` the owner's route wrote, for paper, before the arm; and from that grant to
+    the arm no other row ends it (`GRANT_ENDS`: a newer grant, a revoke, a disarm, a kill or a cleared kill, whatever
+    its actor). A row that cannot be read counts against the arm."""
+    at, named = _utc(arm.get("ts")), _number(arm.get("grant_seq"))
+    if at is None or named is None or arm.get("env") != "paper":
+        return False
+    rows = [r for r in audit if isinstance(r, Mapping)]
+    grants = [r for r in rows if _number(r.get("seq")) == named]
+    if len(grants) != 1:
+        return False
+    g = grants[0]
+    since = _utc(g.get("ts"))
+    if g.get("action") != GRANT or g.get("actor_kind") != "owner" or g.get("env") != "paper":
+        return False
+    if since is None or not since < at:
+        return False
+    for r in rows:
+        if r is g or r.get("action") not in GRANT_ENDS:
+            continue
+        t = _utc(r.get("ts"))
+        if t is None or since <= t <= at:
+            return False
+    return True
+
+
+def taken_back(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
+    """Whether the api took the automatic arm row `arm` back: an `auto_withdrawn` row names it, or the order service's
+    report of its take (`arm_taken`) does not say `taken: true`. Such a row names its arming by the arm row's number
+    (`arm_seq` against the arm's `seq`); where either number is not staged the row cannot be told from one about this
+    arming, and counts against it."""
+    own = _number(arm.get("seq"))
+    for r in audit:
+        if not isinstance(r, Mapping):
+            continue
+        action = r.get("action")
+        if action == "auto_withdrawn" or (action == "arm_taken" and r.get("taken") is not True):
+            named = _number(r.get("arm_seq"))
+            if own is None or named is None or named == own:
+                return True
+    return False
+
+
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
     """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
-    disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False."""
+    disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. The rows of the standing
+    grant and of the automatic arming (`GRANT_ROWS`) are neither and are passed over; an automatic arm is an arm."""
     if audit is None:
         return False
     last: Mapping[str, Any] | None = None
     last_t: dt.datetime | None = None
     for r in audit:
+        if isinstance(r, Mapping) and r.get("action") in GRANT_ROWS:
+            continue
         if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
             return False
         at = _utc(r.get("ts"))

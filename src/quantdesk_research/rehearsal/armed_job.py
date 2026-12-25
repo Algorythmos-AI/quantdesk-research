@@ -6,7 +6,10 @@ decision lines), clone-decisions.jsonl, clone-journal.jsonl, execution-control.j
 `env`), execution-orders.jsonl (order events with `reason_codes` and `broker_filled_at`), clone-plans.jsonl,
 lab-plans.jsonl (absent when the paper desk's plans were not copied), api-audit.jsonl and api-snapshots.jsonl (the
 api's arm and disarm rows, and its snapshots of the day as a count per `env`, for R6; absent when postgres was not
-read), calendar.json and manifest.json (its `figures` for R6 and `sources` for the files read).
+read), calendar.json and manifest.json (its `figures` for R6 and `sources` for the files read). For an arming the api
+made by itself, api-audit.jsonl must also hold the owner's standing grant the arm names (`seq` on the grant row,
+`grant_seq` on the arm row, the grant's `env`), every later row that ends a grant, and the rows that take an arming
+back (`arm_seq` against the arm row's `seq`): without them such an arming is not the owner's.
 
 Output: <out>/armed/options_clone/<day>.json, written once. It names differences by chain number, bar and status, and
 refusals by their codes: never a symbol, price, figure or account.
@@ -46,11 +49,15 @@ from quantdesk_research.rehearsal.armed import (
     explained_at,
     gate,
     in_span,
+    is_automatic,
+    known_actor,
     latch_loss,
     owner_disarmed_before,
     r6,
     refusal_status,
     robustness_checks,
+    taken_back,
+    under_grant,
     verdict,
 )
 from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
@@ -360,22 +367,26 @@ def score(
     # An arming counts only when it is the owner's: every owner arm row of the api's audit log before `last_entry`
     # must be taken by execution under `env: paper` (an arm with the identical issued_at), and only those taken arms
     # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
-    # insufficient.
+    # insufficient. An arm the api made by itself counts exactly as the owner's own when it was made under his
+    # standing grant in force at that time (`under_grant`) and the api did not take it back (`taken_back`); one made
+    # without that grant, or taken back, is no arming and fails the session, journaled or not.
     matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span)
+    automatic = [r for r in audit or [] if is_automatic(r)]
+    no_grant = any(not under_grant(audit or [], r) for r in automatic)
+    withdrawn = any(under_grant(audit or [], r) and taken_back(audit or [], r) for r in automatic)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
     # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
     # Every api disarm row cuts the arming, whatever its actor (rule 2). One by execution's key is execution's own
     # disarm, read as one in its journal is (a fault unless a loss latch); a row whose actor infra staged as unknown
-    # (arm or disarm) makes the session at best insufficient.
+    # (arm or disarm) makes the session at best insufficient, and so does a row of the automatic actor that is not one
+    # of its own kinds (`known_actor`).
     owner_disarms = [
         {"type": "disarm", "ts": r.get("ts"), "reason_code": "OWNER_API"}
         for r in audit or []
         if isinstance(r, Mapping) and r.get("action") == "disarm"
     ]
     exec_disarms = api_execution_disarms(audit, control, span)
-    unknown_actor = any(
-        isinstance(r, Mapping) and r.get("actor_kind") not in ("owner", "execution") for r in audit or []
-    )
+    unknown_actor = any(isinstance(r, Mapping) and not known_actor(r) for r in audit or [])
     refusal_codes = {c for o in orders if o.get("event") == "rejected" for c in _codes(o)[0]}
     try:
         armed = arming(
@@ -402,10 +413,13 @@ def score(
         doc["unplanned_entries"] = len(unplanned)
     if fault == "fault":
         doc["disarm"] = "fault"
+    elif withdrawn:
+        fault = "fault"
+        doc["disarm"] = "arm_withdrawn"
     elif unmatched:
         fault = "fault"
         doc["disarm"] = "arm_not_taken"
-    elif not_owner:
+    elif not_owner or no_grant:
         fault = "fault"
         doc["disarm"] = "arm_not_from_owner"
     if armed == "none" and fault != "fault" and not unplanned:  # an entry sent unarmed is never `not_armed`
@@ -631,7 +645,10 @@ def _arms_taken(
     infra staged as `unknown` is never the owner's). With no audit rows staged every paper arm is read, and the caller
     makes the session at best `insufficient` (an input is missing), never `not_armed`. The fourth value: a paper arm
     issued at or before the span's start (its owner row, if any, is outside the staged rows) still in force at
-    `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`."""
+    `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`.
+    An arm row of the api's automatic actor is read as an owner arm row is, in every sentence above, when it was made
+    under the owner's standing grant in force at that time and the api did not take it back; any other one is no
+    owner's row."""
     if audit is None:
         return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False, False
     cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
@@ -647,7 +664,10 @@ def _arms_taken(
         t = _ts(r.get("ts")) if isinstance(r, Mapping) else None
         if t is None:
             raise JobRefused(A_ERROR, "the api's audit rows cannot be read")
-        if r.get("actor_kind") != "owner" or r.get("action") != "arm":
+        if r.get("action") != "arm":
+            continue
+        granted = is_automatic(r) and under_grant(audit, r) and not taken_back(audit, r)
+        if r.get("actor_kind") != "owner" and not granted:
             continue
         if "issued_at" in r:
             issued = _ts(r.get("issued_at"))
