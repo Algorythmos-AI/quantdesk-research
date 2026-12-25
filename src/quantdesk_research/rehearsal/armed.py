@@ -308,13 +308,9 @@ def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool
 
 def unread_page(evidence: Mapping[str, Any] | None, span: Span) -> bool:
     """Whether a page of the same stretch cannot be read: a row that is no object, or one with no code. It may be a
-    standing latch's. The order service's `lost` line has no code by design (which page was lost is not known): R5
-    fails on it."""
-    return any(
-        not isinstance(r, Mapping)
-        or (not (isinstance(r.get("code"), str) and r.get("code")) and r.get("event") != "lost")
-        for r in _page_rows(evidence, _to_the_run(evidence, span))
-    )
+    standing latch's. The order service's `lost` line has none by design, and R5 fails on it whatever this says."""
+    rows = _page_rows(evidence, _to_the_run(evidence, span))
+    return not all(isinstance(r, Mapping) and isinstance(r.get("code"), str) and r["code"] for r in rows)
 
 
 # Execution's page that a held position has no stop while an order's outcome is unknown (oms/manager.py), once a trade
