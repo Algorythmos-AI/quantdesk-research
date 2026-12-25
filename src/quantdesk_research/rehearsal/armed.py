@@ -319,6 +319,8 @@ GRANT_ENDS: frozenset[str] = frozenset({GRANT, REVOKE, "disarm", "kill", "kill_c
 AUTO_ROWS: frozenset[str] = frozenset({"auto_attempt", "auto_refused", "auto_withdrawn"})
 # Every action of the grant and of the automatic arming that is neither an arm nor a disarm.
 GRANT_ROWS: frozenset[str] = frozenset({GRANT, REVOKE, "grant_refused", "arm_taken", *AUTO_ROWS})
+# The owner's kill and its clearing: they end a standing grant, and are neither an arm nor a disarm either.
+KILL_ROWS: frozenset[str] = frozenset({"kill", "kill_clear"})
 
 
 def _number(v: Any) -> int | None:
@@ -388,13 +390,14 @@ def taken_back(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
     """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
     disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. The rows of the standing
-    grant and of the automatic arming (`GRANT_ROWS`) are neither and are passed over; an automatic arm is an arm."""
+    grant and of the automatic arming (`GRANT_ROWS`) and of a kill (`KILL_ROWS`) are neither and are passed over; an
+    automatic arm is an arm."""
     if audit is None:
         return False
     last: Mapping[str, Any] | None = None
     last_t: dt.datetime | None = None
     for r in audit:
-        if isinstance(r, Mapping) and r.get("action") in GRANT_ROWS:
+        if isinstance(r, Mapping) and r.get("action") in GRANT_ROWS | KILL_ROWS:
             continue
         if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
             return False
