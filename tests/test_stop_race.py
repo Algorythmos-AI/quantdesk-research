@@ -378,7 +378,13 @@ def test_a_word_the_record_does_not_name_is_not_repeated(tmp_path: Path, monkeyp
 
 def test_the_fill_that_closed_the_position_is_the_stops_last_one() -> None:
     part = filled("p0", 13, "2026-12-23T15:20:01Z", "2026-12-23T10:20:00-05:00", 1, "partial_fill")
-    for rows, want in ((RACE, RACE[-1]), ([*bought(2), part, ASKED, stop(2)], stop(2)), ([*bought(), stop()], stop())):
+    whole = {**stop(), "event": "partial_fill", "broker_status": "partially_filled"}  # its count says all was sold
+    for rows, want in (
+        (RACE, RACE[-1]),
+        ([*bought(2), part, ASKED, stop(2)], stop(2)),
+        ([*bought(), stop()], stop()),
+        ([*bought(), whole], whole),
+    ):
         assert armed.closed_by_the_stop(rows, T.I1) == want
 
 
@@ -399,6 +405,7 @@ def test_another_trades_orders_are_not_this_ones() -> None:
         pytest.param([*bought(), {**CANCELLED, "qty_filled": 1}], id="a count and no fill row"),
         pytest.param([*bought(), stop(), {**sale()[1], "qty_filled": 1}], id="our sale answered with a count"),
         pytest.param([*bought(), stop(), {**sale()[1], "broker_status": "filled"}], id="our sale answered as filled"),
+        pytest.param([*bought(), stop(), {**sale(leg="f0")[1], "qty_filled": 1}], id="a flatten answered with a count"),
         pytest.param([*bought(), stop(), {**sale()[1], "qty_filled": "0"}], id="our sale answered with a word"),
         pytest.param([*bought(), stop(), {**CANCELLED, "client_order_id": f"{T.I1}-p1", "qty_filled": 1}], id="two"),
         pytest.param([*bought(), stop(), {**CANCELLED, "qty_filled": -1}], id="a count under none"),
@@ -406,6 +413,7 @@ def test_another_trades_orders_are_not_this_ones() -> None:
         pytest.param([*bought(2), stop(2), filled("p0", 17, BOOKED, FILLED_AT, 1)], id="a last count that is lower"),
         pytest.param([*bought(), {**bought()[2], "qty_filled": 2}, stop()], id="more bought than the fill says"),
         pytest.param([*bought(), {**bought()[4], "client_order_id": f"{T.I1}-e1"}, stop()], id="bought twice"),
+        pytest.param([*bought(2), bought()[4], stop()], id="a later count of the entry that is lower"),
         pytest.param([*bought(), {**bought()[4], "qty_filled": None}, stop()], id="no count on a fill of the entry"),
         pytest.param([*bought(), stop(), {**CANCELLED, "client_order_id": "zzz-x0"}], id="an id that is not ours"),
         pytest.param([*bought(), stop(), {**CANCELLED, "event": ["fill"]}], id="a row that says nothing readable"),
