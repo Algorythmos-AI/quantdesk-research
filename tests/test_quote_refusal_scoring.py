@@ -2,9 +2,11 @@
 
 `tests/test_auto_arm_scoring.py` (section 3) names the rule: explained as `quote_max_age` only when the refusal carries
 market-data's stale code alone and an age of at most 60 seconds. This file pins the sides of that rule it leaves open,
-on rows made up for the test: the halt the clone writes apart from the codes at its last look, ages that are not a
-real age, code lists that only look like the stale code alone, and the two shapes the clone writes as the host stages
-them (the nearest contract at the chain, and the chosen contract refused at the last look before the entry).
+on rows made up for the test: the halt the clone writes apart from the codes at its last look, the lower edge of the
+age (QD-DEC-0001's change is a quote "older than 5 seconds", so an age of 5 s or less is not that change), ages that
+are not a real age, code lists that only look like the stale code alone, and the two shapes the clone writes as the
+host stages them (the nearest contract at the chain, and the chosen contract refused at the last look before the
+entry).
 """
 
 from __future__ import annotations
@@ -72,9 +74,34 @@ def test_a_halted_name_with_no_code_or_another_code_is_not_explained_whatever_th
 
 
 @BOTH
-@pytest.mark.parametrize("age", [0, 0.0, 5.001, 59.999])
-def test_a_stale_refusal_of_any_real_age_from_nothing_to_60_seconds_is_explained(armed_night: bool, age: float) -> None:
+@pytest.mark.parametrize("age", [5.001, 5.3, 6, 45.0, 59.999, 60, 60.0])
+def test_a_stale_refusal_older_than_5_seconds_and_at_most_60_is_explained(armed_night: bool, age: float) -> None:
+    """QD-DEC-0001: "An option quote older than 5 seconds is not an entry candidate; this replaces the 60-second
+    stale-flat limit". The change explains a quote the paper desk would have taken (at most 60 s) and the clone must
+    not (older than 5 s)."""
     assert refused(armed_night, codes=[STALE], age_s=age) == ["quote_max_age"]
+    assert refused(armed_night, codes=[STALE], age_s=age, halted=False) == ["quote_max_age"]
+
+
+@BOTH
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param(0, id="no age at all"),
+        pytest.param(0.0, id="zero"),
+        pytest.param(0.4, id="well under 5 s"),
+        pytest.param(4.999, id="just under 5 s"),
+        pytest.param(5, id="5 s, a whole number"),
+        pytest.param(5.0, id="exactly 5 s"),
+        pytest.param(60.001, id="just over 60 s"),
+        pytest.param(61, id="61 s"),
+    ],
+)
+def test_a_stale_refusal_outside_over_5_and_at_most_60_seconds_is_not_explained(armed_night: bool, age: float) -> None:
+    """A quote of exactly 5 s is not "older than 5 seconds": the record's change does not reach it, and market-data
+    calls a quote stale only past its limit. Under that, the stale code beside the age is not the record's change."""
+    assert refused(armed_night, codes=[STALE], age_s=age) is None
+    assert refused(armed_night, codes=[STALE], age_s=age, halted=False) is None
 
 
 @BOTH
@@ -90,6 +117,8 @@ def test_a_stale_refusal_of_any_real_age_from_nothing_to_60_seconds_is_explained
         pytest.param([45.0], id="a list"),
         pytest.param({"s": 45.0}, id="an object"),
         pytest.param("", id="empty text"),
+        pytest.param("45", id="a number as text"),
+        pytest.param("other", id="the host's marker for an age it would not stage"),
     ],
 )
 def test_a_stale_refusal_whose_age_is_not_a_real_age_is_not_explained(armed_night: bool, age: Any) -> None:
@@ -205,6 +234,15 @@ def test_a_halt_at_the_chain_is_its_own_gate_and_is_never_carried_by_the_quote_c
         pytest.param(staged_chain_miss([STALE, "QUOTE_LOCKED"], 7.5), id="chain: stale and locked"),
         pytest.param(staged_chain_miss([STALE], 60.04), id="chain: over 60 s"),
         pytest.param(staged_chain_miss(None, 2.0), id="chain: no codes received"),
+        pytest.param(staged_chain_miss([STALE], 4.2), id="chain: stale, written under 5 s on the poll's clock"),
+        pytest.param(staged_chain_miss([STALE], 5.0), id="chain: stale, exactly 5 s"),
+        pytest.param(staged_chain_miss([STALE], "other"), id="chain: the host's marker for the age"),
+        pytest.param(staged_chain_miss(["other"], 7.5), id="chain: the host's marker for the only code"),
+        pytest.param(staged_chain_miss(["other", STALE], 7.5), id="chain: the host's marker before the stale code"),
+        pytest.param(staged_chain_miss("other", 7.5), id="chain: the host's marker for the code list"),
+        pytest.param(staged_last_look([STALE], 5.0, False), id="last look: stale, exactly 5 s"),
+        pytest.param(staged_last_look([STALE], "other", False), id="last look: the host's marker for the age"),
+        pytest.param(staged_last_look([STALE], 45.0, "other"), id="last look: the host's marker for the halt"),
         pytest.param(staged_last_look([STALE], 45.0, True), id="last look: stale on a halted name"),
         pytest.param(staged_last_look([STALE], 45.0, None), id="last look: stale, the halt not told"),
         pytest.param(staged_last_look([], 1.0, True), id="last look: halted, a clean quote"),
@@ -254,6 +292,9 @@ def test_a_night_whose_signal_the_chain_refused_for_a_stale_quote_passes_as_stag
         pytest.param(staged_last_look([STALE], -0.4, False), "entry-refused", id="last look: a negative age"),
         pytest.param(staged_chain_miss([STALE, "QUOTE_LOCKED"], 7.5), "signal-refused", id="chain: stale and locked"),
         pytest.param(staged_chain_miss([STALE], 60.04), "signal-refused", id="chain: over 60 s"),
+        pytest.param(staged_chain_miss([STALE], 5.0), "signal-refused", id="chain: exactly 5 s"),
+        pytest.param(staged_chain_miss([STALE], 0.4), "signal-refused", id="chain: under 5 s"),
+        pytest.param(staged_chain_miss([STALE], "other"), "signal-refused", id="chain: the host's marker for the age"),
     ],
 )
 def test_a_night_whose_refusal_is_anything_else_still_fails(
