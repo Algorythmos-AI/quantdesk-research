@@ -401,6 +401,7 @@ def test_later_signals_refused_for_the_first_night_cap_do_not_fail_the_night(
         monkeypatch,
         CAP,
         root=accept_0007(dated(T.registry(tmp_path, R))),
+        edit=lambda rows: [{**r, "qty": 1} if r["event"] == "sent" else r for r in rows],
         audit=[GRANT, SEQ_ARM, TAKEN],
         evidence={**T.EVIDENCE_CLEAN, "auto_first_night": {"state": "pending", "ts": "2026-12-22T21:45:02+00:00"}},
     )

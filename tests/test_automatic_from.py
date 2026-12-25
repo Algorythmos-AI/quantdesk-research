@@ -36,7 +36,7 @@ def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED
         **fields,
     }
     for key, value in values.items():
-        text, n = re.subn(rf"(?m)^{key}: .*$", lambda _, k=key, v=value: f"{k}: {v}", text, count=1)
+        text, n = re.subn(rf"(?m)^{key}: .*$", f"{key}: {value}", text, count=1)
         assert n == 1, key
     p.write_text(text)
     return root

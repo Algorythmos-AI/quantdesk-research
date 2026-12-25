@@ -45,7 +45,7 @@ def write(root: Path, rid: str, **fields: str) -> Path:
     p = file_of(root, rid)
     text = p.read_text()
     for key, value in fields.items():
-        text, n = re.subn(rf"(?m)^{key}: .*$", lambda _, k=key, v=value: f"{k}: {v}", text, count=1)
+        text, n = re.subn(rf"(?m)^{key}: .*$", f"{key}: {value}", text, count=1)
         assert n == 1, key
     p.write_text(text)
     return root

@@ -50,17 +50,17 @@ With no hash it refuses. With no ceiling R1 is `UNKNOWN`. With no answer to the 
 
 Written on 2026-12-26.
 
-- **No automatic arming had happened or been seen.** No data of Monday's session had been seen: it had not been held.
+- **No automatic arming had been seen, and no data of Monday's session:** it had not been held yet.
 - **Part of the time Monday is judged over had already passed.** Monday's span starts at Wednesday 23 December 16:00
   New York (QD-EXP-0004 rule 1) and holds the half day of 24 December. Something of that day was known: the clone ran on
   the host, logged 225 decisions, made no trade and ended flat.
 - The services' code, the project's records and design notes, and made-up nights had been read. The rules below were
   shaped by them.
-- For this record no recorded market data, no result and no host was opened, and none of the sealed sessions of
-  19 November to 18 December was used.
+- Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. The sealed sessions of
+  19 November to 18 December were not used for this text.
 
-**Not checked:** the results of 21, 22 and 23 December; what the host recorded after the close of 23 December, beyond
-the line above; and who else had read any of it.
+**Not checked:** the host's results of 21, 22 and 23 December, and anything it recorded after it was last looked at on
+25 December.
 
 ## Rules
 
@@ -170,9 +170,9 @@ apply it.
 
 As in QD-EXP-0004. This is **rehearsal evidence only**: no session here counts toward a live evidence gate.
 
-Four things can give a better verdict here than under QD-EXP-0004. Everything else is the same or stricter.
+Four things are known that can give a better verdict here than under QD-EXP-0004.
 
-- An automatic arming under the owner's yes counts as his (rule 2).
+- An automatic arming under the owner's yes counts as his (rule 2), one of a half day in the span too (rule 6).
 - The refusal of a second entry on the first automatic night is explained, once QD-DEC-0007 is ACCEPTED (rule 8).
 - A kill or another known row after the owner's own disarm does not hide that disarm (rule 12).
 - A stop that sold decides the exit, only if the owner sets it so (rule 14).

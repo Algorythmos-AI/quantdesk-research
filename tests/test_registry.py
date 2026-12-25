@@ -487,10 +487,16 @@ FIFTH = {
     "r1_protect_ceiling_s": "null",
     "stop_fill_decides_exit": "null",
 }
-SET = {"paper_figures_sha256": f"'{'a' * 64}'", "r1_protect_ceiling_s": "10", "stop_fill_decides_exit": "false"}
+SET: dict[str, str | None] = {
+    "paper_figures_sha256": f"'{'a' * 64}'",
+    "r1_protect_ceiling_s": "10",
+    "stop_fill_decides_exit": "false",
+}
 
 
-def with_fifth(tmp_path: Path, status: str = "PROPOSED", older: str = "", **over: str | None) -> list[str]:
+def with_fifth(
+    tmp_path: Path, status: str = "PROPOSED", older: str = "", over: dict[str, str | None] | None = None
+) -> list[str]:
     """The issues of a registry whose QD-EXP-0005 has these front matter lines (None: the key is not there)."""
     root = make_repo(tmp_path)
     put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
@@ -501,7 +507,7 @@ def with_fifth(tmp_path: Path, status: str = "PROPOSED", older: str = "", **over
         f"r1_protect_ceiling_s: null\n{older}"
     )
     put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=fourth))
-    extra = "".join(f"{k}: {v}\n" for k, v in {**FIFTH, **over}.items() if v is not None)
+    extra = "".join(f"{k}: {v}\n" for k, v in {**FIFTH, **(over or {})}.items() if v is not None)
     doc = EXP.format(id="QD-EXP-0005", extra=extra).replace("status: PROPOSED", f"status: {status}")
     put(root, "experiments", "QD-EXP-0005", doc)
     return codes(root)
@@ -509,8 +515,10 @@ def with_fifth(tmp_path: Path, status: str = "PROPOSED", older: str = "", **over
 
 def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp_path: Path) -> None:
     assert with_fifth(tmp_path / "proposed") == []
-    assert with_fifth(tmp_path / "accepted", "ACCEPTED", **SET) == []
-    assert with_fifth(tmp_path / "same", first_session='"2026-12-23"') == []  # QD-EXP-0004's own first session
+    assert with_fifth(tmp_path / "accepted", "ACCEPTED", over=SET) == []
+    assert (
+        with_fifth(tmp_path / "same", over={"first_session": '"2026-12-23"'}) == []
+    )  # QD-EXP-0004's own first session
     assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
         "bad-paper-figures-sha256",
         "bad-r1-ceiling",
@@ -547,7 +555,7 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
 def test_qd_exp_0005_s_link_dates_and_owner_values_are_checked(
     tmp_path: Path, over: dict[str, str | None], issue: str
 ) -> None:
-    assert issue in with_fifth(tmp_path, **over)
+    assert issue in with_fifth(tmp_path, over=over)
 
 
 @pytest.mark.parametrize(
