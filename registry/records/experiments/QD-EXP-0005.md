@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0005
 title: Paper sessions of the Options Clone that the system may arm by itself, against the paper desk
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-26"
 decision: QD-DEC-0001
 hypotheses: []
@@ -10,12 +10,12 @@ first_session: "2026-12-28"
 supersedes: QD-EXP-0004
 superseded_by: null
 superseded_from: null
-paper_figures_sha256: null
+paper_figures_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 live_from: null
-r1_protect_ceiling_s: null
-stop_fill_decides_exit: null
-stale_refusal_is_quote_age: null
-accepted_at: null
+r1_protect_ceiling_s: 7
+stop_fill_decides_exit: true
+stale_refusal_is_quote_age: true
+accepted_at: "2026-12-27T18:00:00-05:00"
 ---
 
 ## What this record is
