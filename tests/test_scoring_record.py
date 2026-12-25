@@ -245,6 +245,51 @@ def test_the_cap_is_not_explained_until_the_owner_accepts_its_record(
     assert capped(tmp_path, monkeypatch, root=root) == (1, "fail", {"unexplained"})
 
 
+@pytest.mark.parametrize(
+    ("at", "want"),
+    [
+        ('"2026-12-23T09:29:59-05:00"', (0, "pass", {"explained"})),
+        ("2026-12-23T14:29:59Z", (0, "pass", {"explained"})),
+        *[
+            (x, (1, "fail", {"unexplained"}))
+            for x in (
+                '"2026-12-23T09:30:00-05:00"',
+                "2026-12-23T09:30:00-05:00",
+                '"2026-12-24T08:00:00-05:00"',
+                "2026-12-22 18:00:00",
+                "null",
+                '"soon"',
+                '"2026-12-22"',
+                '"2026-12-22T18:00:00"',
+                "true",
+            )
+        ],
+    ],
+)
+def test_the_cap_is_explained_only_when_its_record_was_accepted_before_the_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, want: tuple[Any, ...]
+) -> None:
+    """Wanted: QD-DEC-0007 has its own time; QD-EXP-0005's, in time here, does not stand in for it."""
+    root = accept_0007(accept_0005(T.registry(tmp_path, A.R), first='"2026-12-23"'), at)
+    assert capped(tmp_path, monkeypatch, root=root) == want
+
+
+def test_the_cap_is_not_explained_when_its_record_has_no_such_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = accept_0007(accept_0005(T.registry(tmp_path, A.R), first='"2026-12-23"'))
+    p = file_of(root, "QD-DEC-0007")
+    p.write_text(re.sub(r"(?m)^accepted_at: .*\n", "", p.read_text(), count=1))
+    assert capped(tmp_path, monkeypatch, root=root) == (1, "fail", {"unexplained"})
+
+
+def test_a_late_scoring_record_does_not_make_the_cap_record_late(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = accept_0007(accept_0005(T.registry(tmp_path, A.R), first='"2026-12-23"', accepted_at="null"))
+    assert capped(tmp_path, monkeypatch, root=root)[2] == {"explained"}
+
+
 def entry(change: dict[str, Any]) -> Callable[[list[Any]], list[Any]]:
     """The night's rows with the `sent` row of its one entry changed."""
     return lambda rows: [

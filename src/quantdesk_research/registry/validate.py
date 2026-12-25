@@ -190,6 +190,7 @@ SUCCESSOR = "QD-EXP-0005"  # supersedes it from its own first_session on
 SCORING = frozenset({WINDOW_RECORD, SUCCESSOR})  # each names the owner's values for its own sessions, and live_from
 CUT_OVER = dt.date(2026, 12, 28)  # the one day QD-EXP-0005 may name: which record scores a session never moves
 OWNER_ANSWERS = ("stop_fill_decides_exit", "stale_refusal_is_quote_age")  # QD-EXP-0005 rules 14 and 15
+TIMED = frozenset({SUCCESSOR, "QD-DEC-0007"})  # each counts only for sessions that open after its `accepted_at`
 FIGURES_REQUIRED = SCORING  # records that name the owner's private figures file
 
 
@@ -244,11 +245,23 @@ def _aware(v: object) -> bool:
         return False
 
 
+def _accepted_at(rec: Record) -> list[Issue]:
+    """`accepted_at` is the time the owner accepted a record that counts only for sessions that open after it: null
+    until then, a time with its zone after, and never null on an ACCEPTED record."""
+    if rec.id not in TIMED:
+        return []
+    at = rec.meta.get("accepted_at")
+    if "accepted_at" not in rec.meta or not (at is None or _aware(at)):
+        return [Issue("bad-accepted-at", rec.id, "not null or a time with its zone")]
+    if at is None and rec.status == Status.ACCEPTED.value:
+        return [Issue("bad-accepted-at", rec.id, "accepted with no time")]
+    return []
+
+
 def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
     """QD-EXP-0005 says itself which record it supersedes and from which session on, since QD-EXP-0004 is not edited:
     the scorer reads the cut-over there and refuses without it. Should QD-EXP-0004 ever name it as its successor, both
-    must say the same day. Each of `OWNER_ANSWERS` is the owner's yes or no, and `accepted_at` the time he fixed his
-    values: null only until the record is ACCEPTED."""
+    must say the same day. Each of `OWNER_ANSWERS` is the owner's yes or no: null only until the record is ACCEPTED."""
     if rec.id != SUCCESSOR:
         return []
     issues: list[Issue] = []
@@ -261,11 +274,6 @@ def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
         issues.append(Issue("bad-supersedes", rec.id, f"does not name {WINDOW_RECORD}"))
     elif old.meta.get("superseded_by") == rec.id and _date_of(old.meta.get("superseded_from")) != first:
         issues.append(Issue("bad-supersedes", rec.id, f"{WINDOW_RECORD} names another day"))
-    at = rec.meta.get("accepted_at")
-    if "accepted_at" not in rec.meta or not (at is None or _aware(at)):
-        issues.append(Issue("bad-accepted-at", rec.id, "not null or a time with its zone"))
-    elif at is None and rec.status == Status.ACCEPTED.value:
-        issues.append(Issue("bad-accepted-at", rec.id, "accepted with no time"))
     for key in OWNER_ANSWERS:
         answer, code = rec.meta.get(key), "bad-" + key.replace("_", "-")
         if key not in rec.meta or not (answer is None or isinstance(answer, bool)):
@@ -361,6 +369,7 @@ def validate_repo(root: Path) -> list[Issue]:
         issues += _live_from(r)
         issues += _r1_ceiling(r)
         issues += _successor(r, records)
+        issues += _accepted_at(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]

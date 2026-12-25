@@ -130,6 +130,13 @@ class OwnerValues:
     strict: bool
 
 
+def accepted_in_time(rec: Any, day: dt.date) -> bool:
+    """Whether `rec`'s own `accepted_at` lies before the session of `day` opened, 09:30 New York. Missing, unreadable
+    or with no zone: no."""
+    at = _utc(rec.meta.get("accepted_at"))
+    return at is not None and at < dt.datetime.combine(day, dt.time(9, 30), NY)
+
+
 def owner_values(rec: Any, old: Any, day: dt.date) -> OwnerValues:
     """The owner's values for `day`. Under QD-EXP-0005 his own count only when he fixed them (`accepted_at`) before that
     session opened, 09:30 New York; a session already open or held then, or a time that cannot be read, takes the strict
@@ -138,8 +145,7 @@ def owner_values(rec: Any, old: Any, day: dt.date) -> OwnerValues:
     figures, ceiling = figures_of(rec), rec.meta.get("r1_protect_ceiling_s")
     if rec.id != SUCCESSOR:
         return OwnerValues(figures, ceiling, False, False, False)
-    at = _utc(rec.meta.get("accepted_at"))
-    if at is None or at >= dt.datetime.combine(day, dt.time(9, 30), NY):
+    if not accepted_in_time(rec, day):
         return OwnerValues(figures_of(old), old.meta.get("r1_protect_ceiling_s"), False, False, True)
     stop, stale = rec.meta.get("stop_fill_decides_exit"), rec.meta.get("stale_refusal_is_quote_age")
     return OwnerValues(figures, ceiling, stop is True, stale is True, False)

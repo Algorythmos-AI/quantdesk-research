@@ -50,9 +50,12 @@ def dated(root: Path, day: str | None = f'"{DAY}"', **fields: str) -> Path:
     return root if day is None else accept_0005(root, day, **fields)
 
 
-def accept_0007(root: Path) -> Path:
+def accept_0007(root: Path, accepted_at: str = '"2026-12-20T12:00:00-05:00"') -> Path:
+    """QD-DEC-0007 as the owner would accept it, before any session scored in these tests unless a test says else."""
     p = root / "registry" / "records" / "decisions" / "QD-DEC-0007.md"
     text, n = re.subn(r"(?m)^status: \w+$", "status: ACCEPTED", p.read_text(), count=1)
+    assert n == 1
+    text, n = re.subn(r"(?m)^accepted_at: .*$", f"accepted_at: {accepted_at}", text, count=1)
     assert n == 1
     p.write_text(text)
     return root

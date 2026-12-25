@@ -3,6 +3,7 @@ id: QD-DEC-0007
 title: The refusal of a second entry on the first automatic night is the owner's limit
 status: PROPOSED
 date: "2026-12-26"
+accepted_at: null
 explained_refusals:
 - code: AUTO_FIRST_NIGHT_ONE_ENTRY
   why: "the first automatic night takes one entry, by the owner's rule; only after an earlier entry of that night"
@@ -22,7 +23,9 @@ so a good first night with a second signal would score `fail`.
 `AUTO_FIRST_NIGHT_ONE_ENTRY` is an explained refusal for sessions scored under QD-EXP-0005, and only when all of these
 hold. Otherwise the refusal is **unexplained** and fails the session.
 
-1. This record is ACCEPTED when the session is scored.
+1. This record is ACCEPTED when the session is scored, and the owner accepted it **before that session opened** (09:30 New
+   York). He writes the time in `accepted_at`, with its zone. A time that is late, missing or cannot be read: not
+   explained. This is the record's own time; QD-EXP-0005's does not stand in for it.
 2. **An earlier entry of that night is in the order service's journal:** a `sent` row of an entry leg, of another intent
    and of any engine but the order service itself, written before the refusal. A row that cannot be read is no proof.
 3. The night is an automatic one, and the order service's own mark does not say that the first night had already passed.
@@ -47,6 +50,9 @@ arming by hand, or once the first night has passed; there it is a fault as well.
 - QD-DEC-0005's list and text stay as they are. No session before QD-EXP-0005's first one is read differently.
 - The order service writes its trade file just before it sends. If it stops between the two, the journal holds no sent
   entry, and a later refusal fails the night. That is accepted: the night was not clean.
-- While this record is PROPOSED, a first night with a refused second entry scores `fail`, and that result is written
-  once. If the owner wants the code explained, he accepts this record before that night is scored.
+- Until this record is accepted, a first night with a refused second entry scores `fail`, and that result is written
+  once. If the owner wants the code explained, he accepts this record before the session opens. Accepted later, it does
+  not count for that night.
+- The first draft said "before that night is scored". An independent review changed it on 2026-12-26: a record accepted
+  after a night was held could have been chosen for its result.
 - A clearer way is a second code in the order service for the folder it cannot list. That needs its own change there.

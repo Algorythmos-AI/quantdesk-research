@@ -135,8 +135,9 @@ QD-EXP-0004 (whose rules it uses), QD-DEC-0004 and QD-DEC-0005 to be ACCEPTED.
      holds the night to the same limit.
    - On such a night an entry whose sent row has no readable quantity, or a fill with no readable count: at best
      `insufficient`.
-   - The refusal of a further entry under `AUTO_FIRST_NIGHT_ONE_ENTRY` is explained only by QD-DEC-0007, while it is
-     ACCEPTED, and only as it says. While it is not, such a refusal fails the night, and that result stays.
+   - The refusal of a further entry under `AUTO_FIRST_NIGHT_ONE_ENTRY` is explained only by QD-DEC-0007, only as it
+     says, and only when it was accepted before that session opened, by its own `accepted_at`. Otherwise such a
+     refusal fails the night, and that result stays.
    - A first night with no entry is scored like any other. Whether the next night is still held to one contract is the
      order service's to say, by its mark.
 9. **Standing latches.** Added to QD-EXP-0004's three: `LATCH_ENGINE_SILENT`, `LATCH_EXIT_NOT_FLAT`,
@@ -207,7 +208,8 @@ Six things are known that can give a better verdict here than under QD-EXP-0004.
 
 - An automatic arming under the owner's yes counts as his (rule 2), one of a half day in the span too (rule 6),
   and the row of an automatic attempt is a known one (rule 2).
-- The refusal of a second entry on the first automatic night is explained, once QD-DEC-0007 is ACCEPTED (rule 8).
+- The refusal of a second entry on the first automatic night is explained, when QD-DEC-0007 was accepted before that
+  session opened (rule 8).
 - A kill or another known row after the owner's own disarm does not hide that disarm (rule 12).
 - A stop that sold decides the exit, only if the owner sets it so (rule 14).
 - Two or more of the bot's plans that name one entry can turn a `fail` into `insufficient`, whatever the owner sets

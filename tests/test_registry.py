@@ -620,3 +620,31 @@ def test_the_real_qd_exp_0005_counts_its_milder_places_right(repo_root: Path) ->
     places = [x for x in rest.split("\n\n")[0].splitlines() if x.startswith("- ")]
     assert head.endswith({5: "Five", 6: "Six", 7: "Seven"}[len(places)])
     assert "name one entry" in rest and "for its age alone" in rest
+
+
+@pytest.mark.parametrize(
+    ("status", "at", "bad"),
+    [
+        ("PROPOSED", "accepted_at: null\n", False),
+        ("ACCEPTED", 'accepted_at: "2026-12-27T18:00:00-05:00"\n', False),
+        ("ACCEPTED", "accepted_at: 2026-12-27T18:00:00-05:00\n", False),
+        ("ACCEPTED", "accepted_at: null\n", True),
+        ("PROPOSED", "", True),
+        ("ACCEPTED", "", True),
+        ("ACCEPTED", 'accepted_at: "2026-12-27"\n', True),
+        ("ACCEPTED", "accepted_at: 2026-12-27 18:00:00\n", True),  # of no zone
+        ("ACCEPTED", "accepted_at: soon\n", True),
+    ],
+)
+def test_qd_dec_0007_names_the_time_it_was_accepted(tmp_path: Path, status: str, at: str, bad: bool) -> None:
+    root = make_repo(tmp_path)
+    for n in range(1, 7):
+        put(root, "decisions", f"QD-DEC-000{n}", EXP.format(id=f"QD-DEC-000{n}", extra=""))
+    doc = EXP.format(id="QD-DEC-0007", extra=at).replace("status: PROPOSED", f"status: {status}")
+    put(root, "decisions", "QD-DEC-0007", doc)
+    assert ("bad-accepted-at" in codes(root)) is bad
+
+
+def test_the_real_qd_dec_0007_has_no_time_while_proposed(repo_root: Path) -> None:
+    rec = next(r for r in load_records(repo_root)[0] if r.id == "QD-DEC-0007")
+    assert (rec.meta["accepted_at"] is None) == (rec.status == "PROPOSED")

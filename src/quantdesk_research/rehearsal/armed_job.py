@@ -47,6 +47,7 @@ from quantdesk_research.rehearsal.armed import (
     ArmedError,
     Diff,
     Span,
+    accepted_in_time,
     after_first_line,
     arming,
     cascade,
@@ -370,11 +371,13 @@ def score(
         (r, under_grant(audit or [], r)) for r in audit or [] if amended and is_automatic(r) and of_day(r, day)
     ]
     # The first automatic night's one-entry refusal is explained by QD-DEC-0007 alone, on such a night, and for each
-    # refusal only after an entry of that night (`entry_before`): the order service sends the code for a fault too.
+    # refusal only after an entry of that night (`entry_before`): the order service sends the code for a fault too. The
+    # record counts only when it was accepted before the session opened, by its own `accepted_at`.
     capped = (
         any(granted != "no" for _, granted in automatic)
         and first_night(_evidence(base), span[1]) != "passed"
         and FIRST_NIGHT_CAP in explained_refusals(records, FIRST_NIGHT_RECORD)
+        and any(r.id == FIRST_NIGHT_RECORD and accepted_in_time(r, day) for r in records)
     )
     by_intent: dict[str, list[Mapping[str, Any]]] = {}
     for o in orders:

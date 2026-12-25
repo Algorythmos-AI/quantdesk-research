@@ -103,7 +103,7 @@ def not_accepted_yet(root: Path) -> Path:
     """The copy's QD-EXP-0005 and QD-DEC-0007 as they were written: PROPOSED, every value of the owner's null. A test
     that needs them accepted says so itself, so each holds whether or not he has accepted the real ones."""
     records = root / "registry" / "records"
-    for rel, fields in (("experiments/QD-EXP-0005.md", OWNER_FIELDS), ("decisions/QD-DEC-0007.md", ())):
+    for rel, fields in (("experiments/QD-EXP-0005.md", OWNER_FIELDS), ("decisions/QD-DEC-0007.md", ("accepted_at",))):
         text = re.sub(r"(?m)^status: \w+$", "status: PROPOSED", (records / rel).read_text(), count=1)
         for key in fields:
             text, n = re.subn(rf"(?m)^{key}: .*$", f"{key}: null", text, count=1)
