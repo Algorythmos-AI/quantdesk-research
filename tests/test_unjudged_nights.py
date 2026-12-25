@@ -31,7 +31,7 @@ def judged(tmp: Path, mp: pytest.MonkeyPatch, audit: list[Any], **kw: Any) -> tu
 def test_the_known_actions_are_the_apis_own() -> None:
     """Every action the api writes to its audit log, by name (quantdesk-api at 1d3f31d, every call of its
     `audit.append`): a new one is not known until it is added here and there."""
-    assert armed.KNOWN_ACTIONS == {
+    assert {
         "arm",
         "arm_refused",
         "arm_taken",
@@ -47,7 +47,7 @@ def test_the_known_actions_are_the_apis_own() -> None:
         "standing_revoke",
         "step_up_failed",
         "step_up_used",
-    }
+    } == armed.KNOWN_ACTIONS
 
 
 ODD = [
