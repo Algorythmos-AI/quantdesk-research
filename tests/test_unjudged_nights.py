@@ -1036,9 +1036,11 @@ NOT_OURS = [
     pytest.param(STOP_FILL, id="the broker's own stop fill"),
     pytest.param({**second()[2], "event": None}, id="a row that does not say what happened"),
     pytest.param({**second()[2], "event": "filled"}, id="a row with a word the order service does not write"),
+    pytest.param({**second()[2], "event": ["fill"]}, id="a row whose event is no word"),
     pytest.param({**REFUSAL, "qty_filled": 5}, id="a refusal that says five filled"),
     pytest.param({**REFUSAL, "qty_filled": 0}, id="a refusal that says none filled"),
     pytest.param({**REFUSAL, "qty_filled": "5"}, id="a refusal whose count is a word"),
+    pytest.param({**REFUSAL, "avg_price": 1.0}, id="a refusal with a price"),
     pytest.param({**REFUSAL, "broker_status": "filled"}, id="a refusal with the broker's status"),
     pytest.param({**REFUSAL, "broker_filled_at": "2026-12-23T18:00:00Z"}, id="a refusal with a fill's time"),
     pytest.param({**REFUSAL, "broker_order_id": "b-9"}, id="a refusal with the broker's id"),
@@ -1075,6 +1077,11 @@ def test_a_stop_or_an_exit_with_no_entry_of_its_own_leaves_the_first_night_unjud
     row = {**T.ev(event, 30, None, "2026-12-23T16:00:00Z"), "intent_id": SECOND, "client_order_id": f"{SECOND}-{leg}"}
     assert armed.over_one_contract([*ordered(1), row]) == ([], False)
     assert armed.over_one_contract([row]) == ([], False)
+
+
+def test_an_entry_row_whose_event_is_no_word_leaves_the_first_night_unjudged() -> None:
+    row = {**ordered(1)[0], "client_order_id": f"{SECOND}-e1", "intent_id": SECOND, "event": ["fill"]}
+    assert armed.over_one_contract([*ordered(1), row]) == ([], False)
 
 
 # ---- the end of day against the night's own fills ----------------------------------------------------------------------
