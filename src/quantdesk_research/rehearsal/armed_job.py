@@ -60,6 +60,7 @@ from quantdesk_research.rehearsal.armed import (
     standing_latch_paged,
     taken_back,
     under_grant,
+    unjudged,
     verdict,
 )
 from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
@@ -418,9 +419,12 @@ def score(
         )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
-    if armed == "none" and (audit is None or before or unknown_actor):
+    doubts = unjudged(audit) if amended and audit is not None else []  # each makes the night at best insufficient
+    if armed == "none" and (audit is None or before or unknown_actor or doubts):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
+    if doubts:
+        doc["unjudged"] = doubts
     if unplanned:
         doc["unplanned_entries"] = len(unplanned)
     if fault == "fault":
@@ -455,10 +459,11 @@ def score(
     if armed == "unknown":  # whether the owner armed cannot be read: no entry can be judged
         fd = fault == "fault" or bool(unplanned)
         v = verdict("partial", checks, refused_runs, inputs_missing=True, fault_disarm=fd)
+        why = "arm_before_span" if before else ("unknown_actor" if unknown_actor or not doubts else doubts[0])
         return {
             **doc,
             "verdict": v,
-            "insufficient": "audit_missing" if audit is None else ("arm_before_span" if before else "unknown_actor"),
+            "insufficient": "audit_missing" if audit is None else why,
             "checks": checks,
             "r6_fields": r6_fields,
             "refusals": refusals,
@@ -468,7 +473,7 @@ def score(
     codes = {**execution_differences(records), **decision_changes(records)} if "QD-DEC-0001" in accepted else {}
     codes = {k: v for k, v in codes.items() if k != FAULT_CODE}
     diffs: list[Diff] = []
-    missing_input = lplans is None or audit is None or unknown_actor
+    missing_input = lplans is None or audit is None or unknown_actor or bool(doubts)
     if unknown_actor:
         notes.append(
             "an api audit row of the span has an actor neither the owner's nor execution's: at best insufficient"

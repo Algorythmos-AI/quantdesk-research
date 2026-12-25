@@ -347,10 +347,21 @@ AUTO_ROWS: frozenset[str] = frozenset({"auto_attempt", "auto_refused", "auto_wit
 GRANT_ROWS: frozenset[str] = frozenset({GRANT, REVOKE, "grant_refused", "arm_taken", *AUTO_ROWS})
 # The owner's kill and its clearing: they end a standing grant, and are neither an arm nor a disarm either.
 KILL_ROWS: frozenset[str] = frozenset({"kill", "kill_clear"})
+# Every action the api writes to its audit log (quantdesk-api at 1d3f31d, each call of its `audit.append`). A row with
+# any other action, or none, may be anything, an end of the grant included: the night is not judged.
+KNOWN_ACTIONS: frozenset[str] = frozenset(
+    {"arm", "disarm", "arm_refused", "step_up_failed", "step_up_used", "close_delivery", *GRANT_ROWS, *KILL_ROWS}
+)
 
 
 def _number(v: Any) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _action(row: Any) -> str | None:
+    """The row's action when it is one the scorer knows (`KNOWN_ACTIONS`), else None."""
+    a = row.get("action") if isinstance(row, Mapping) else None
+    return a if isinstance(a, str) and a in KNOWN_ACTIONS else None
 
 
 def is_automatic(row: Any) -> bool:
@@ -365,7 +376,7 @@ def known_actor(row: Any) -> bool:
     if not isinstance(row, Mapping):
         return False
     kind = row.get("actor_kind")
-    return kind in ("owner", "execution") or (kind == AUTO_ACTOR and row.get("action") in {"arm", *AUTO_ROWS})
+    return kind in ("owner", "execution") or (kind == AUTO_ACTOR and _action(row) in {"arm", *AUTO_ROWS})
 
 
 def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
@@ -388,7 +399,7 @@ def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
     if since is None or not since < at:
         return False
     for r in rows:
-        if r is g or r.get("action") not in GRANT_ENDS:
+        if r is g or _action(r) not in GRANT_ENDS:
             continue
         t = _utc(r.get("ts"))
         if t is None or since <= t <= at:
@@ -413,6 +424,16 @@ def taken_back(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
     return False
 
 
+def unjudged(audit: Sequence[Any]) -> list[str]:
+    """Why a night from `automatic_from` on cannot be judged from its audit rows, whoever armed it: it is then at best
+    `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
+    `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`)."""
+    out = []
+    if any(_action(r) is None for r in audit):
+        out.append("unknown_action")
+    return out
+
+
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:
     """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
     disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. The rows of the standing
@@ -423,7 +444,7 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amende
     last: Mapping[str, Any] | None = None
     last_t: dt.datetime | None = None
     for r in audit:
-        if amended and isinstance(r, Mapping) and r.get("action") in GRANT_ROWS | KILL_ROWS:
+        if amended and _action(r) in GRANT_ROWS | KILL_ROWS:
             continue
         if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
             return False
