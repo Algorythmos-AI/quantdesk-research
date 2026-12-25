@@ -62,15 +62,19 @@ Written on 2026-12-26.
 
 - **No automatic arming had been seen, and no data of Monday's session:** it had not been held yet.
 - **Part of the time Monday is judged over had already passed.** Monday's span starts at Wednesday 23 December 16:00
-  New York (QD-EXP-0004 rule 1) and holds the half day of 24 December. Something of that day was known: the clone ran on
-  the host, logged 225 decisions, made no trade and ended flat.
+  New York (QD-EXP-0004 rule 1) and holds the half day of 24 December. Of that day this was already public (infra
+  `docs/handover/state-2026-12-25.md`): the desk did not arm and no order was sent; the clone ran on the host, logged 225
+  decisions, made no trade and ended flat; the end-of-day reconcile gave the code `OK`, no mismatches and no unknown
+  orders, and compared no fills.
+- **Further operating records of that span had been read by the owner's side** before this was written. They are not
+  listed here.
 - The services' code, the project's records and design notes, and made-up nights had been read. The rules below were
   shaped by them.
 - Rules 1 to 14 were drafted earlier, in the scorer's own change. This record takes them over. The sealed sessions of
   19 November to 18 December were not used for this text.
 
-**Not checked:** the host's results of 21, 22 and 23 December, and anything it recorded after it was last looked at on
-25 December.
+**Not checked for this text:** the scorer's results of 21, 22 and 23 December, which operating records of the span had
+been read and by whom, and what the host recorded after them.
 
 ## Rules
 
