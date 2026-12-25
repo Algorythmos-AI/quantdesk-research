@@ -19,7 +19,7 @@ import pytest
 from quantdesk_research.rehearsal import armed, armed_job
 from quantdesk_research.rehearsal.session import explanation
 from tests import test_armed_job as T
-from tests.test_automatic_from import dated
+from tests.test_automatic_from import accept_0007, dated
 from tests.test_rehearsal import gates, lab_entry, line, qd_signal, tail
 
 R = Path(T.__file__).resolve().parents[1]
@@ -28,14 +28,17 @@ CLEAN = {**T.EVIDENCE_CLEAN, "auto_first_night": {"state": "passed", "ts": "2026
 STAGED_CHECKS = armed_job.robustness_staged  # R1 to R5 as the scorer itself reads them from the staged evidence
 
 
-def night(tmp: Path, mp: pytest.MonkeyPatch, **kw: Any) -> tuple[int, dict[str, Any]]:
+def night(
+    tmp: Path, mp: pytest.MonkeyPatch, *, owner: dict[str, str] | None = None, **kw: Any
+) -> tuple[int, dict[str, Any]]:
     """One staged day scored with R1 to R5 read from the staged evidence (no check is replaced): the good day of
-    `test_armed_probes` unless `kw` says otherwise, on the first session of the rules of the automatic nights
-    (`automatic_from`). Returns the command's exit code and the result it wrote."""
+    `test_armed_probes` unless `kw` says otherwise, on the first session of
+    QD-EXP-0005. `owner`: values he writes in that record beyond the tests' own. Returns the command's
+    exit code and the result it wrote."""
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
     T.stage(tmp / "in", **{"orders": T.protected_day(), "evidence": CLEAN, **kw})
-    code = T.go(tmp, dated(T.registry(tmp, R)))
+    code = T.go(tmp, dated(T.registry(tmp, R), **(owner or {})))
     return code, T.result(tmp)
 
 
@@ -202,7 +205,8 @@ def test_what_the_clone_writes_today_for_an_old_quote_is_not_explained() -> None
 def test_a_refusal_carrying_the_stale_code_and_an_age_of_at_most_60_seconds_is_explained(
     armed_night: bool, age: float
 ) -> None:
-    """Wanted: the refusal names market-data's stale code and the quote's age; at most 60 s is `quote_max_age`."""
+    """Wanted: the refusal names market-data's stale code and the quote's age; over 5 and at most 60 seconds is
+    `quote_max_age`."""
     sig = miss(
         armed_night,
         "quote-not-usable",
@@ -389,9 +393,17 @@ def test_later_signals_refused_for_a_limit_the_record_already_lists_do_not_fail_
 def test_later_signals_refused_for_the_first_night_cap_do_not_fail_the_night(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Wanted: the same night with the first automatic night's cap as the refusal code, read against the registry as
-    it is (only its statuses flipped by the tests' copy): the cap is the owner's rule, so neither refusal fails it."""
-    code, doc = capped_night(tmp_path, monkeypatch, CAP)
+    """Wanted: the same night, armed by the system for the first time and with one contract, with the first night's cap
+    as the refusal code, read against the registry as it is (only its statuses flipped, and QD-EXP-0005's first
+    session, by the tests' copy): the cap is the owner's rule, so neither refusal fails it."""
+    code, doc = capped_night(
+        tmp_path,
+        monkeypatch,
+        CAP,
+        root=accept_0007(dated(T.registry(tmp_path, R))),
+        audit=[GRANT, SEQ_ARM, TAKEN],
+        evidence={**T.EVIDENCE_CLEAN, "auto_first_night": {"state": "pending", "ts": "2026-12-22T21:45:02+00:00"}},
+    )
     assert [r["codes"] for r in doc["refusals"]] == [[CAP], [CAP]]
     assert [r["status"] for r in doc["refusals"]] == ["explained", "explained"]
     assert doc["verdict"] != "fail"

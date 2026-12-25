@@ -1,5 +1,6 @@
-"""QD-EXP-0004, the armed paper sessions of the Options Clone: the rules of the record as pure functions over staged
-facts. The gate (the three records ACCEPTED, the figures' hash written), the arming that counts (env paper, covering
+"""QD-EXP-0004 and QD-EXP-0005, the armed paper sessions of the Options Clone: the rules of the records as pure
+functions over staged facts. Which record scores a day (`record_of`; `amended` below: QD-EXP-0005 does), the gate (its
+records ACCEPTED, the figures' hash written), the arming that counts (env paper, covering
 the clone's entry window), R6 from the staged hash and booleans (never a figure), gateway refusals against
 QD-DEC-0005's table, the exit bar and the exit table, the cascade, and the one verdict list."""
 
@@ -27,6 +28,7 @@ def in_span(t: dt.datetime, span: Span) -> bool:
 
 
 EXPERIMENT = "QD-EXP-0004"
+SUCCESSOR = "QD-EXP-0005"  # scores every session from its own first_session on (`record_of`)
 REQUIRED = (EXPERIMENT, "QD-DEC-0004", "QD-DEC-0005")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 FIGURE_FIELDS = (
@@ -68,37 +70,47 @@ class ArmedError(ValueError):
     """The scorer refuses: a record is not accepted, the figures are not named, or an input cannot be read."""
 
 
-def new_rules_on(automatic_from: Any, day: dt.date) -> bool:
-    """Whether `day` is scored by the rules of the automatic nights: only from the session QD-EXP-0004's front matter
-    names in `automatic_from`, which the owner writes when he accepts them. Null, absent, or a later date: False, and
-    every rule reads as it did before (`amended=False` below, the default everywhere). Anything that is not a
-    calendar date refuses: which rules count is never guessed."""
-    if automatic_from is None:
-        return False
-    first: dt.date | None = None
-    if isinstance(automatic_from, dt.date) and not isinstance(automatic_from, dt.datetime):
-        first = automatic_from
-    elif isinstance(automatic_from, str):
-        try:
-            first = dt.date.fromisoformat(automatic_from)
-        except ValueError:
-            first = None
-    if first is None:
-        raise ArmedError(f"{EXPERIMENT}'s automatic_from is not a date")
-    return day >= first
+def named_day(v: Any) -> dt.date | None:
+    """The calendar date a record's front matter names, or None for anything that is not one (a time included)."""
+    if isinstance(v, dt.date):
+        return None if isinstance(v, dt.datetime) else v
+    try:
+        return dt.date.fromisoformat(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
 
 
-def gate(records: Iterable[Any]) -> str:
-    """The scorer runs only when QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 are ACCEPTED and QD-EXP-0004 names the
-    owner's figures by their sha256. Returns that hash."""
+def record_of(records: Iterable[Any], day: dt.date) -> str:
+    """The one record that scores `day`: QD-EXP-0005 from the first session its own front matter names, QD-EXP-0004
+    before it. Which record counts is never guessed, so it refuses when QD-EXP-0005 is not there, names no such date or
+    is not linked to QD-EXP-0004; and when QD-EXP-0005 is due and not ACCEPTED it refuses too, and never falls back."""
+    rec = next((r for r in records if r.id == SUCCESSOR), None)
+    if rec is None:
+        raise ArmedError(f"{SUCCESSOR} cannot be read: which record scores {day.isoformat()} is unknown")
+    first = named_day(rec.meta.get("first_session"))
+    if first is None or rec.meta.get("supersedes") != EXPERIMENT:
+        raise ArmedError(f"{SUCCESSOR} does not say from which day it supersedes {EXPERIMENT}")
+    if day < first:
+        return EXPERIMENT
+    if rec.status != "ACCEPTED":
+        raise ArmedError(
+            f"{SUCCESSOR} is not ACCEPTED, and it scores every session from {first.isoformat()} on: nothing is "
+            f"written, and {EXPERIMENT} does not score this day"
+        )
+    return SUCCESSOR
+
+
+def gate(records: Iterable[Any], experiment: str = EXPERIMENT) -> str:
+    """The scorer runs only when the scoring record, QD-EXP-0004 (whose rules QD-EXP-0005 uses), QD-DEC-0004 and
+    QD-DEC-0005 are ACCEPTED and the scoring record names the owner's figures by their sha256. Returns that hash."""
     by_id = {r.id: r for r in records}
-    for rid in REQUIRED:
+    for rid in dict.fromkeys((experiment, *REQUIRED)):
         r = by_id.get(rid)
         if r is None or r.status != "ACCEPTED":
-            raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {EXPERIMENT}")
-    sha = by_id[EXPERIMENT].meta.get("paper_figures_sha256")
+            raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {experiment}")
+    sha = by_id[experiment].meta.get("paper_figures_sha256")
     if not (isinstance(sha, str) and SHA256_RE.match(sha)):
-        raise ArmedError("paper_figures_sha256 is not written: the owner's figures are not named")
+        raise ArmedError(f"{experiment}'s paper_figures_sha256 is not written: the owner's figures are not named")
     return sha
 
 
@@ -255,8 +267,8 @@ def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
 
 # The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
 # limits, and the standing latches (faults of execution itself) with an unreadable latch. The standing latches hold
-# the two execution has had from the start (`FIRST_FAULT_LATCHES`, with the unreadable one: the only ones read before
-# `automatic_from`) and its six stops of an armed night: a silent engine, an exit that did
+# the two execution has had from the start (`FIRST_FAULT_LATCHES`, with the unreadable one: the only ones read under
+# QD-EXP-0004) and its six stops of an armed night: a silent engine, an exit that did
 # not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day, a
 # lost database.
 LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
@@ -341,7 +353,7 @@ def latch_loss(
     the day names a loss latch; none names a standing or unreadable latch, or a latch the scorer does not know
     (`fault_latch`); and the staged evidence was read and shows no standing latch (no `unprotected` latch file, no
     page of such a latch in the ledger or the delivery latches). Anything else, a missing or unreadable input
-    included, is a fault. Before `automatic_from` (`amended` False) only `FIRST_FAULT_LATCHES` are read as standing."""
+    included, is a fault. Under QD-EXP-0004 (`amended` False) only `FIRST_FAULT_LATCHES` are read as standing."""
 
     def standing(c: str) -> bool:
         return fault_latch(c) if amended else c in FIRST_FAULT_LATCHES
@@ -484,7 +496,7 @@ def taken_back(audit: Sequence[Any], arm: Mapping[str, Any], day: dt.date) -> bo
 
 
 def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
-    """Why a night from `automatic_from` on cannot be judged from its audit rows, whoever armed it: it is then at best
+    """Why a night of QD-EXP-0005 cannot be judged from its audit rows, whoever armed it: it is then at best
     `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
     `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`).
     `arm_times`: an automatic arm of the day whose own two times are missing or contradict (`under_grant`).
@@ -510,7 +522,9 @@ def _names_no_account(row: Mapping[str, Any]) -> bool:
     return row.get("account_ref") is None and _action(row) in NO_ACCOUNT_ROWS
 
 
-# The order service's refusal of a further entry on the first automatic night (execution auto_arm/chain.py ONE_ENTRY).
+# The order service's refusal of a further entry on the first automatic night (execution auto_arm/chain.py ONE_ENTRY),
+# and the record that says when it is explained.
+FIRST_NIGHT_RECORD = "QD-DEC-0007"
 FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
 
 
@@ -534,6 +548,27 @@ def first_night_capped(orders: Sequence[Mapping[str, Any]]) -> bool:
     """Whether an entry was refused that day under `FIRST_NIGHT_CAP`: the order service held it to the first night's
     limit, whatever its mark says."""
     return any(o.get("event") == "rejected" and FIRST_NIGHT_CAP in _codes_of(o) for o in orders)
+
+
+def entry_before(orders: Sequence[Mapping[str, Any]], refusal: Mapping[str, Any]) -> bool:
+    """Whether the order service's journal holds an entry sent before `refusal` on its New York day (QD-DEC-0007): a
+    `sent` row of an entry leg that is ours to read (`order_not_ours`), of another intent, of an engine that is named
+    and is not the order service itself, earlier both in the journal (`seq`) and by its time. Without one the limit
+    cannot be told from the order service's fault under the same code. Whatever cannot be read is no proof."""
+    at, place = _utc(refusal.get("ts")), _number(refusal.get("seq"))
+    if at is None or place is None:
+        return False
+    for o in orders:
+        if o.get("event") != "sent" or _leg_of(o) != "e" or order_not_ours(o):
+            continue
+        if o.get("intent_id") == refusal.get("intent_id") or o.get("engine") in (None, "", "execution"):
+            continue
+        t, n = _utc(o.get("ts")), _number(o.get("seq"))
+        if t is None or n is None or t > at or n >= place:
+            continue
+        if t.astimezone(NY).date() == at.astimezone(NY).date():
+            return True
+    return False
 
 
 def _codes_of(o: Mapping[str, Any]) -> list[Any]:
@@ -654,7 +689,7 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amende
     disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. Every other action
     the api writes (`KNOWN_ACTIONS`: the grant's and the automatic arming's, a kill, its clearing, a step-up, a
     refusal, a delivery closed) is neither and is passed over; an automatic arm is an arm; an action it does not write
-    cannot be read. Before `automatic_from` (`amended` False) every such row is one that cannot be read."""
+    cannot be read. Under QD-EXP-0004 (`amended` False) every such row is one that cannot be read."""
     if audit is None:
         return False
     last: Mapping[str, Any] | None = None
@@ -904,7 +939,7 @@ def _r1(
     over it is FAIL; with the ceiling null (the owner has not set it) R1 is UNKNOWN. Also: the `unprotected` latch
     (the gateway's own bound, counted in polls) is not in force and was not paged (the ledger and the delivery
     latches, so a removed latch file cannot hide a trip), no page of the span says a held position had no stop
-    (`NO_STOP_PAGE`, read from `automatic_from` on), every `protect_missing` was re-rested, and every filled
+    (`NO_STOP_PAGE`, read under QD-EXP-0005), every `protect_missing` was re-rested, and every filled
     entry has its `protected` row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row). A page
     ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
@@ -1036,8 +1071,8 @@ def _r4(
 ) -> str:
     """End-of-day reconcile clean: the day's result file with the code OK and no mismatch, no reconcile block, no
     RECONCILE_MISMATCH disarm. A code that names a fault is FAIL whatever the figures and the block say; one that
-    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN (the code is read from
-    `automatic_from` on). From then on an account that is not flat is FAIL; a run with no readable time, or
+    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN (the code is read
+    under QD-EXP-0005). There an account that is not flat is FAIL; a run with no readable time, or
     one before the close, a figure (compared, mismatches, orphans) that is no whole number of at least 0, and no order
     compared on a night with fills are UNKNOWN. No result file is FAIL on a build that writes it every run
     (EVIDENCE_BUILDS), UNKNOWN before."""
@@ -1205,8 +1240,8 @@ def robustness_checks(
     """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, compared with the owner's
     `r1_protect_ceiling_s`; null is UNKNOWN). Disarms, latches, pages and arms are read over `span`. Every check is
     UNKNOWN unless the staged evidence says execution's journal hash chain verified (`journal_chain_ok`): a broken or
-    unverified chain, or no evidence staged, reads nothing. `amended`: the day is scored by the rules of the automatic
-    nights (`new_rules_on`)."""
+    unverified chain, or no evidence staged, reads nothing. `amended`: the day is scored under QD-EXP-0005
+    (`record_of`)."""
     if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
         return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
     r1, secs = _r1(orders, evidence, r1_ceiling_s, span, amended=amended)

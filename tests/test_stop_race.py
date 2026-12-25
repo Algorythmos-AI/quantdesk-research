@@ -1,4 +1,4 @@
-"""QD-EXP-0004's scorer from `automatic_from` on: the stop resting at the broker fills just as the bot asks to sell.
+"""QD-EXP-0005's scorer: the stop resting at the broker fills just as the bot asks to sell.
 
 The bot keeps its own reason, only the protect leg has a fill. The rows have the shape and the order the order service
 journals such a night in; every id, time and plan is made up for the test (a placeholder on 23 December 2026): no
@@ -84,6 +84,8 @@ RACES = {
     "the fill is booked, then asked to sell": [*bought(), stop(), asked(18, "2026-12-23T15:30:01.5Z")],
 }
 RACE = RACES["asked to sell, then the fill is booked"]
+# The owner's yes on QD-EXP-0005 rule 14; without it the race is read as QD-EXP-0004 reads it (test_scoring_record).
+DECIDES = {"stop_fill_decides_exit": "true"}
 RACED = pytest.mark.parametrize("orders", RACES.values(), ids=RACES.keys())
 LAB_AT = "2026-12-23T10:30:05-05:00"  # the paper desk's poll that saw its own exit: the bar after the fill's
 
@@ -106,7 +108,7 @@ def plans(bot: Any, lab: Any, lab_at: str = LAB_AT, **kw: Any) -> dict[str, Any]
 
 def scored(tmp: Path, mp: pytest.MonkeyPatch, orders: list[Any], bot: Any, lab: Any, **kw: Any) -> tuple[Any, ...]:
     """The exit code, the status of each difference and the notes that say a reason was read from the leg."""
-    code, doc = A.night(tmp, mp, orders=orders, **plans(bot, lab, **kw))
+    code, doc = A.night(tmp, mp, owner=DECIDES, orders=orders, **plans(bot, lab, **kw))
     assert doc["verdict"] == {0: "pass", 1: "fail", 3: "insufficient"}[code]
     return code, [r["status"] for r in doc.get("runs", [])], from_the_leg(doc)
 
@@ -141,7 +143,7 @@ def test_a_stop_that_fills_as_the_bot_asks_to_sell_is_read_as_the_stops_exit(
 def test_it_is_read_so_however_the_night_was_armed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
 ) -> None:
-    code, _ = A.night(tmp_path, monkeypatch, orders=RACE, audit=audit, **plans("premium", "premium"))
+    code, _ = A.night(tmp_path, monkeypatch, owner=DECIDES, orders=RACE, audit=audit, **plans("premium", "premium"))
     assert code == 0
 
 
@@ -470,7 +472,7 @@ def two_plans(
         entered = line(bar, [qd_signal(gates={}, reason=None, failed=[], why=None)], action="entered")
         A.restage(base, "lab.jsonl", [lab_entry("10:04"), lab_entry(bar), tail()])
         A.restage(base, "clone-decisions.jsonl", [*A.staged(base, "clone-decisions.jsonl"), entered])
-    code = T.go(tmp, dated(T.registry(tmp, A.R), day))
+    code = T.go(tmp, dated(T.registry(tmp, A.R), day, **DECIDES))
     doc = T.result(tmp)
     return code, [r["status"] for r in doc["runs"]], [n for n in doc["notes"] if "one entry" in n]
 
@@ -532,7 +534,7 @@ def test_two_plans_with_an_entry_each_are_read_one_by_one(
     assert got == (0, ["explained", "explained"], [])
 
 
-@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+@pytest.mark.parametrize("day", [None, '"2026-12-28"'], ids=["not accepted", "accepted from a later date"])
 @pytest.mark.parametrize(
     ("bots", "want"),
     [
@@ -551,10 +553,10 @@ def test_before_the_date_two_plans_of_one_entry_are_scored_as_they_were(
     assert two_plans(tmp_path, monkeypatch, RACE, bots, day=day) == (*want, [])
 
 
-# ---- before `automatic_from` --------------------------------------------------------------------------------------------
+# ---- before QD-EXP-0005's first session --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+@pytest.mark.parametrize("day", [None, '"2026-12-28"'], ids=["not accepted", "accepted from a later date"])
 @pytest.mark.parametrize(
     ("lab", "want"),
     [("premium", (3, ["unknown"])), ("breakeven", (1, ["unexplained"])), ("broker-stop", (1, ["unexplained"]))],
@@ -572,6 +574,6 @@ def test_before_the_date_the_race_is_scored_as_it_was(
     monkeypatch.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     monkeypatch.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
     T.stage(tmp_path / "in", orders=orders, evidence=A.CLEAN, audit=[OWNER_ARM], **plans("premium", lab))
-    code = T.go(tmp_path, dated(T.registry(tmp_path, A.R), day))
+    code = T.go(tmp_path, dated(T.registry(tmp_path, A.R), day, **DECIDES))
     doc = T.result(tmp_path)
     assert (code, [r["status"] for r in doc["runs"]], from_the_leg(doc)) == (*want, [])

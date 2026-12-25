@@ -1,5 +1,5 @@
-"""QD-EXP-0004's `automatic_from`: the first session scored by the rules of the automatic nights. Null, absent, or a
-session before it: every night is scored exactly as before those rules were written, byte for byte.
+"""QD-EXP-0005's `first_session`: the first session scored by the rules of the automatic nights. Every session before it
+is QD-EXP-0004's, scored exactly as before those rules were written, byte for byte, accepted or not.
 
 Every staged row here is made up for the test (placeholders on 23 December 2026): no recorded session is read.
 """
@@ -22,18 +22,6 @@ CLEAN = T.EVIDENCE_CLEAN
 DAY = T.D.isoformat()
 
 
-def dated(root: Path, day: str | None = f'"{DAY}"') -> Path:
-    """The tests' copy of the registry with QD-EXP-0004's `automatic_from` written as `day` (the YAML text; None
-    takes the key out): what the owner does when he merges the amendment. The real record is never edited here."""
-    p = root / "registry" / "records" / "experiments" / "QD-EXP-0004.md"
-    text = re.sub(r"(?m)^automatic_from: .*\n", "", p.read_text(), count=1)
-    if day is not None:
-        text, n = re.subn(r"(?m)^(live_from: .*)$", rf"\1\nautomatic_from: {day}", text, count=1)
-        assert n == 1
-    p.write_text(text)
-    return root
-
-
 def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED", **fields: str) -> Path:
     """The tests' copy of the registry with QD-EXP-0005 as the owner would write it on accepting: his values (the
     tests' own) and `first` as its first session (the YAML text). `fields` replaces any other line. The real record is
@@ -52,6 +40,12 @@ def accept_0005(root: Path, first: str = '"2026-12-28"', status: str = "ACCEPTED
         assert n == 1, key
     p.write_text(text)
     return root
+
+
+def dated(root: Path, day: str | None = f'"{DAY}"', **fields: str) -> Path:
+    """The tests' copy of the registry with QD-EXP-0005 ACCEPTED and `day` its first session (the YAML text). None: the
+    registry as it stands, where that record is PROPOSED from 28 December on."""
+    return root if day is None else accept_0005(root, day, **fields)
 
 
 def accept_0007(root: Path) -> Path:
@@ -150,6 +144,14 @@ def digest(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()[:32]
 
 
+def as_0004(b: bytes) -> bytes:
+    """A result of QD-EXP-0005 with the two things every one of them says differently taken back: the record's own id,
+    and what it lists as not judged. Whatever else differs stays."""
+    doc = json.loads(b)
+    assert (doc["experiment"], doc.pop("not_judged")) == ("QD-EXP-0005", ["held_exit_time"])
+    return (json.dumps({**doc, "experiment": "QD-EXP-0004"}, sort_keys=True, indent=1) + "\n").encode()
+
+
 def written(tmp: Path, mp: pytest.MonkeyPatch, name: str, day: str | None) -> bytes:
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
@@ -158,12 +160,12 @@ def written(tmp: Path, mp: pytest.MonkeyPatch, name: str, day: str | None) -> by
     return (tmp / "out" / "armed" / "options_clone" / f"{DAY}.json").read_bytes()
 
 
-@pytest.mark.parametrize("day", [None, "null", '"2026-12-24"', "2026-12-28"])
+@pytest.mark.parametrize("day", [None, '"2026-12-24"', "2026-12-28"])
 @pytest.mark.parametrize("name", NIGHTS)
-def test_without_the_date_or_before_it_every_night_is_scored_as_it_was_byte_for_byte(
+def test_before_the_date_every_night_is_scored_as_it_was_byte_for_byte(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, day: str | None
 ) -> None:
-    """Wanted: until the owner writes the date, and for every session before it, the new rules do not exist: an
+    """Wanted: for every session before the date, the new rules do not exist: an
     automatic arm is no owner's arm, the end-of-day code, the latch pages, the no-stop page and a kill row are read as
     they were."""
     assert digest(written(tmp_path, monkeypatch, name, day)) == BEFORE[name]
@@ -192,18 +194,20 @@ def test_from_the_date_on_only_the_named_nights_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, day: str
 ) -> None:
     """Wanted: the session of the date itself is the first one scored by the new rules; a night they do not name
-    keeps its bytes."""
+    keeps every byte but the record's id and its list of what is not judged."""
     got = written(tmp_path, monkeypatch, name, day)
     if name in AFTER:
         doc = json.loads(got)
         assert (doc["verdict"], doc.get("disarm")) == AFTER[name]
     elif name != "armed by the system with no grant":  # still a fail; it is told as the arm it is, see below
-        assert digest(got) == BEFORE[name]
+        assert digest(as_0004(got)) == BEFORE[name]
     else:
         assert (json.loads(got)["verdict"], json.loads(got)["disarm"]) == ("fail", "arm_not_from_owner")
 
 
-@pytest.mark.parametrize("day", ['"soon"', "12", "true", '""', '"2026-12-23T00:00:00"', "2026-12-23 09:00:00", "[]"])
+@pytest.mark.parametrize(
+    "day", ["null", '"soon"', "12", "true", '""', '"2026-12-23T00:00:00"', "2026-12-23 09:00:00", "[]"]
+)
 def test_a_date_that_cannot_be_read_refuses_before_any_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: str
 ) -> None:

@@ -76,4 +76,6 @@ order event carries cumulative fills and no symbol or decision price, so the ada
 quote at arrival comes from an optional `arrivals` file, and without it the arrival metrics are null and counted. TCA
 reads only the live account's rows (`accounts.py`, D-032): paper rows (`paper-main`) are rehearsal evidence and never
 feed a live evidence gate; a day of them writes no report. TCA, drift and attribution read no day of the paper
-window [`paper_from`, `live_from`) as live evidence, whatever its rows say (QD-EXP-0004 rule 4).
+window [`paper_from`, `live_from`) as live evidence, whatever its rows say (QD-EXP-0004 rule 4); `live_from` is
+QD-EXP-0005's once the owner has accepted that record. `qd-research armed` scores a session under QD-EXP-0004 before
+QD-EXP-0005's first session and under QD-EXP-0005 from it on; while that one is not ACCEPTED it refuses.

@@ -1,4 +1,4 @@
-"""QD-EXP-0004's scorer from `automatic_from` on: a night it cannot judge is never a pass.
+"""QD-EXP-0005's scorer: a night it cannot judge is never a pass.
 
 Every staged row here is made up for the test (placeholders on 23, 24 and 28 December 2026): no recorded session is
 read.
@@ -823,7 +823,7 @@ def test_a_kill_cleared_by_the_owners_step_up_does_not_hide_the_owners_disarm(
         after_disarm("kill_clear", "2026-12-23T19:09:01Z"),
     ]
     assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, *cleared], LATER, amended=True) is True
-    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, *cleared], LATER) is False  # before `automatic_from`
+    assert armed.owner_disarmed_before([OWNER_ARM, OWN_DISARM, *cleared], LATER) is False  # under QD-EXP-0004
     refused = T.ev("rejected", 40, None, "2026-12-23T19:35:00Z", reason_code="NOT_ARMED", reason_codes=["NOT_ARMED"])
     orders = [*T.protected_day(), {**refused, "intent_id": SECOND}]
     _, doc = A.night(tmp_path, monkeypatch, audit=[OWNER_ARM, OWN_DISARM, *cleared], orders=orders)
@@ -1251,10 +1251,10 @@ def test_nothing_compared_is_right_on_a_night_with_no_fill() -> None:
         assert checks["R4"] == want
 
 
-# ---- before `automatic_from` none of it is read ------------------------------------------------------------------------
+# ---- before QD-EXP-0005's first session none of it is read ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+@pytest.mark.parametrize("day", [None, '"2026-12-28"'], ids=["not accepted", "accepted from a later date"])
 @pytest.mark.parametrize(
     "change",
     [
@@ -1285,7 +1285,7 @@ def test_a_night_armed_by_hand_before_the_date_stays_a_pass(
     assert T.result(tmp_path)["verdict"] == "pass"
 
 
-@pytest.mark.parametrize("day", [None, "null", '"2026-12-28"'], ids=["no key", "null", "a later date"])
+@pytest.mark.parametrize("day", [None, '"2026-12-28"'], ids=["not accepted", "accepted from a later date"])
 def test_an_automatic_arm_of_the_evening_before_is_no_fault_before_the_date(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: str | None
 ) -> None:

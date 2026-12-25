@@ -185,7 +185,10 @@ def _refusals(rec: Record) -> list[Issue]:
 
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-FIGURES_REQUIRED = frozenset({"QD-EXP-0004"})  # records that name the owner's private figures file
+WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period (D-032)
+SUCCESSOR = "QD-EXP-0005"  # supersedes it from its own first_session on
+SCORING = frozenset({WINDOW_RECORD, SUCCESSOR})  # each names the owner's values for its own sessions, and live_from
+FIGURES_REQUIRED = SCORING  # records that name the owner's private figures file
 
 
 def _figures_hash(rec: Record) -> list[Issue]:
@@ -205,9 +208,6 @@ def _figures_hash(rec: Record) -> list[Issue]:
     return []
 
 
-WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period, its live_from closes it (D-032)
-
-
 def _date_of(v: object) -> dt.date | None:
     if isinstance(v, dt.date):
         return v
@@ -222,7 +222,7 @@ def _date_of(v: object) -> dt.date | None:
 def _live_from(rec: Record) -> list[Issue]:
     """`live_from` is the first live session after the owner's swap: null while the paper period lasts (open-ended),
     then a date after the record's first session. Paper rows can never be read as live evidence inside the window."""
-    if rec.id != WINDOW_RECORD:
+    if rec.id not in SCORING:
         return []
     if "live_from" not in rec.meta:
         return [Issue("bad-live-from", rec.id, "the key is required")]
@@ -235,23 +235,36 @@ def _live_from(rec: Record) -> list[Issue]:
     return []
 
 
-def _automatic_from(rec: Record) -> list[Issue]:
-    """`automatic_from` is the first session scored by the rules of the automatic nights: null (or not there yet)
-    until the owner accepts them, then a date from the record's first session on. The scorer refuses any other value."""
-    if rec.id != WINDOW_RECORD or rec.meta.get("automatic_from") is None:
+def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
+    """QD-EXP-0005 says itself which record it supersedes and from which session on, since QD-EXP-0004 is not edited:
+    the scorer reads the cut-over there and refuses without it. Should QD-EXP-0004 ever name it as its successor, both
+    must say the same day. `stop_fill_decides_exit` is the owner's yes or no: null only until the record is ACCEPTED."""
+    if rec.id != SUCCESSOR:
         return []
-    v = rec.meta["automatic_from"]
-    day, first = _date_of(v), _date_of(rec.meta.get("first_session"))
-    if isinstance(v, dt.datetime) or day is None or first is None or day < first:
-        return [Issue("bad-automatic-from", rec.id, "not a date from first_session on")]
-    return []
+    issues: list[Issue] = []
+    old = next((r for r in records if r.id == WINDOW_RECORD), None)
+    v = rec.meta.get("first_session")
+    first = None if isinstance(v, dt.datetime) else _date_of(v)
+    opened = _date_of(old.meta.get("first_session")) if old is not None else None
+    if first is None or (opened is not None and first < opened):
+        issues.append(Issue("bad-first-session", rec.id, f"not a date from {WINDOW_RECORD}'s first_session on"))
+    if old is None or rec.meta.get("supersedes") != WINDOW_RECORD:
+        issues.append(Issue("bad-supersedes", rec.id, f"does not name {WINDOW_RECORD}"))
+    elif old.meta.get("superseded_by") == rec.id and _date_of(old.meta.get("superseded_from")) != first:
+        issues.append(Issue("bad-supersedes", rec.id, f"{WINDOW_RECORD} names another day"))
+    answer = rec.meta.get("stop_fill_decides_exit")
+    if "stop_fill_decides_exit" not in rec.meta or not (answer is None or isinstance(answer, bool)):
+        issues.append(Issue("bad-stop-fill-decides-exit", rec.id, "not null, true or false"))
+    elif answer is None and rec.status == Status.ACCEPTED.value:
+        issues.append(Issue("bad-stop-fill-decides-exit", rec.id, "accepted with no answer"))
+    return issues
 
 
 def _r1_ceiling(rec: Record) -> list[Issue]:
     """`r1_protect_ceiling_s` is the owner's ceiling on a fill's seconds from its fill to its stop resting at the
     broker (R1): null until he sets it at acceptance, then a positive number, and never null on an ACCEPTED record.
     Research never picks it."""
-    if rec.id != WINDOW_RECORD:
+    if rec.id not in SCORING:
         return []
     if "r1_protect_ceiling_s" not in rec.meta:
         return [Issue("bad-r1-ceiling", rec.id, "the key is required")]
@@ -331,8 +344,8 @@ def validate_repo(root: Path) -> list[Issue]:
         issues += _refusals(r)
         issues += _figures_hash(r)
         issues += _live_from(r)
-        issues += _automatic_from(r)
         issues += _r1_ceiling(r)
+        issues += _successor(r, records)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body
             issues += [Issue("forbidden-phrase", r.id, hit) for hit in scan(text, patterns)]

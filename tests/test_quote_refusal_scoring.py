@@ -1,8 +1,8 @@
 """A clone signal refused as `quote-not-usable`, read by the scorer with what the clone now logs beside the reason.
 
 `tests/test_auto_arm_scoring.py` (section 3) names the rule: explained as `quote_max_age` only when the refusal carries
-market-data's stale code alone and an age of at most 60 seconds. This file pins the sides of that rule it leaves open,
-on rows made up for the test: the halt the clone writes apart from the codes at its last look, the lower edge of the
+market-data's stale code alone and an age of over 5 and at most 60 seconds. This file pins the sides of that rule it
+leaves open, on rows made up for the test: the halt the clone writes apart from the codes at its last look, the lower edge of the
 age (QD-DEC-0001's change is a quote "older than 5 seconds", so an age of 5 s or less is not that change), ages that
 are not a real age, code lists that only look like the stale code alone, and the two shapes the clone writes as the
 host stages them (the nearest contract at the chain, and the chosen contract refused at the last look before the
