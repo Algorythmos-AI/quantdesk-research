@@ -168,6 +168,24 @@ def test_a_stop_of_two_contracts_filled_in_two_parts_is_one_exit(
     assert (code, notes) == (0, [note("premium")])
 
 
+@pytest.mark.parametrize("lab", ["premium", "broker-stop"])
+def test_a_stop_that_replaced_the_first_one_is_the_stops_exit_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lab: str
+) -> None:
+    """A stop moved to a new level is a second protect leg: the first was cancelled unfilled, the second sold all."""
+    moved = [
+        {**CANCEL, "ts": "2026-12-23T15:20:00Z"},
+        {**CANCELLED, "ts": "2026-12-23T15:20:01Z"},
+        T.ev("sent", 18, "p1", "2026-12-23T15:20:02Z", order_type="stop"),
+        *answered("p1", 19, "2026-12-23T15:20:02.2Z"),
+        T.ev("protected", 21, "p1", "2026-12-23T15:20:05Z", qty_filled=0, broker_status="new"),
+        ASKED,
+        filled("p1", 23, BOOKED, FILLED_AT),
+    ]
+    code, _, notes = scored(tmp_path, monkeypatch, [*bought(), *moved], "premium", lab)
+    assert (code, notes) == (0, [note("premium")])
+
+
 # ---- the time is the broker's -----------------------------------------------------------------------------------------
 
 
