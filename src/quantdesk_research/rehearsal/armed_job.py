@@ -65,6 +65,7 @@ from quantdesk_research.rehearsal.armed import (
     taken_back,
     under_grant,
     unjudged,
+    unread_page,
     verdict,
 )
 from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
@@ -429,6 +430,8 @@ def score(
     doubts = unjudged(audit, day) if amended and audit is not None else []  # each: at best insufficient
     if earlier:
         doubts.append("earlier_arm_in_force")
+    if amended and unread_page(_evidence(base), span):
+        doubts.append("unread_page")
     # The first automatic night is one contract and one entry (the owner's limit): more of either fails the session.
     # An automatic night that nothing readable places before or after the first one is not judged. Where the mark is
     # staged but not readable the limit is read as in force, as the order service itself reads such a mark.
@@ -693,7 +696,8 @@ def _arms_taken(
     `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`.
     From `automatic_from` on (`amended`) an arm row of the api's automatic actor is read as an owner arm row is, in
     every sentence above, when it was made under the owner's standing grant in force at that time and the api did not
-    take it back; any other one is no owner's row. Two exceptions, neither of which can arm a night by itself:
+    take it back, and it is untaken whenever it was made (`last_entry` is for the owner's own arms); any other one is
+    no owner's row. Two exceptions, neither of which can arm a night by itself:
     - one whose own times are missing or contradict (`under_grant` is `unclear`): it is never untaken, and where no
       journal arm has its `issued_at` it accounts for one journal arm of the span no row matches (the caller makes the
       session at best `insufficient`);
@@ -739,9 +743,9 @@ def _arms_taken(
                 aside.add(i)
         elif granted == "unclear":
             loose += 1
-        elif (
-            not other_day and t <= cutoff
-        ):  # staged from the previous session's close: an arm the evening before counts too
+        elif not other_day and (granted == "yes" or t <= cutoff):
+            # staged from the previous session's close: an arm the evening before counts too. The cutoff is for the
+            # owner's own arms only: an automatic one that was not taken counts whenever it was made
             unmatched = True
     not_owner = sum(n not in taken and in_span(at, span) for n, (at, _) in enumerate(arms)) > loose
     start = dt.datetime.combine(day, FIRST_ENTRY, NY)
