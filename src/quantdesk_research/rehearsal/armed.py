@@ -747,9 +747,20 @@ def _r3(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any]) -> str:
     return "UNKNOWN" if unknown or not isinstance(orphans, int) else "PASS"
 
 
+# The end-of-day result's code (execution reconcile/eod.py, jobs.py): only `OK` is a clean end. These say the run could
+# not read what it judges, so it says nothing of the day, as a null figure does; every other code names a fault
+# (`RECONCILE_MISMATCH`, `EOD_NOT_FLAT`), and one not known here is a fault until it is listed.
+EOD_OK = "OK"
+EOD_NOT_READ: frozenset[str] = frozenset(
+    {"EOD_RECONCILE_FAILED", "EOD_RECONCILE_BROKER_UNREADABLE", "EOD_POSITIONS_UNREADABLE"}
+)
+
+
 def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool) -> str:
-    """End-of-day reconcile clean: the day's result file with no mismatch, no reconcile block, no RECONCILE_MISMATCH
-    disarm. No result file is FAIL on a build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
+    """End-of-day reconcile clean: the day's result file with the code OK and no mismatch, no reconcile block, no
+    RECONCILE_MISMATCH disarm. A code that names a fault is FAIL whatever the figures and the block say; one that
+    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN. No result file is FAIL on a
+    build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
             t = _utc(r.get("ts"))
@@ -765,6 +776,9 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span,
     mism, comp = eod.get("mismatches"), eod.get("compared")
     if isinstance(mism, int) and mism > 0:
         return "FAIL"
+    code = eod.get("code")
+    if code != EOD_OK:
+        return "UNKNOWN" if not isinstance(code, str) or code in EOD_NOT_READ else "FAIL"
     if not (isinstance(mism, int) and isinstance(comp, int)) or ev.get("reconcile_block") is not False:
         return "UNKNOWN"
     return "PASS"
