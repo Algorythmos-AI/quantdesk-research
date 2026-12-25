@@ -854,6 +854,8 @@ def test_a_latch_page_with_no_time_still_fails_beside_a_page_that_cannot_be_read
         pytest.param({"mismatches": True}, id="mismatches no number either"),
         pytest.param({"mismatches": "0"}, id="mismatches a word"),
         pytest.param({"compared": False}, id="compared no number"),
+        pytest.param({"compared": -1}, id="compared under none"),
+        pytest.param({"compared": None}, id="compared null"),
     ],
 )
 def test_an_end_of_day_that_ran_at_no_time_after_the_close_or_counted_nothing_is_unknown(
