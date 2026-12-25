@@ -65,8 +65,8 @@ def test_a_stale_refusal_not_said_to_be_on_a_trading_name_is_not_explained(armed
 @BOTH
 def test_a_halted_name_with_no_code_or_another_code_is_not_explained_whatever_the_halt_field(armed_night: bool) -> None:
     for halted in (True, False, None):
-        assert refused(armed_night, codes=[], age_s=2.0, halted=halted) is None
-        assert refused(armed_night, codes=["QUOTE_LOCKED"], age_s=2.0, halted=halted) is None
+        assert refused(armed_night, codes=[], age_s=7.5, halted=halted) is None
+        assert refused(armed_night, codes=["QUOTE_LOCKED"], age_s=7.5, halted=halted) is None
         assert refused(armed_night, codes=None, age_s=None, halted=halted) is None  # market-data could not be read
 
 
@@ -136,6 +136,9 @@ def test_a_stale_refusal_whose_age_is_not_a_real_age_is_not_explained(armed_nigh
         pytest.param([STALE, STALE], id="the stale code twice"),
         pytest.param([STALE, "STREAM_GAP"], id="stale and a stream gap"),
         pytest.param([STALE, "QUOTE_NO_SIZE"], id="stale and no size"),
+        pytest.param([], id="no code at all"),
+        pytest.param(["QUOTE_CROSSED"], id="crossed"),
+        pytest.param(["QUOTE_LOCKED"], id="locked"),
         pytest.param(["QUOTE_FUTURE"], id="future-dated"),
         pytest.param(["QUOTE_NOT_TWO_SIDED"], id="not two-sided"),
         pytest.param([STALE, "other"], id="stale beside the host's marker for a code it would not stage"),
@@ -151,6 +154,7 @@ def test_a_stale_refusal_whose_age_is_not_a_real_age_is_not_explained(armed_nigh
     ],
 )
 def test_a_code_list_that_is_not_exactly_the_stale_code_alone_is_not_explained(armed_night: bool, codes: Any) -> None:
+    """At an age the rule would explain (over 5 s, at most 60 s), so that the code list alone decides."""
     assert refused(armed_night, codes=codes, age_s=45.0) is None
     assert refused(armed_night, codes=codes, age_s=45.0, halted=False) is None
 
@@ -230,10 +234,10 @@ def test_a_halt_at_the_chain_is_its_own_gate_and_is_never_carried_by_the_quote_c
 @pytest.mark.parametrize(
     "sig",
     [
-        pytest.param(staged_chain_miss(["QUOTE_LOCKED"], 1.0), id="chain: locked"),
+        pytest.param(staged_chain_miss(["QUOTE_LOCKED"], 7.5), id="chain: locked"),
         pytest.param(staged_chain_miss([STALE, "QUOTE_LOCKED"], 7.5), id="chain: stale and locked"),
         pytest.param(staged_chain_miss([STALE], 60.04), id="chain: over 60 s"),
-        pytest.param(staged_chain_miss(None, 2.0), id="chain: no codes received"),
+        pytest.param(staged_chain_miss(None, 7.5), id="chain: no codes received"),
         pytest.param(staged_chain_miss([STALE], 4.2), id="chain: stale, written under 5 s on the poll's clock"),
         pytest.param(staged_chain_miss([STALE], 5.0), id="chain: stale, exactly 5 s"),
         pytest.param(staged_chain_miss([STALE], "other"), id="chain: the host's marker for the age"),
@@ -245,7 +249,8 @@ def test_a_halt_at_the_chain_is_its_own_gate_and_is_never_carried_by_the_quote_c
         pytest.param(staged_last_look([STALE], 45.0, "other"), id="last look: the host's marker for the halt"),
         pytest.param(staged_last_look([STALE], 45.0, True), id="last look: stale on a halted name"),
         pytest.param(staged_last_look([STALE], 45.0, None), id="last look: stale, the halt not told"),
-        pytest.param(staged_last_look([], 1.0, True), id="last look: halted, a clean quote"),
+        pytest.param(staged_last_look([], 7.5, True), id="last look: halted, a clean quote"),
+        pytest.param(staged_last_look([], 7.5, False), id="last look: no code at all, not halted"),
         pytest.param(staged_last_look([STALE, "STREAM_GAP"], 45.0, False), id="last look: stale and a stream gap"),
         pytest.param(staged_last_look(None, None, None), id="last look: market-data could not be read"),
     ],
@@ -287,7 +292,7 @@ def test_a_night_whose_signal_the_chain_refused_for_a_stale_quote_passes_as_stag
     [
         pytest.param(staged_last_look([STALE], 45.0, True), "entry-refused", id="last look: stale on a halted name"),
         pytest.param(staged_last_look([STALE], 45.0, None), "entry-refused", id="last look: the halt not told"),
-        pytest.param(staged_last_look([], 1.0, True), "entry-refused", id="last look: halted, a clean quote"),
+        pytest.param(staged_last_look([], 7.5, True), "entry-refused", id="last look: halted, a clean quote"),
         pytest.param(staged_last_look(None, None, None), "entry-refused", id="last look: market-data unread"),
         pytest.param(staged_last_look([STALE], -0.4, False), "entry-refused", id="last look: a negative age"),
         pytest.param(staged_chain_miss([STALE, "QUOTE_LOCKED"], 7.5), "signal-refused", id="chain: stale and locked"),
