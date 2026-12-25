@@ -25,6 +25,7 @@ NY = ZoneInfo("America/New_York")
 ENGINE = "options_clone"
 EXPERIMENT = "QD-EXP-0003"
 PAPER_QUOTE_MAX_AGE_S = 60.0  # the paper desk's quote-age limit that QD-DEC-0001's quote_max_age replaced
+STALE_CODE = "QUOTE_STALE"  # market-data's quality code for a quote older than its limit (5 s for an option)
 OPEN, CLOSE = dt.time(9, 30), dt.time(16, 0)
 AFTERNOON = "14:00"  # a paper-desk file with no bar at or after this did not run its entry window
 LAB_ENTRY_ACTIONS = ("entered", "entry-refused")
@@ -202,8 +203,24 @@ def _gate_code(s: Mapping[str, Any], gate: str) -> str | None:
         age = miss.get("age_s") if isinstance(miss, Mapping) else None
         stale = isinstance(miss, Mapping) and miss.get("reason") == "stale-quote"
         ok = stale and isinstance(age, int | float) and not isinstance(age, bool) and age <= PAPER_QUOTE_MAX_AGE_S
-        return "quote_max_age" if ok else None
+        return "quote_max_age" if ok or _stale_only(miss) else None
     return None
+
+
+def _stale_only(miss: Any) -> bool:
+    """A `quote-not-usable` refusal that was for the quote's age alone, within the paper desk's limit. The clone writes
+    that one reason for every quote market-data does not call usable (stale, crossed, locked, no size, future-dated,
+    a halted name), so the reason says nothing by itself. It is the quote's age alone only when all of these hold:
+    `codes`, market-data's quality codes for that quote as the clone received them, is a list holding the stale code
+    and nothing else; `age_s` is a real number from 0 to 60 (not a boolean, not text, not negative, not infinite);
+    and `halted`, which the clone writes at its last look, where market-data's word covers the halt state too, is
+    absent or exactly false. Anything else, a missing field included, is not."""
+    if not isinstance(miss, Mapping) or miss.get("reason") != "quote-not-usable":
+        return False
+    codes, age = miss.get("codes"), miss.get("age_s")
+    if not isinstance(codes, list) or codes != [STALE_CODE] or miss.get("halted", False) is not False:
+        return False
+    return isinstance(age, int | float) and not isinstance(age, bool) and 0 <= age <= PAPER_QUOTE_MAX_AGE_S
 
 
 def explanation(s: Mapping[str, Any], changes: Mapping[str, str]) -> list[str] | None:
