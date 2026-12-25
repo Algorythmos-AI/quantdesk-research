@@ -547,7 +547,8 @@ def order_not_ours(o: Mapping[str, Any]) -> bool:
     its intent's: an id that is not is nobody's we know, on any row, and so is a `sent` or answered row with no id (the
     fill of a stop the broker made itself among them), and a row that does not say what happened. One answer has no id
     by design: the guard's refusal, written before any order. It names its codes and nothing of an order
-    (`OF_AN_ORDER`); with any of that in it, it is no such refusal."""
+    (`OF_AN_ORDER`); with any of that in it, it is no such refusal. The other rows may stand without one (a stop the
+    broker made is `protected` by its broker id alone) as long as they show no fill (`_shows_fill`)."""
     event = o.get("event")
     if not isinstance(o.get("intent_id"), str) or not isinstance(event, str):
         return True
@@ -557,7 +558,17 @@ def order_not_ours(o: Mapping[str, Any]) -> bool:
         return not _leg_of(o)
     if event == "rejected":
         return any(o.get(k) is not None for k in OF_AN_ORDER)
-    return event not in OTHER_EVENTS
+    return event not in OTHER_EVENTS or _shows_fill(o)
+
+
+def _shows_fill(o: Mapping[str, Any]) -> bool:
+    """Whether a row names a fill in any of its fields: a count that is not 0 (one that is no whole number too), a
+    price, a fill's time or a fill's status."""
+    if o.get("qty_filled") is not None and _number(o.get("qty_filled")) != 0:
+        return True
+    if o.get("avg_price") is not None or o.get("broker_filled_at") is not None:
+        return True
+    return o.get("broker_status") in ("filled", "partially_filled")
 
 
 def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
