@@ -800,6 +800,16 @@ def test_a_row_the_api_writes_with_no_account_leaves_the_night_judged(
     assert armed.unjudged([*audit[:3], {**row, "account_ref": "tok-b"}], T.D) == ["other_account"]
 
 
+def test_no_other_row_may_go_without_an_account() -> None:
+    audit = [on(GRANT, "tok-a"), on(ARM, "tok-a"), on(TAKEN, "tok-a")]
+    may = {
+        a
+        for a in armed.KNOWN_ACTIONS
+        if "other_account" not in armed.unjudged([*audit, on(after_disarm(a, "2026-12-23T20:30:00Z"), None)], T.D)
+    }
+    assert may == {"close_delivery", "kill", "kill_clear", "step_up_used", "step_up_failed"}
+
+
 def test_a_late_automatic_arm_that_was_not_taken_fails_beside_the_owners_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
