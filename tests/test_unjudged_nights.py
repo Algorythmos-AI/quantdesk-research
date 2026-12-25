@@ -1112,7 +1112,8 @@ def test_nothing_compared_is_right_on_a_night_with_no_fill() -> None:
     span = (dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY), dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY))
     ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], "compared": 0}}
     sent = [r for r in T.protected_day() if r["event"] not in ("fill", "partial_fill")]
-    for orders, want in ((sent, "PASS"), ([], "PASS"), (T.protected_day(), "UNKNOWN")):
+    no_count = [{**r, "qty_filled": None} for r in T.protected_day()]
+    for orders, want in ((sent, "PASS"), ([], "PASS"), (T.protected_day(), "UNKNOWN"), (no_count, "UNKNOWN")):
         checks, _ = armed.robustness_checks(
             orders, ev, [T.ARM], T.D, span=span, evidence_build=True, r1_ceiling_s=60, amended=True
         )
