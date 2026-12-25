@@ -615,6 +615,18 @@ def test_the_result_says_when_he_accepted_and_which_values_were_used(
     }
 
 
+@pytest.mark.parametrize("at", [LATE, *NO_TIME])
+def test_the_line_for_the_owner_prints_the_time_that_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    """Wanted: a time that cannot be read is not called one after the open."""
+    root = accept_0005(T.registry(tmp_path, A.R), accepted_at=at)
+    _, line, doc = score(tmp_path, monkeypatch, MONDAY, root)
+    assert doc is not None
+    assert f"{NEW}'s accepted_at reads {doc['accepted_at'][NEW]}, no time before the open" in line
+    assert f"{OLD}'s values are used" in line and "after the open" not in line
+
+
 @pytest.mark.parametrize("ceiling", ["null", ".nan", ".inf", '"soon"', "2026-12-27", "true"])
 def test_a_ceiling_that_is_no_number_is_written_as_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ceiling: str

@@ -996,7 +996,8 @@ def run(
         f"refusals {len(doc.get('refusals', []))}"
         + (f"; not judged: {', '.join(doc['not_judged'])}" if "not_judged" in doc else "")
         + (
-            f"; {EXPERIMENT}'s values are used, the owner's own came after the open"
+            f"; {SUCCESSOR}'s accepted_at reads {doc['accepted_at'][SUCCESSOR]}, no time before the open: "
+            f"{EXPERIMENT}'s values are used"
             if doc.get("owner_values", {}).get("from") == EXPERIMENT
             else ""
         )
