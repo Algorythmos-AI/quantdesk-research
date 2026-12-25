@@ -141,6 +141,7 @@ AFTER: dict[str, tuple[str, str | None]] = {
     "the loss limit and a new standing latch": ("fail", "fault"),
     "a standing latch paged, no disarm": ("fail", "standing_latch"),
     "a held position paged with no stop": ("fail", None),
+    "held past the close": ("fail", "standing_latch"),
     "an end of day not flat": ("fail", None),
     "an end of day that could not be read": ("insufficient", None),
     "refused after the owner's disarm and a kill": ("pass", None),

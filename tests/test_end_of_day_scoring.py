@@ -99,8 +99,7 @@ def test_no_end_of_day_result_fails_the_night(tmp_path: Path, monkeypatch: pytes
 def test_a_position_held_past_the_close_fails_the_night_by_its_end_of_day_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Wanted: the latch's page comes after the close, so by the record's rule 2 it is the next session's; what fails
-    this night is its own end-of-day result. Today neither is read here and the night passes."""
+    """Wanted: beside the latch's page, the end-of-day result itself fails R4."""
     got = night(
         tmp_path,
         monkeypatch,
@@ -110,12 +109,13 @@ def test_a_position_held_past_the_close_fails_the_night_by_its_end_of_day_code(
     assert got == (1, "fail", "FAIL")
 
 
-def test_the_page_of_a_position_held_past_the_close_is_the_next_sessions() -> None:
-    """Passes today and must keep passing (rule 2: no disarm or page counts for two sessions). Monday 28 December is
-    the next full session: its span starts at this close."""
+def test_the_page_of_a_position_held_past_the_close_is_this_nights_and_the_next_sessions_too() -> None:
+    """Wanted: it was sent before this night's end-of-day run, so this night fails on it. Monday 28 December is the
+    next full session and its span starts at this close, so the page still counts there too: the staged rows do not
+    say when an earlier night's run was, and a page is never left out of both."""
     ev = {**CLEAN, "deliveries": {"serve": [HELD_PAGE], "job": None}}
     before = dt.datetime(2026, 12, 22, 16, 0, tzinfo=armed.NY)
     close = dt.datetime(2026, 12, 23, 16, 0, tzinfo=armed.NY)
     after = dt.datetime(2026, 12, 28, 16, 0, tzinfo=armed.NY)
-    assert armed.standing_latch_paged(ev, (before, close)) is False
+    assert armed.standing_latch_paged(ev, (before, close)) is True
     assert armed.standing_latch_paged(ev, (close, after)) is True

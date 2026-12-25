@@ -314,3 +314,199 @@ def test_thursdays_half_day_arming_neither_fails_nor_arms_monday(
     records = load_records(dated(T.registry(tmp_path, A.R)))[0]
     code, line = armed_job.run(tmp_path / "in", tmp_path / "out", MONDAY, records)
     assert code == 0, line
+
+
+# ---- two automatic arms, and another account ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("journaled", [True, False])
+def test_two_automatic_arms_in_one_night_leave_it_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journaled: bool
+) -> None:
+    """Wanted: the api arms a night once. Two rows, both under the yes and both taken, are not a night it can make."""
+    first = {**ARM, "seq": 55, "ts": "2026-12-23T13:30:00.5Z", "issued_at": "2026-12-23T13:30:00Z"}
+    control = [{**T.ARM, "issued_at": "2026-12-23T13:30:00Z"}, T.ARM] if journaled else [T.ARM]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, first, ARM], control=control)
+    assert doc["unjudged"] == ["two_automatic_arms"]
+    # one of them not in the journal is an arming the order service did not take: known, so a fail
+    assert (code, doc["verdict"]) == ((3, "insufficient") if journaled else (1, "fail"))
+
+
+def on(row: dict[str, Any], account: str | None) -> dict[str, Any]:
+    return {**row, "account_ref": account}
+
+
+@pytest.mark.parametrize(
+    "audit",
+    [
+        pytest.param([on(GRANT, "tok-b"), on(ARM, "tok-a"), on(TAKEN, "tok-a")], id="the yes is another account's"),
+        pytest.param([on(GRANT, "tok-a"), on(ARM, "tok-a"), on(TAKEN, "tok-b")], id="the take is another account's"),
+        pytest.param([GRANT, on(ARM, "tok-b")], id="the arm names an account and the yes names none"),
+        pytest.param([on(OWNER_ARM, "tok-a"), on({**REVOKE, "action": "disarm"}, "tok-b")], id="armed by hand"),
+    ],
+)
+def test_rows_that_say_they_are_of_two_accounts_leave_the_night_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any]
+) -> None:
+    """Wanted: where a staged row says whose it is, all must say the same. The result never says which."""
+    code, doc = A.night(tmp_path, monkeypatch, audit=audit)
+    assert (code, doc["verdict"], doc["unjudged"]) == (3, "insufficient", ["other_account"])
+    assert "tok-" not in str(doc)
+
+
+def test_rows_all_of_one_account_pass_and_a_kill_names_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control: the api writes no account on a kill."""
+    kill = {"action": "kill", "ts": "2026-12-23T20:30:00Z", "actor_kind": "owner", "account_ref": None}
+    audit = [on(GRANT, "tok-a"), on(ARM, "tok-a"), on(TAKEN, "tok-a"), kill]
+    assert judged(tmp_path, monkeypatch, audit) == (0, "pass", None)
+
+
+# ---- the first automatic night: one contract, one entry ----------------------------------------------------------------
+
+SECOND = "qd-options_clone-20261223-ccccccccccccccc1"
+PENDING = {"state": "pending", "ts": "2026-12-20T18:00:00+00:00"}
+PASSED_TONIGHT = {"state": "passed", "ts": "2026-12-23T21:45:02+00:00"}  # by this night's own end-of-day run
+PASSED_BEFORE = {"state": "passed", "ts": "2026-12-22T21:45:02+00:00"}
+ONE_NIGHT = [
+    pytest.param(PENDING, id="pending"),
+    pytest.param(None, id="no mark yet"),
+    pytest.param("unreadable", id="a mark that cannot be read"),
+    pytest.param({**PASSED_TONIGHT, "ts": None}, id="passed, nobody knows when"),
+    pytest.param(PASSED_TONIGHT, id="passed by tonight's own end of day"),
+]
+
+
+def filled(n: Any) -> list[Any]:
+    """The good day's rows with its entry and exit filled for `n` contracts, one at a time (the count is running)."""
+    rows = [{**r, "qty_filled": n} if r["event"] == "fill" else r for r in T.protected_day()]
+    part = T.ev(
+        "partial_fill", 4, "e1", "2026-12-23T15:04:29Z", "2026-12-23T15:04:29Z", broker_status="partially_filled"
+    )
+    return sorted([*rows, part], key=lambda r: r["seq"])
+
+
+def two_entries() -> list[Any]:
+    """A second entry, sent and withdrawn unfilled, its own intent."""
+    rows = [
+        T.ev("sent", 20, None, "2026-12-23T16:04:21Z", order_type="limit"),
+        T.ev("broker_response", 21, None, "2026-12-23T16:04:21.5Z", broker_status="accepted"),
+        T.ev("cancel_requested", 22, None, "2026-12-23T16:05:21Z"),
+        T.ev("cancel_confirmed", 23, None, "2026-12-23T16:05:22Z", broker_status="canceled"),
+    ]
+    return [*T.protected_day(), *[{**r, "intent_id": SECOND, "client_order_id": f"{SECOND}-e1"} for r in rows]]
+
+
+def ordered(n: int) -> list[Any]:
+    """The good day with the entry's order for `n` contracts (PROPOSED NAME `qty` on the `sent` row), one filled."""
+    return [{**r, "qty": n} if (r["event"], r["client_order_id"]) == ("sent", f"{T.I1}-e1") else r for r in filled(1)]
+
+
+def marked(mark: Any) -> dict[str, Any]:
+    return {**A.CLEAN, "auto_first_night": mark}  # PROPOSED NAME (staged): the order service's `auto-arm-first-night`
+
+
+@pytest.mark.parametrize("mark", ONE_NIGHT)
+@pytest.mark.parametrize(
+    ("orders", "why"),
+    [
+        pytest.param(filled(2), ["more_than_one_contract"], id="two contracts filled"),
+        pytest.param(ordered(5), ["more_than_one_contract"], id="five ordered, one filled"),
+    ],
+)
+def test_more_than_one_contract_on_the_one_contract_night_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: Any, orders: list[Any], why: list[str]
+) -> None:
+    """Wanted: the owner's limit of the first automatic night. Today nothing reads it and the night passes."""
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders, evidence=marked(mark))
+    assert (code, doc["verdict"], doc.get("one_contract_night")) == (1, "fail", why)
+
+
+def test_more_than_one_entry_on_the_one_contract_night_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wanted: an entry that was sent and never filled is still one of the night's entries."""
+    kw: dict[str, Any] = {"orders": two_entries(), "evidence": marked(PENDING)}
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], **kw)
+    assert (code, doc["verdict"], doc.get("one_contract_night")) == (1, "fail", ["more_than_one_entry"])
+
+
+def test_the_order_services_own_refusal_marks_the_night_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wanted: with no mark staged, an entry refused under the first night's own code says which night it was."""
+    refused = T.ev("rejected", 40, None, "2026-12-23T18:00:00Z", reason_code=A.CAP, reason_codes=[A.CAP])
+    orders = [*filled(2), {**refused, "intent_id": SECOND}]
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], orders=orders)
+    assert (code, doc["verdict"], doc.get("one_contract_night")) == (1, "fail", ["more_than_one_contract"])
+
+
+@pytest.mark.parametrize("mark", ONE_NIGHT)
+@pytest.mark.parametrize("orders", [filled(1), ordered(1)], ids=["quantity not staged", "one ordered"])
+def test_one_contract_and_one_entry_pass_on_that_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: Any, orders: list[Any]
+) -> None:
+    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=orders, evidence=marked(mark))
+    assert got == (0, "pass", None)
+
+
+@pytest.mark.parametrize("n", [None, "1", True])
+def test_a_fill_with_no_readable_quantity_leaves_that_night_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: Any
+) -> None:
+    orders = [{**r, "qty_filled": n} if r["event"] == "fill" else r for r in T.protected_day()]
+    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], orders=orders, evidence=marked(PENDING))
+    assert got == (3, "insufficient", "first_night_quantity")
+
+
+@pytest.mark.parametrize(
+    ("audit", "evidence"),
+    [
+        pytest.param([GRANT, *TONIGHT], marked(PASSED_BEFORE), id="the first night was passed before tonight"),
+        pytest.param([OWNER_ARM], marked(PENDING), id="armed by hand: the limit is the automatic arming's"),
+        pytest.param([GRANT, *TONIGHT], A.CLEAN, id="the mark is not staged: nothing says which night it is"),
+    ],
+)
+def test_two_contracts_on_any_other_night_are_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit: list[Any], evidence: dict[str, Any]
+) -> None:
+    assert judged(tmp_path, monkeypatch, audit, orders=filled(2), evidence=evidence) == (0, "pass", None)
+
+
+# ---- a standing latch paged after the close, before the end-of-day run --------------------------------------------------
+
+RAN = "2026-12-23T21:45:02Z"  # 16:45:02 New York, the good night's end-of-day run
+
+
+def late(code: str, ts: str, **eod: Any) -> dict[str, Any]:
+    page = {"ts": ts, "proc": "serve", "event": "page", "code": code, "priority": 5, "channel": None, "outcome": "sent"}
+    return {**A.CLEAN, "pages": [page], "eod": {**A.CLEAN["eod"], **eod}}
+
+
+@pytest.mark.parametrize("code", ["LATCH_HELD_PAST_CLOSE", "LATCH_EXIT_NOT_FLAT", "LATCH_SOMETHING_NEW"])
+@pytest.mark.parametrize("ts", ["2026-12-23T21:00:05Z", RAN], ids=["five seconds after the close", "at the run"])
+def test_a_standing_latch_paged_up_to_the_end_of_day_run_fails_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, ts: str
+) -> None:
+    """Wanted: what the order service finds wrong between the close and its own end-of-day run is this night's."""
+    exit_code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=late(code, ts))
+    assert (exit_code, doc["verdict"], doc.get("disarm")) == (1, "fail", "standing_latch")
+
+
+@pytest.mark.parametrize("ran_at", [None, "x", "2026-12-23T15:00:00Z", "2026-12-24T21:45:00Z"])
+def test_a_run_with_no_time_after_this_close_never_shortens_what_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran_at: str | None
+) -> None:
+    """Wanted: with no time to stop at, every page of the session's own New York day after the close counts."""
+    ev = late("LATCH_HELD_PAST_CLOSE", "2026-12-24T01:00:00Z", ran_at=ran_at)  # 20:00 New York
+    exit_code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=ev)
+    assert (exit_code, doc["verdict"], doc.get("disarm")) == (1, "fail", "standing_latch")
+
+
+@pytest.mark.parametrize(
+    ("code", "ts"),
+    [
+        pytest.param("LATCH_HELD_PAST_CLOSE", "2026-12-23T22:30:00Z", id="after the run: the next session's"),
+        pytest.param("LATCH_DAY", "2026-12-23T21:00:05Z", id="the owner's own loss limit"),
+    ],
+)
+def test_a_page_after_the_run_or_of_a_loss_limit_leaves_the_night_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, ts: str
+) -> None:
+    exit_code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=late(code, ts))
+    assert (exit_code, doc["verdict"], doc.get("disarm")) == (0, "pass", None)
