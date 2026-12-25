@@ -1,5 +1,6 @@
-"""QD-EXP-0004's scorer read against the order service's standing latches: the five new kinds, and a latch code the
-scorer has never heard of. A standing latch is a fault of the order service itself, never the owner's loss limit.
+"""QD-EXP-0004's scorer read against the order service's standing latches: the six new kinds, and a latch code the
+scorer has never heard of. A standing latch is a fault of the order service itself, never the owner's loss limit. And
+its page that a held position has no stop while an order's outcome is unknown.
 
 Every staged row here is made up for the test (placeholders on 23 December 2026): no recorded session is read.
 """
@@ -18,8 +19,15 @@ R = Path(T.__file__).resolve().parents[1]
 CLEAN = T.EVIDENCE_CLEAN
 CLEAN_EV: dict[str, Any] = {"latch_unprotected": None, "pages": [], "deliveries": {"serve": [], "job": None}}
 
-# The order service's five new standing latches, as it refuses and pages them ("LATCH_" + the latch's kind).
-NEW = ["LATCH_ENGINE_SILENT", "LATCH_EXIT_NOT_FLAT", "LATCH_SELL_REFUSED", "LATCH_HELD_PAST_CLOSE", "LATCH_BLIND_EXITS"]
+# The order service's six new standing latches, as it refuses and pages them ("LATCH_" + the latch's kind).
+NEW = [
+    "LATCH_ENGINE_SILENT",
+    "LATCH_EXIT_NOT_FLAT",
+    "LATCH_SELL_REFUSED",
+    "LATCH_HELD_PAST_CLOSE",
+    "LATCH_BLIND_EXITS",
+    "LATCH_DATABASE_LOST",
+]
 UNHEARD_OF = "LATCH_SOMETHING_NEW"  # a made-up kind: a latch the scorer does not know
 STANDING = [*NEW, UNHEARD_OF]
 LOSS = ["LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"]
@@ -80,8 +88,8 @@ def loss_night(tmp: Path, mp: pytest.MonkeyPatch, **evidence: Any) -> tuple[int,
 # ---- the rule itself ------------------------------------------------------------------------------------------------
 
 
-def test_the_five_new_standing_latches_are_listed_by_name_among_the_fault_latches() -> None:
-    """Wanted: the five are in the scorer's own fault set by their names, beside the three already there, and no
+def test_the_new_standing_latches_are_listed_by_name_among_the_fault_latches() -> None:
+    """Wanted: the six are in the scorer's own fault set by their names, beside the three already there, and no
     fault latch is also a loss latch."""
     assert set(NEW) <= armed.FAULT_LATCHES
     assert {"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"} <= armed.FAULT_LATCHES
@@ -203,3 +211,45 @@ def test_an_entry_refused_for_a_standing_latch_fails_the_night(
     exit_code, doc = night(tmp_path, monkeypatch, orders=[*T.protected_day(), refusal])
     assert [(r["codes"], r["status"]) for r in doc["refusals"]] == [([code], "unexplained")]
     assert (exit_code, doc["verdict"]) == (1, "fail")
+
+
+# ---- the page of a held position with no stop -------------------------------------------------------------------------
+
+# The order service pages it once a trade, under the trade's number of the day (its `_T<n>`, as PROTECT_MISSING_T<n>).
+NO_STOP = "NO_STOP_ORDER_UNKNOWN"
+
+
+@pytest.mark.parametrize("code", [f"{NO_STOP}_T1", f"{NO_STOP}_T12", NO_STOP])
+@pytest.mark.parametrize("where", ["ledger", "serve", "job"])
+def test_a_page_of_a_held_position_with_no_stop_fails_r1_and_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, where: str
+) -> None:
+    """Wanted: R1 asks that every fill had its stop resting; this page says a held one had none and an order's outcome
+    was unknown. Today nothing reads it and the night passes. It is a page, not a latch: no disarm is claimed."""
+    exit_code, doc = night(tmp_path, monkeypatch, evidence={**CLEAN, **paged(code, where)})
+    assert doc["checks"]["R1"] == "FAIL"
+    assert (exit_code, doc["verdict"], doc.get("disarm")) == (1, "fail", None)
+
+
+def test_a_no_stop_page_with_no_readable_time_counts_against_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wanted: as a standing latch's page whose time cannot be read."""
+    row = {**sent(f"{NO_STOP}_T1"), "ts": None}
+    exit_code, doc = night(tmp_path, monkeypatch, evidence={**CLEAN, "deliveries": {"serve": [row], "job": None}})
+    assert (exit_code, doc["verdict"], doc["checks"]["R1"]) == (1, "fail", "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("code", "ts"),
+    [
+        pytest.param(f"{NO_STOP}_T1", BEFORE_SPAN, id="the previous session's page"),
+        pytest.param("NO_STOP_ORDER_UNKNOWN_SETTLED", IN_SPAN, id="another code that starts like it"),
+    ],
+)
+def test_a_page_that_is_not_this_nights_no_stop_page_leaves_the_night_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, ts: str
+) -> None:
+    """The control: the span decides whose page it is, and the code is read whole."""
+    exit_code, doc = night(tmp_path, monkeypatch, evidence={**CLEAN, **paged(code, "serve", ts=ts)})
+    assert (exit_code, doc["verdict"], doc["checks"]["R1"]) == (0, "pass", "PASS")
