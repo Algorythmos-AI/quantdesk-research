@@ -16,6 +16,7 @@ import pytest
 
 from quantdesk_research.rehearsal import armed_job
 from tests import test_armed_job as T
+from tests.test_rehearsal import lab_entry, line
 
 R = Path(T.__file__).resolve().parents[1]
 CLEAN = T.EVIDENCE_CLEAN
@@ -86,6 +87,16 @@ def eod(**over: Any) -> dict[str, Any]:
     return {**CLEAN, "eod": {**CLEAN["eod"], **over}}
 
 
+BAR2 = "11:10"
+
+
+def quote(reason: str, **fields: Any) -> dict[str, Any]:
+    """A second key the paper desk entered and the clone refused at the chain for its contract's quote, as staged."""
+    miss = {"reason": reason, **fields}
+    sig = {"setup": "s1", "side": "call", "gates": {}, "failed": ["contract"], "why": {}, "reason": reason}
+    return {"refused": {**sig, "contract_miss": miss}}
+
+
 LOSS: dict[str, Any] = {"control": [T.ARM, LATCH], "orders": refusal("LATCH_DAY", "2026-12-23T19:59:00Z")}
 NIGHTS: dict[str, dict[str, Any]] = {
     "armed by hand": {},
@@ -115,6 +126,13 @@ NIGHTS: dict[str, dict[str, Any]] = {
     "armed by the system with no grant": {"audit": [AUTO_ARM]},
     "armed by the system and taken back": {"audit": [GRANT, AUTO_ARM, WITHDRAWN]},
     "armed by the system, never journaled": {"audit": [GRANT, AUTO_ARM], "control": [], "orders": []},
+    "a stale quote, refused as stale": quote("stale-quote", codes=["QUOTE_STALE"], age_s=45.0),
+    "a stale quote, refused as not usable": quote("quote-not-usable", codes=["QUOTE_STALE"], age_s=45.0),
+    "a stale quote at the last look, refused as not usable": quote(
+        "quote-not-usable", codes=["QUOTE_STALE"], age_s=5.3, halted=False
+    ),
+    "a stale and locked quote": quote("quote-not-usable", codes=["QUOTE_STALE", "QUOTE_LOCKED"], age_s=45.0),
+    "a quote refused with no code": quote("quote-not-usable"),
 }
 # The first 32 digits of the sha256 of the result file each night had before the rules of the automatic nights existed (commit df59030): written
 # by that commit's own code from these same rows, never by the code under test.
@@ -137,6 +155,13 @@ BEFORE: dict[str, str] = {
     "armed by the system with no grant": "d550b2a119ffa3cc06b3e042ce10eb59",
     "armed by the system and taken back": "d550b2a119ffa3cc06b3e042ce10eb59",
     "armed by the system, never journaled": "eb3c08eb4017bd0877f09d7e1b23db5a",
+    # these five by the code of `integration` at d4b54a5, which gives every digest above too: df59030 already read a stale
+    # `quote-not-usable` more mildly
+    "a stale quote, refused as stale": "d61de1625e3845bb40c6070f14d98c93",
+    "a stale quote, refused as not usable": "7ed5dfd0350c1bafca2232b70e5dd5f4",
+    "a stale quote at the last look, refused as not usable": "7ed5dfd0350c1bafca2232b70e5dd5f4",
+    "a stale and locked quote": "7ed5dfd0350c1bafca2232b70e5dd5f4",
+    "a quote refused with no code": "7ed5dfd0350c1bafca2232b70e5dd5f4",
 }
 
 
@@ -155,7 +180,17 @@ def as_0004(b: bytes) -> bytes:
 def written(tmp: Path, mp: pytest.MonkeyPatch, name: str, day: str | None) -> bytes:
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
-    T.stage(tmp / "in", **{"orders": T.protected_day(), "evidence": CLEAN, **NIGHTS[name]})
+    night = {"orders": T.protected_day(), "evidence": CLEAN, **NIGHTS[name]}
+    sig = night.pop("refused", None)
+    base = T.stage(tmp / "in", **night)
+    if sig is not None:
+        more = {"lab.jsonl": lab_entry(BAR2), "clone-decisions.jsonl": line(BAR2, [sig], action="signal-refused")}
+        manifest = json.loads((base / "manifest.json").read_text())
+        for file, row in more.items():
+            with (base / file).open("a") as f:
+                f.write(json.dumps(row) + "\n")
+            manifest["counts"][file] += 1
+        (base / "manifest.json").write_text(json.dumps(manifest) + "\n")
     T.go(tmp, dated(T.registry(tmp, R), day))
     return (tmp / "out" / "armed" / "options_clone" / f"{DAY}.json").read_bytes()
 
