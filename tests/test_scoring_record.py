@@ -451,7 +451,7 @@ def test_when_the_owner_says_true_the_order_that_filled_decides(
 
 
 IN_TIME, LATE = '"2026-12-28T09:29:59-05:00"', '"2026-12-28T09:30:00-05:00"'
-NO_TIME = ["null", '"soon"', '"2026-12-27"', '"2026-12-27T18:00:00"', "true"]
+NO_TIME = ["2026-12-27 18:00:00", "null", '"soon"', '"2026-12-27"', '"2026-12-27T18:00:00"', "true"]
 
 
 def race_on_monday(tmp: Path, mp: pytest.MonkeyPatch, at: str, day: dt.date = MONDAY) -> tuple[int, dict[str, Any]]:
@@ -462,12 +462,13 @@ def race_on_monday(tmp: Path, mp: pytest.MonkeyPatch, at: str, day: dt.date = MO
     return code, doc
 
 
-def test_values_fixed_before_the_open_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    code, doc = race_on_monday(tmp_path, monkeypatch, IN_TIME)
+@pytest.mark.parametrize("at", [IN_TIME, IN_TIME.strip('"')], ids=["quoted", "bare"])
+def test_values_fixed_before_the_open_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str) -> None:
+    code, doc = race_on_monday(tmp_path, monkeypatch, at)
     assert (code, doc["verdict"], "owner_values" in doc) == (0, "pass", False)
 
 
-@pytest.mark.parametrize("at", [LATE, '"2027-01-04T08:00:00-05:00"', *NO_TIME])
+@pytest.mark.parametrize("at", [LATE, LATE.strip('"'), '"2027-01-04T08:00:00-05:00"', *NO_TIME])
 def test_a_session_already_held_when_he_accepts_is_scored_with_the_strict_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
 ) -> None:
