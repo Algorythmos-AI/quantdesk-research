@@ -348,6 +348,25 @@ def test_a_reason_that_is_no_word_is_never_a_pass(
     assert code != 0 and notes == []
 
 
+def test_the_words_a_note_repeats_are_the_records_own_ten(repo_root: Path) -> None:
+    """The rules of the clone's `decide.exit_reason`, in the record's list of them."""
+    names = [
+        "flatten",
+        "day-loss",
+        "blind",
+        "stock-feed-stalled",
+        "chart",
+        "breakeven",
+        "premium",
+        "time",
+        "next-level",
+        "target",
+    ]
+    assert set(names) == armed.EXIT_RULES
+    text = " ".join((repo_root / "registry/records/experiments/QD-EXP-0004.md").read_text().split())
+    assert "in its registered order (" + ", ".join(f"`{n}`" for n in names) + ")" in text
+
+
 def test_a_word_the_record_does_not_name_is_not_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The report prints a reason of the record's list by name, any other as one that is not in it."""
     got = scored(tmp_path, monkeypatch, RACE, "zzz 123", "premium")

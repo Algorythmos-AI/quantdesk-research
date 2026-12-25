@@ -590,8 +590,8 @@ def closed_by_the_stop(orders: Sequence[Mapping[str, Any]], intent: str) -> Mapp
     """The fill that closed the entry `intent` when the stop resting at the broker sold all of it, else None. Of the
     entry's closing legs only one protect leg may show a fill, and it sold exactly what the entry legs bought, by the
     running counts (`qty_filled`) of their rows. Any doubt is None: an order of the night that is not ours to read
-    (`order_not_ours`), a count that is no whole number of at least 0, a fill with no count, a fill of any kind on an
-    exit or flatten leg or on a second protect leg, or a last fill that is not the leg's highest count."""
+    (`order_not_ours`), a fill of any kind (`_shows_fill`) whose count is no whole number of at least 1, one on an exit
+    or flatten leg or on a second protect leg, or a last fill that is not the leg's highest count."""
     if any(order_not_ours(o) for o in orders):
         return None
     held: dict[str, dict[str, int]] = {"e": {}, "p": {}, "x": {}, "f": {}}
@@ -600,20 +600,18 @@ def closed_by_the_stop(orders: Sequence[Mapping[str, Any]], intent: str) -> Mapp
         leg, count = _leg_of(o), _number(o.get("qty_filled"))
         if o.get("intent_id") != intent or not leg:
             continue
-        if (count is None and o.get("qty_filled") is not None) or (count is not None and count < 0):
-            return None
         fill = o.get("event") in ("fill", "partial_fill")
         if not fill and not _shows_fill(o):
             continue
-        if not count:
+        if count is None or count < 1:
             return None
         cid = str(o.get("client_order_id"))
         held[leg][cid] = max(held[leg].get(cid, 0), count)
         if fill and leg == "p":
             last = o
-    if last is None or held["x"] or held["f"] or len(held["p"]) != 1:
+    if last is None or held["x"] or held["f"]:
         return None
-    sold = sum(held["p"].values())
+    sold = sum(held["p"].values())  # of two legs that sold, neither one's count is the sum
     return last if last.get("qty_filled") == sold == sum(held["e"].values()) else None
 
 
