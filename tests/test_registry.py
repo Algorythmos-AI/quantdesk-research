@@ -520,9 +520,6 @@ def with_fifth(
 def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp_path: Path) -> None:
     assert with_fifth(tmp_path / "proposed") == []
     assert with_fifth(tmp_path / "accepted", "ACCEPTED", over=SET) == []
-    assert (
-        with_fifth(tmp_path / "same", over={"first_session": '"2026-12-23"'}) == []
-    )  # QD-EXP-0004's own first session
     assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
         "bad-accepted-at",
         "bad-paper-figures-sha256",
@@ -541,6 +538,10 @@ def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp
         ({"first_session": "12"}, "bad-first-session"),
         ({"first_session": "true"}, "bad-first-session"),
         ({"first_session": "2026-12-28 09:00:00"}, "bad-first-session"),  # a time, not a day
+        ({"first_session": '"2026-12-23"'}, "bad-first-session"),  # QD-EXP-0004's own first session
+        ({"first_session": '"2026-12-24"'}, "bad-first-session"),
+        ({"first_session": '"2026-12-29"'}, "bad-first-session"),  # Monday would go back to QD-EXP-0004
+        ({"first_session": '"2027-12-28"'}, "bad-first-session"),
         ({"first_session": '"2026-12-22"'}, "bad-first-session"),  # before the record it supersedes began
         ({"supersedes": None}, "bad-supersedes"),
         ({"supersedes": "null"}, "bad-supersedes"),
