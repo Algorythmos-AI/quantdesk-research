@@ -1044,6 +1044,7 @@ NOT_OURS = [
     pytest.param({**REFUSAL, "broker_filled_at": "2026-12-23T18:00:00Z"}, id="a refusal with a fill's time"),
     pytest.param({**REFUSAL, "broker_order_id": "b-9"}, id="a refusal with the broker's id"),
     pytest.param({**REFUSAL, "qty": 1}, id="a refusal with an order's quantity"),
+    pytest.param({**REFUSAL, "order_type": "limit"}, id="a refusal with an order's type"),
     pytest.param({**REFUSAL, "client_order_id": False}, id="a refusal whose id is no word"),
 ]
 
@@ -1084,6 +1085,11 @@ def test_an_entry_row_whose_event_is_no_word_leaves_the_first_night_unjudged() -
     assert armed.over_one_contract([*ordered(1), row]) == ([], False)
 
 
+def test_only_a_sent_row_and_an_answer_need_an_order_id() -> None:
+    rows = {e: {**REFUSAL, "event": e} for e in ("sent", *armed.ANSWERS, *armed.OTHER_EVENTS)}
+    assert {e for e, row in rows.items() if armed.order_not_ours(row)} == {"sent", *armed.ANSWERS} - {"rejected"}
+
+
 # ---- the end of day against the night's own fills ----------------------------------------------------------------------
 
 
@@ -1122,6 +1128,11 @@ def test_an_end_of_day_that_says_nothing_wrong_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flat: dict[str, Any]
 ) -> None:
     ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], **flat}}
+    assert judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], evidence=ev) == (0, "pass", None)
+
+
+def test_an_end_of_day_run_at_the_close_itself_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ev = {**A.CLEAN, "eod": {**A.CLEAN["eod"], "ran_at": "2026-12-23T21:00:00Z"}}
     assert judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], evidence=ev) == (0, "pass", None)
 
 
