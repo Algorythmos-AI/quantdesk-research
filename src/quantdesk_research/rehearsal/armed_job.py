@@ -47,6 +47,8 @@ from quantdesk_research.rehearsal.armed import (
     exit_bar,
     exit_status,
     explained_at,
+    first_night,
+    first_night_capped,
     gate,
     in_span,
     is_automatic,
@@ -54,7 +56,6 @@ from quantdesk_research.rehearsal.armed import (
     latch_loss,
     new_rules_on,
     of_day,
-    one_contract_night,
     over_one_contract,
     owner_disarmed_before,
     r6,
@@ -429,11 +430,17 @@ def score(
     if earlier:
         doubts.append("earlier_arm_in_force")
     # The first automatic night is one contract and one entry (the owner's limit): more of either fails the session.
+    # An automatic night that nothing readable places before or after the first one is not judged. Where the mark is
+    # staged but not readable the limit is read as in force, as the order service itself reads such a mark.
     over: list[str] = []
-    if any(granted != "no" for _, granted in automatic) and one_contract_night(_evidence(base), orders, span[1]):
-        over, readable = over_one_contract(orders)
-        if not readable:
-            doubts.append("first_night_quantity")
+    if any(granted != "no" for _, granted in automatic):
+        mark = first_night(_evidence(base), span[1])
+        if mark in ("missing", "unreadable"):
+            doubts.append("first_night_mark")
+        if mark in ("first", "unreadable") or first_night_capped(orders):
+            over, readable = over_one_contract(orders)
+            if not readable:
+                doubts.append("first_night_quantity")
     if armed == "none" and (audit is None or before or unknown_actor or doubts):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}

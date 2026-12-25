@@ -292,8 +292,8 @@ def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool
     """Whether a page of a standing latch (`fault_latch`) was sent in the session's span, or after its close up to its
     own end-of-day run (`eod.ran_at`; with no such time on the session's New York day after the close, up to that
     day's end). The latch tripped then, whatever the journal holds, so the session is a fault with no disarm row too.
-    The next session's span starts at this close and the staged rows do not say when this run was, so there such a page
-    counts as well: it is never left out of both."""
+    Such a page counts for the next session as well, whose span starts at this close: the disarm that comes with it
+    already counts there (rule 2), and the page must not be lost for its own night."""
     start, close = span
     midnight = dt.datetime.combine(close.astimezone(NY).date() + dt.timedelta(days=1), dt.time(0), NY)
     eod = evidence.get("eod") if isinstance(evidence, Mapping) else None
@@ -488,20 +488,26 @@ def _names_no_account(row: Mapping[str, Any]) -> bool:
 FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
 
 
-def one_contract_night(
-    evidence: Mapping[str, Any] | None, orders: Sequence[Mapping[str, Any]], close: dt.datetime
-) -> bool:
-    """Whether an automatic night is the first one, of one contract and one entry. The order service's own mark says so
-    when it is staged (`auto_first_night`: its `state` and `ts`): not `passed`, null or not readable, or `passed` only
-    after this session's close (its own end-of-day run writes that). So does an entry refused that day under
-    `FIRST_NIGHT_CAP`. With neither staged nothing says which night it is: False."""
-    if any(o.get("event") == "rejected" and FIRST_NIGHT_CAP in _codes_of(o) for o in orders):
-        return True
+def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
+    """What the order service's own mark of the first automatic night (`auto_first_night`: its `state` and `ts`) says
+    of a session that closed at `close`: `first` (state `pending`; staged as null, the order service has no such file
+    yet; or `passed` only after this close, which this session's own end-of-day run writes), `passed` (before it),
+    `unreadable` (staged, and none of these) or `missing` (not staged)."""
     if not isinstance(evidence, Mapping) or "auto_first_night" not in evidence:
-        return False
+        return "missing"
     mark = evidence["auto_first_night"]
+    if mark is None or (isinstance(mark, Mapping) and mark.get("state") == "pending"):
+        return "first"
     passed = _utc(mark.get("ts")) if isinstance(mark, Mapping) and mark.get("state") == "passed" else None
-    return passed is None or passed > close
+    if passed is None:
+        return "unreadable"
+    return "first" if passed > close else "passed"
+
+
+def first_night_capped(orders: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether an entry was refused that day under `FIRST_NIGHT_CAP`: the order service held it to the first night's
+    limit, whatever its mark says."""
+    return any(o.get("event") == "rejected" and FIRST_NIGHT_CAP in _codes_of(o) for o in orders)
 
 
 def _codes_of(o: Mapping[str, Any]) -> list[Any]:
@@ -511,25 +517,30 @@ def _codes_of(o: Mapping[str, Any]) -> list[Any]:
 
 def over_one_contract(orders: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
     """What the clone's entries of the day hold beyond one contract and one entry, and whether their quantity can be
-    read. An entry is an intent whose entry leg was sent, filled or not. Its contracts are the most its leg shows: the
-    ordered quantity (`qty` of the `sent` row, where staged) or the filled one (`qty_filled`, a running count of the
-    leg). A fill with no readable count makes the second value False."""
+    read. An entry is an intent whose entry leg was sent, filled or not. More than one contract is an order for more
+    (`qty` of a `sent` row) or more filled over all the entry legs (`qty_filled`, a running count of its leg). The
+    second value is False when an entry leg has no `sent` row with a `qty` of at least one, or a fill no count."""
     entries: set[str] = set()
-    most: dict[str, int] = {}
+    ordered: dict[str, int] = {}
+    filled: dict[str, int] = {}
     readable = True
     for o in orders:
-        if _leg_of(o) != "e" or o.get("engine") not in (None, CLONE) or o.get("event") not in {"sent", *ANSWERS}:
+        event = o.get("event")
+        if _leg_of(o) != "e" or o.get("engine") not in (None, CLONE) or event not in {"sent", *ANSWERS}:
             continue
         entries.add(str(o.get("intent_id")))
-        counts = [_number(o.get("qty_filled")), _number(o.get("qty"))]
-        readable = readable and not (
-            (o.get("event") in ("fill", "partial_fill") and counts[0] is None)
-            or (o.get("qty") is not None and counts[1] is None)
-        )
         leg = str(o.get("client_order_id"))
-        most[leg] = max(most.get(leg, 0), *(n or 0 for n in counts))
-    over = ["more_than_one_contract"] if sum(most.values()) > 1 else []
-    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable
+        ordered.setdefault(leg, 0)
+        n = _number(o.get("qty") if event == "sent" else o.get("qty_filled"))
+        if event == "sent":
+            readable = readable and n is not None and n > 0
+            ordered[leg] = max(ordered[leg], n or 0)
+        else:
+            readable = readable and not (event in ("fill", "partial_fill") and n is None)
+            filled[leg] = max(filled.get(leg, 0), n or 0)
+    more = max(ordered.values(), default=0) > 1 or sum(filled.values()) > 1
+    over = ["more_than_one_contract"] if more else []
+    return over + (["more_than_one_entry"] if len(entries) > 1 else []), readable and 0 not in ordered.values()
 
 
 def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:
