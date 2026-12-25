@@ -814,13 +814,23 @@ def test_a_page_of_another_session_or_with_a_code_leaves_the_night_judged(
     assert judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], evidence=paged(row)) == (0, "pass", None)
 
 
+LOST = {**ledger(None, IN_SPAN, "lost"), "outcome": "lost"}
+
+
 def test_a_lost_page_has_no_code_by_design_and_fails_r5_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control: the order service writes a lost page with a null code, which page it was being unknown."""
-    lost = {**ledger(None, IN_SPAN, "lost"), "outcome": "lost"}
-    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=paged(lost))
-    assert (code, doc["verdict"], doc["checks"]["R5"], doc.get("unjudged")) == (1, "fail", "FAIL", None)
+    code, doc = A.night(tmp_path, monkeypatch, audit=[GRANT, *TONIGHT], evidence=paged(LOST))
+    assert (code, doc["verdict"], doc["checks"]["R5"], doc["unjudged"]) == (1, "fail", "FAIL", ["unread_page"])
+
+
+def test_a_lost_page_where_r5_does_not_look_leaves_the_night_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5 reads lost pages in the ledger only: one among the deliveries is stepped over by nobody."""
+    got = judged(tmp_path, monkeypatch, [GRANT, *TONIGHT], evidence=paged(LOST, where="serve"))
+    assert got == (3, "insufficient", "unread_page")
 
 
 def test_a_latch_page_with_no_time_still_fails_beside_a_page_that_cannot_be_read(
