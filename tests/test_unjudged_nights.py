@@ -186,6 +186,17 @@ def test_a_word_that_takes_back_an_arming_not_staged_leaves_the_night_unjudged(
     assert got == (3, "insufficient", "withdrawn_arm_not_staged")
 
 
+@pytest.mark.parametrize("row", [{**A.WITHDRAWN, "arm_seq": 99}, A.without(A.WITHDRAWN, "arm_seq")])
+@pytest.mark.parametrize("staged", [[], [A.without(ARM, "seq")]], ids=["no arm", "another day's, with no number"])
+def test_such_a_word_on_a_night_armed_by_hand_leaves_it_unjudged_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], staged: list[Any]
+) -> None:
+    """Wanted: whatever it took back is not among the rows: it is never stepped over."""
+    earlier = [{**r, "ts": "2026-12-22T14:00:00.4Z", "issued_at": "2026-12-22T14:00:00Z"} for r in staged]
+    got = judged(tmp_path, monkeypatch, [GRANT, *earlier, OWNER_ARM, row])
+    assert got == (3, "insufficient", "withdrawn_arm_not_staged")
+
+
 def test_tonights_own_withdrawal_still_fails_beside_one_that_names_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -379,58 +379,88 @@ def known_actor(row: Any) -> bool:
     return kind in ("owner", "execution") or (kind == AUTO_ACTOR and _action(row) in {"arm", *AUTO_ROWS})
 
 
-def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
-    """Whether the automatic arm row `arm` was made under the owner's standing grant in force at that time. All of:
-    the arm is for paper and names a grant by its row number (`grant_seq`); exactly one staged row carries that number
-    (`seq`), and it is a `standing_grant` the owner's route wrote, for paper, before the arm; and from that grant to
-    the arm no other row ends it (`GRANT_ENDS`: a newer grant, a revoke, a disarm, a kill or a cleared kill, whatever
-    its actor). A row that cannot be read counts against the arm."""
+# The api writes an automatic arm's `issued_at` as its row's own time cut to the second: further apart than this, the
+# two do not speak of one moment.
+TIMES_AGREE = dt.timedelta(seconds=5)
+
+
+def under_grant(audit: Sequence[Any], arm: Mapping[str, Any]) -> str:
+    """Whether the automatic arm row `arm` was made under the owner's standing grant in force at that time: `yes`,
+    `no`, or `unclear`. `yes` needs all of: the arm is for paper and names a grant by its row number (`grant_seq`);
+    exactly one staged row carries that number (`seq`), and it is a `standing_grant` the owner's route wrote, for
+    paper; the arm's two times (`issued_at` and the row's own `ts`) agree within `TIMES_AGREE` and both lie after the
+    grant; and from that grant to the arm no other row ends it (`GRANT_ENDS`: a newer grant, a revoke, a disarm, a
+    kill or a cleared kill, whatever its actor; one whose time cannot be read counts against the arm). `unclear` only
+    when nothing but the arm's own times is in doubt: `issued_at` missing or not a time, the two apart, or the grant
+    between them. A grant that both times lie before, or one ended before both, is `no`."""
     at, named = _utc(arm.get("ts")), _number(arm.get("grant_seq"))
     if at is None or named is None or arm.get("env") != "paper":
-        return False
+        return "no"
     rows = [r for r in audit if isinstance(r, Mapping)]
     grants = [r for r in rows if _number(r.get("seq")) == named]
     if len(grants) != 1:
-        return False
+        return "no"
     g = grants[0]
     since = _utc(g.get("ts"))
-    if g.get("action") != GRANT or g.get("actor_kind") != "owner" or g.get("env") != "paper":
-        return False
-    if since is None or not since < at:
-        return False
+    if g.get("action") != GRANT or g.get("actor_kind") != "owner" or g.get("env") != "paper" or since is None:
+        return "no"
+    issued = _utc(arm.get("issued_at"))
+    first, last = (at, at) if issued is None else (min(at, issued), max(at, issued))
+    if last <= since:
+        return "no"
+    clear = issued is not None and last - first <= TIMES_AGREE and since < first
+    until = at if clear else first
     for r in rows:
         if r is g or _action(r) not in GRANT_ENDS:
             continue
         t = _utc(r.get("ts"))
-        if t is None or since <= t <= at:
-            return False
-    return True
+        if t is None or since <= t <= until:
+            return "no"
+    return "yes" if clear else "unclear"
 
 
-def taken_back(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
-    """Whether the api took the automatic arm row `arm` back: an `auto_withdrawn` row names it, or the order service's
-    report of its take (`arm_taken`) does not say `taken: true`. Such a row names its arming by the arm row's number
-    (`arm_seq` against the arm's `seq`); where either number is not staged the row cannot be told from one about this
-    arming, and counts against it."""
+def of_day(row: Mapping[str, Any], day: dt.date) -> bool:
+    """Whether a row of the automatic arming is of the session's own New York day, by its time or, for an arm, by its
+    `issued_at` (an arm that names two days is judged on both). Only such rows are judged; the grant may be older."""
+    times = (_utc(row.get("ts")), _utc(row.get("issued_at")) if row.get("action") == "arm" else None)
+    return any(t is not None and t.astimezone(NY).date() == day for t in times)
+
+
+def _takes_back(row: Any) -> bool:
+    """Whether an audit row takes an automatic arming back: the api's withdrawal, or the order service's report of its
+    take (`arm_taken`) that does not say `taken: true`."""
+    a = _action(row)
+    return a == "auto_withdrawn" or (a == "arm_taken" and row.get("taken") is not True)
+
+
+def taken_back(audit: Sequence[Any], arm: Mapping[str, Any], day: dt.date) -> bool:
+    """Whether the api took the automatic arm row `arm` of `day` back: a row that takes one back (`_takes_back`) names
+    it by the arm row's number (`arm_seq` against the arm's `seq`). Where either number is not staged the row cannot be
+    told from one about this arming, and one of the same day counts against it."""
     own = _number(arm.get("seq"))
     for r in audit:
-        if not isinstance(r, Mapping):
-            continue
-        action = r.get("action")
-        if action == "auto_withdrawn" or (action == "arm_taken" and r.get("taken") is not True):
+        if _takes_back(r):
             named = _number(r.get("arm_seq"))
-            if own is None or named is None or named == own:
+            if named == own if own is not None and named is not None else of_day(r, day):
                 return True
     return False
 
 
-def unjudged(audit: Sequence[Any]) -> list[str]:
+def unjudged(audit: Sequence[Any], day: dt.date) -> list[str]:
     """Why a night from `automatic_from` on cannot be judged from its audit rows, whoever armed it: it is then at best
     `insufficient`, never `pass` and never `not_armed`; what is known to be wrong still fails it.
-    `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`)."""
+    `unknown_action`: a row whose action is missing or not one the api writes (`KNOWN_ACTIONS`).
+    `arm_times`: an automatic arm of the day whose own two times are missing or contradict (`under_grant`).
+    `withdrawn_arm_not_staged`: a row of the day that takes back an arming that no staged automatic arm
+    is known to be, by its number."""
     out = []
     if any(_action(r) is None for r in audit):
         out.append("unknown_action")
+    if any(is_automatic(r) and of_day(r, day) and under_grant(audit, r) == "unclear" for r in audit):
+        out.append("arm_times")
+    arms = {_number(r.get("seq")) for r in audit if is_automatic(r)} - {None}
+    if any(_takes_back(r) and of_day(r, day) and _number(r.get("arm_seq")) not in arms for r in audit):
+        out.append("withdrawn_arm_not_staged")
     return out
 
 

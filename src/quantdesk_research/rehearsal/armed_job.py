@@ -53,6 +53,7 @@ from quantdesk_research.rehearsal.armed import (
     known_actor,
     latch_loss,
     new_rules_on,
+    of_day,
     owner_disarmed_before,
     r6,
     refusal_status,
@@ -378,11 +379,14 @@ def score(
     # insufficient. An arm the api made by itself counts exactly as the owner's own when it was made under his
     # standing grant in force at that time (`under_grant`) and the api did not take it back (`taken_back`); one made
     # without that grant, or taken back, is no arming and fails the session, journaled or not. Before `automatic_from`
-    # an automatic arm is no owner's arm and its actor is one nobody knows.
-    matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span, amended=amended)
-    automatic = [r for r in audit or [] if amended and is_automatic(r)]
-    no_grant = any(not under_grant(audit or [], r) for r in automatic)
-    withdrawn = any(under_grant(audit or [], r) and taken_back(audit or [], r) for r in automatic)
+    # an automatic arm is no owner's arm and its actor is one nobody knows. Only the automatic rows of the session's own
+    # New York day are judged (`of_day`): the span can hold another day's, a half day's among them.
+    matched, unmatched, not_owner, before, earlier = _arms_taken(audit, control, day, span, amended=amended)
+    automatic = [
+        (r, under_grant(audit or [], r)) for r in audit or [] if amended and is_automatic(r) and of_day(r, day)
+    ]
+    no_grant = any(granted == "no" for _, granted in automatic)
+    withdrawn = any(granted != "no" and taken_back(audit or [], r, day) for r, granted in automatic)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
     # api's audit rows, so a day the owner disarmed inside the window reads `partial` (it is never a fault).
     # Every api disarm row cuts the arming, whatever its actor (rule 2). One by execution's key is execution's own
@@ -419,7 +423,9 @@ def score(
         )
     except ArmedError as e:
         raise JobRefused(A_ERROR, str(e)) from None
-    doubts = unjudged(audit) if amended and audit is not None else []  # each makes the night at best insufficient
+    doubts = unjudged(audit, day) if amended and audit is not None else []  # each: at best insufficient
+    if earlier:
+        doubts.append("earlier_arm_in_force")
     if armed == "none" and (audit is None or before or unknown_actor or doubts):
         armed = "unknown"  # no owner's arm can be read (or one before the span): never not_armed, at best insufficient
     doc: dict[str, Any] = {"experiment": EXPERIMENT, "day": day.isoformat(), "armed": armed}
@@ -653,7 +659,7 @@ def _ny_hhmm(o: Mapping[str, Any]) -> str:
 
 def _arms_taken(
     audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date, span: Span, *, amended: bool
-) -> tuple[list[Any], bool, bool, bool]:
+) -> tuple[list[Any], bool, bool, bool, bool]:
     """The journal's paper arms that are the owner's, and whether an owner arm went untaken. The api writes an arm's
     `issued_at` as its now to the second (api control.py) and execution journals the record unchanged (gateway), while
     the audit row's own time has microseconds: so each owner arm row is matched by a journal arm under `env: paper`
@@ -669,9 +675,14 @@ def _arms_taken(
     `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`.
     From `automatic_from` on (`amended`) an arm row of the api's automatic actor is read as an owner arm row is, in
     every sentence above, when it was made under the owner's standing grant in force at that time and the api did not
-    take it back; any other one is no owner's row."""
+    take it back; any other one is no owner's row. Two exceptions, neither of which can arm a night by itself:
+    - one whose own times are missing or contradict (`under_grant` is `unclear`): it is never untaken, and where no
+      journal arm has its `issued_at` it accounts for one journal arm of the span no row matches (the caller makes the
+      session at best `insufficient`);
+    - one of another New York day than the session's: its journal arm is set aside. The fifth value: such an arm is
+      still in force at `first_entry`, so the caller makes the session at best `insufficient`."""
     if audit is None:
-        return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False, False
+        return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False, False, False
     cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
     arms: list[tuple[dt.datetime, Any]] = []
     for r in control:
@@ -680,6 +691,8 @@ def _arms_taken(
             if t is not None:
                 arms.append((t, r))
     taken: set[int] = set()
+    aside: set[int] = set()  # the journal arms of another day's automatic arms
+    loose = 0  # automatic arms whose times are in doubt and that no journal arm matches
     unmatched = False
     for r in audit:
         t = _ts(r.get("ts")) if isinstance(r, Mapping) else None
@@ -687,8 +700,12 @@ def _arms_taken(
             raise JobRefused(A_ERROR, "the api's audit rows cannot be read")
         if r.get("action") != "arm":
             continue
-        granted = amended and is_automatic(r) and under_grant(audit, r) and not taken_back(audit, r)
-        if r.get("actor_kind") != "owner" and not granted:
+        granted = under_grant(audit, r) if amended and is_automatic(r) else "no"
+        other_day = granted != "no" and not of_day(r, day)
+        if r.get("actor_kind") != "owner" and (granted == "no" or (not other_day and taken_back(audit, r, day))):
+            continue
+        if granted == "unclear" and _ts(r.get("issued_at")) is None:
+            loose += 1
             continue
         if "issued_at" in r:
             issued = _ts(r.get("issued_at"))
@@ -700,14 +717,24 @@ def _arms_taken(
         i = next((n for n, (at, _) in enumerate(arms) if paper and n not in taken and at == issued), None)
         if i is not None:
             taken.add(i)
-        elif t <= cutoff:  # staged from the previous session's close: an arm the evening before counts too
+            if other_day:
+                aside.add(i)
+        elif granted == "unclear":
+            loose += 1
+        elif (
+            not other_day and t <= cutoff
+        ):  # staged from the previous session's close: an arm the evening before counts too
             unmatched = True
-    not_owner = any(n not in taken and in_span(at, span) for n, (at, _) in enumerate(arms))
+    not_owner = sum(n not in taken and in_span(at, span) for n, (at, _) in enumerate(arms)) > loose
     start = dt.datetime.combine(day, FIRST_ENTRY, NY)
+    ends = [_ts(arms[n][1].get("expires_at")) for n in aside]
+    if None in ends:
+        raise JobRefused(A_ERROR, "execution's control records cannot be read")
+    earlier = any(end is not None and end > start for end in ends)
     before = any(
         n not in taken and at <= span[0] and (_ts(r.get("expires_at")) or at) > start for n, (at, r) in enumerate(arms)
     )
-    return [arms[n][1] for n in sorted(taken)], unmatched, not_owner, before
+    return [arms[n][1] for n in sorted(taken - aside)], unmatched, not_owner, before, earlier
 
 
 def _in_order(staged: Path, results: Path, day: dt.date, records: Sequence[Any]) -> None:
