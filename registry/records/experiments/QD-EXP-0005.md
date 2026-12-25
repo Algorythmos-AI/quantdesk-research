@@ -168,8 +168,14 @@ apply it.
 
 ## Verdict, stop rule and power
 
-As in QD-EXP-0004. This is **rehearsal evidence only**: no session here counts toward a live evidence gate, and no
-criterion was made milder than QD-EXP-0004's, except as rule 14 says if the owner so chooses.
+As in QD-EXP-0004. This is **rehearsal evidence only**: no session here counts toward a live evidence gate.
+
+Four things can give a better verdict here than under QD-EXP-0004. Everything else is the same or stricter.
+
+- An automatic arming under the owner's yes counts as his (rule 2).
+- The refusal of a second entry on the first automatic night is explained, once QD-DEC-0007 is ACCEPTED (rule 8).
+- A kill or another known row after the owner's own disarm does not hide that disarm (rule 12).
+- A stop that sold decides the exit, only if the owner sets it so (rule 14).
 
 The paper window of QD-EXP-0004 rule 4 stays open and still starts where it did. From this record's acceptance its end
 is this record's `live_from`. While this record is not accepted, nothing in it can end the window.
