@@ -1056,7 +1056,7 @@ def test_a_signal_the_guard_refused_leaves_any_night_judged(
 
 
 @pytest.mark.parametrize("leg", ["p1", "x1", "f1"])
-@pytest.mark.parametrize("event", ["sent", "fill"])
+@pytest.mark.parametrize("event", ["sent", "fill", "protected", "cancel_requested"])
 def test_a_stop_or_an_exit_with_no_entry_of_its_own_leaves_the_first_night_unjudged(leg: str, event: str) -> None:
     """Wanted: what it sells was bought by nothing the night shows. Today it counts for nothing."""
     row = {**T.ev(event, 30, None, "2026-12-23T16:00:00Z"), "intent_id": SECOND, "client_order_id": f"{SECOND}-{leg}"}
