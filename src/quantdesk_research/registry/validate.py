@@ -235,6 +235,18 @@ def _live_from(rec: Record) -> list[Issue]:
     return []
 
 
+def _automatic_from(rec: Record) -> list[Issue]:
+    """`automatic_from` is the first session scored by the rules of the automatic nights: null (or not there yet)
+    until the owner accepts them, then a date from the record's first session on. The scorer refuses any other value."""
+    if rec.id != WINDOW_RECORD or rec.meta.get("automatic_from") is None:
+        return []
+    v = rec.meta["automatic_from"]
+    day, first = _date_of(v), _date_of(rec.meta.get("first_session"))
+    if isinstance(v, dt.datetime) or day is None or first is None or day < first:
+        return [Issue("bad-automatic-from", rec.id, "not a date from first_session on")]
+    return []
+
+
 def _r1_ceiling(rec: Record) -> list[Issue]:
     """`r1_protect_ceiling_s` is the owner's ceiling on a fill's seconds from its fill to its stop resting at the
     broker (R1): null until he sets it at acceptance, then a positive number, and never null on an ACCEPTED record.
@@ -319,6 +331,7 @@ def validate_repo(root: Path) -> list[Issue]:
         issues += _refusals(r)
         issues += _figures_hash(r)
         issues += _live_from(r)
+        issues += _automatic_from(r)
         issues += _r1_ceiling(r)
         if patterns is not None:
             text = yaml.safe_dump(r.meta, allow_unicode=True) + "\n" + r.body

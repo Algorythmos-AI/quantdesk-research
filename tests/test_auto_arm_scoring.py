@@ -18,6 +18,7 @@ import pytest
 from quantdesk_research.rehearsal import armed, armed_job
 from quantdesk_research.rehearsal.session import explanation
 from tests import test_armed_job as T
+from tests.test_automatic_from import dated
 from tests.test_rehearsal import gates, lab_entry, line, qd_signal, tail
 
 R = Path(T.__file__).resolve().parents[1]
@@ -27,11 +28,12 @@ STAGED_CHECKS = armed_job.robustness_staged  # R1 to R5 as the scorer itself rea
 
 def night(tmp: Path, mp: pytest.MonkeyPatch, **kw: Any) -> tuple[int, dict[str, Any]]:
     """One staged day scored with R1 to R5 read from the staged evidence (no check is replaced): the good day of
-    `test_armed_probes` unless `kw` says otherwise. Returns the command's exit code and the result it wrote."""
+    `test_armed_probes` unless `kw` says otherwise, on the first session of the rules of the automatic nights
+    (`automatic_from`). Returns the command's exit code and the result it wrote."""
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
     T.stage(tmp / "in", **{"orders": T.protected_day(), "evidence": CLEAN, **kw})
-    code = T.go(tmp, T.registry(tmp, R))
+    code = T.go(tmp, dated(T.registry(tmp, R)))
     return code, T.result(tmp)
 
 
@@ -608,9 +610,11 @@ def test_the_grants_rows_do_not_hide_the_owners_own_disarm() -> None:
     that is neither an arm nor a disarm makes the answer False."""
     own = {"action": "disarm", "ts": "2026-12-23T16:00:00.500000Z", "actor_kind": "owner", "reason": "OWNER"}
     t = dt.datetime(2026, 12, 23, 17, 0, tzinfo=dt.UTC)
-    assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN, own], t) is True
-    assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN], t) is False  # the arm is the latest word
-    assert armed.owner_disarmed_before([GRANT, own, {**ATTEMPT, "action": "some_new_action"}], t) is False
+    assert armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN, own], t, amended=True) is True
+    assert (
+        armed.owner_disarmed_before([GRANT, ATTEMPT, SEQ_ARM, TAKEN], t, amended=True) is False
+    )  # the arm is the latest word
+    assert armed.owner_disarmed_before([GRANT, own, {**ATTEMPT, "action": "some_new_action"}], t, amended=True) is False
 
 
 @pytest.mark.parametrize("action", ["kill", "kill_clear"])
@@ -621,8 +625,10 @@ def test_a_kill_row_does_not_hide_the_owners_own_disarm(action: str) -> None:
     own = {"action": "disarm", "ts": "2026-12-23T16:00:00.500000Z", "actor_kind": "owner", "reason": "OWNER"}
     kill = {"action": action, "ts": "2026-12-23T16:30:00.500000Z", "actor_kind": "owner", "reason": None}
     t = dt.datetime(2026, 12, 23, 17, 0, tzinfo=dt.UTC)
-    assert armed.owner_disarmed_before([SEQ_ARM, own, kill], t) is True
-    assert armed.owner_disarmed_before([SEQ_ARM, kill], t) is False  # a kill is no disarm: the arm is the latest word
+    assert armed.owner_disarmed_before([SEQ_ARM, own, kill], t, amended=True) is True
+    assert (
+        armed.owner_disarmed_before([SEQ_ARM, kill], t, amended=True) is False
+    )  # a kill is no disarm: the arm is the latest word
 
 
 def test_a_taken_night_staged_with_every_field_on_every_row_passes(

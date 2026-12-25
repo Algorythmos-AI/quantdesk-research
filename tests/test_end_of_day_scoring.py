@@ -14,6 +14,7 @@ import pytest
 
 from quantdesk_research.rehearsal import armed, armed_job
 from tests import test_armed_job as T
+from tests.test_automatic_from import dated
 
 R = Path(T.__file__).resolve().parents[1]
 CLEAN = T.EVIDENCE_CLEAN
@@ -35,7 +36,7 @@ def night(tmp: Path, mp: pytest.MonkeyPatch, **evidence: Any) -> tuple[int, str,
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
     T.stage(tmp / "in", orders=T.protected_day(), evidence={**CLEAN, **evidence})
-    code = T.go(tmp, T.registry(tmp, R))
+    code = T.go(tmp, dated(T.registry(tmp, R)))
     doc = T.result(tmp)
     return code, str(doc["verdict"]), str(doc["checks"]["R4"])
 

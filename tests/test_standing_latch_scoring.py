@@ -14,6 +14,7 @@ import pytest
 
 from quantdesk_research.rehearsal import armed, armed_job
 from tests import test_armed_job as T
+from tests.test_automatic_from import dated
 
 R = Path(T.__file__).resolve().parents[1]
 CLEAN = T.EVIDENCE_CLEAN
@@ -74,7 +75,7 @@ def night(tmp: Path, mp: pytest.MonkeyPatch, **kw: Any) -> tuple[int, dict[str, 
     mp.setattr(armed_job, "EVIDENCE_BUILDS", frozenset({T.D48}))
     mp.setattr(armed_job, "LATCH_BUILDS", frozenset({T.D48}))
     T.stage(tmp / "in", **{"orders": T.protected_day(), "evidence": CLEAN, **kw})
-    code = T.go(tmp, T.registry(tmp, R))
+    code = T.go(tmp, dated(T.registry(tmp, R)))
     return code, T.result(tmp)
 
 
@@ -100,15 +101,15 @@ def test_the_new_standing_latches_are_listed_by_name_among_the_fault_latches() -
 @pytest.mark.parametrize("code", LOSS)
 def test_the_owners_loss_latches_stay_a_loss(code: str) -> None:
     """The control: `LATCH_ENGINE` is the engine's own loss latch; a longer name that starts like it is another."""
-    assert armed.latch_loss({code}, CLEAN_EV, build_ok=True) is True
+    assert armed.latch_loss({code}, CLEAN_EV, build_ok=True, amended=True) is True
 
 
 @pytest.mark.parametrize("code", STANDING)
 def test_a_refusal_that_names_a_standing_latch_makes_the_latch_disarm_a_fault(code: str) -> None:
     """Wanted: beside a loss latch or alone, a new standing latch (or one nobody knows) is never the owner's limit."""
-    assert armed.latch_loss({code}, CLEAN_EV, build_ok=True) is False
-    assert armed.latch_loss({"LATCH_DAY", code}, CLEAN_EV, build_ok=True) is False
-    assert armed.latch_loss({"LATCH_ENGINE", code}, CLEAN_EV, build_ok=True) is False
+    assert armed.latch_loss({code}, CLEAN_EV, build_ok=True, amended=True) is False
+    assert armed.latch_loss({"LATCH_DAY", code}, CLEAN_EV, build_ok=True, amended=True) is False
+    assert armed.latch_loss({"LATCH_ENGINE", code}, CLEAN_EV, build_ok=True, amended=True) is False
 
 
 @pytest.mark.parametrize("code", STANDING)
@@ -116,7 +117,7 @@ def test_a_refusal_that_names_a_standing_latch_makes_the_latch_disarm_a_fault(co
 def test_a_page_of_a_standing_latch_makes_the_latch_disarm_a_fault(code: str, where: str) -> None:
     """Wanted: the loss latch was named, and the page ledger or a delivery latch holds a standing latch's page."""
     ev = {**CLEAN_EV, **paged(code, where)}
-    assert armed.latch_loss({"LATCH_DAY"}, ev, build_ok=True) is False
+    assert armed.latch_loss({"LATCH_DAY"}, ev, build_ok=True, amended=True) is False
 
 
 # ---- a whole night --------------------------------------------------------------------------------------------------

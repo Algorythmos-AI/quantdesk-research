@@ -52,6 +52,7 @@ from quantdesk_research.rehearsal.armed import (
     is_automatic,
     known_actor,
     latch_loss,
+    new_rules_on,
     owner_disarmed_before,
     r6,
     refusal_status,
@@ -96,7 +97,7 @@ LEG = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 WORST = ("explained", "unknown", "unexplained")
 FAULT_CODE = "page_lost_fail_closed"  # QD-DEC-0004's code explains nothing on armed paper (QD-DEC-0005's principle)
-Robustness = Callable[..., dict[str, str]]  # (base, *, span, r1_ceiling_s)
+Robustness = Callable[..., dict[str, str]]  # (base, *, span, r1_ceiling_s, amended)
 
 
 class JobRefused(Exception):
@@ -127,7 +128,7 @@ def api_execution_disarms(audit: Sequence[Any] | None, control: Sequence[Any], s
     return out
 
 
-def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str, str]:
+def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any, amended: bool = False) -> dict[str, str]:
     """R1 to R5 of infra design section 19.2, from execution's evidence as qd-rehearsal stages it
     (execution-evidence.json: the end-of-day result, the reconcile block's presence, the unprotected latch, the 09:05
     pager check and the day's page ledger, execution #47) with the day's order events and control rows. A file that is
@@ -159,6 +160,7 @@ def robustness_staged(base: Path, *, span: Span, r1_ceiling_s: Any) -> dict[str,
         span=span,
         evidence_build=version is not None and version in EVIDENCE_BUILDS,
         r1_ceiling_s=r1_ceiling_s,
+        amended=amended,
     )
     return checks
 
@@ -265,6 +267,10 @@ def score(
     live_from = rec.meta.get("live_from")
     if not closing and live_from is not None and day >= dt.date.fromisoformat(str(live_from)):
         raise JobRefused(A_REFUSED, f"{day.isoformat()} is on or after live_from ({live_from}): not a paper session")
+    try:  # which rules this session is scored by, once, for every rule below
+        amended = new_rules_on(rec.meta.get("automatic_from"), day)
+    except ArmedError as e:
+        raise JobRefused(A_REFUSED, str(e)) from None
     missing = [n for n in REQUIRED if not (base / n).is_file()]
     if missing:
         raise JobRefused(A_ERROR, "input missing: " + ", ".join(missing))
@@ -338,7 +344,7 @@ def score(
         at = _ts(o.get("ts"))
         here = explained_at(
             explained,
-            owner_disarmed=at is not None and owner_disarmed_before(audit, at),
+            owner_disarmed=at is not None and owner_disarmed_before(audit, at, amended=amended),
             execution_version=version,
             latch_builds=LATCH_BUILDS,
         )
@@ -370,9 +376,10 @@ def score(
     # (with execution's disarms) can make the session armed. Without the audit rows the session is at best
     # insufficient. An arm the api made by itself counts exactly as the owner's own when it was made under his
     # standing grant in force at that time (`under_grant`) and the api did not take it back (`taken_back`); one made
-    # without that grant, or taken back, is no arming and fails the session, journaled or not.
-    matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span)
-    automatic = [r for r in audit or [] if is_automatic(r)]
+    # without that grant, or taken back, is no arming and fails the session, journaled or not. Before `automatic_from`
+    # an automatic arm is no owner's arm and its actor is one nobody knows.
+    matched, unmatched, not_owner, before = _arms_taken(audit, control, day, span, amended=amended)
+    automatic = [r for r in audit or [] if amended and is_automatic(r)]
     no_grant = any(not under_grant(audit or [], r) for r in automatic)
     withdrawn = any(under_grant(audit or [], r) and taken_back(audit or [], r) for r in automatic)
     # The owner's own disarm through the api never reaches execution's journal: it cuts the arming here, from the
@@ -387,7 +394,10 @@ def score(
         if isinstance(r, Mapping) and r.get("action") == "disarm"
     ]
     exec_disarms = api_execution_disarms(audit, control, span)
-    unknown_actor = any(isinstance(r, Mapping) and not known_actor(r) for r in audit or [])
+    unknown_actor = any(
+        isinstance(r, Mapping) and not (known_actor(r) if amended else r.get("actor_kind") in ("owner", "execution"))
+        for r in audit or []
+    )
     refusal_codes = {c for o in orders if o.get("event") == "rejected" for c in _codes(o)[0]}
     try:
         armed = arming(
@@ -403,6 +413,7 @@ def score(
                 refusal_codes,
                 _evidence(base),
                 build_ok=version is not None and version in LATCH_BUILDS and not unreadable_latch,
+                amended=amended,
             ),
         )
     except ArmedError as e:
@@ -414,7 +425,7 @@ def score(
         doc["unplanned_entries"] = len(unplanned)
     if fault == "fault":
         doc["disarm"] = "fault"
-    elif standing_latch_paged(_evidence(base), span):
+    elif amended and standing_latch_paged(_evidence(base), span):
         # a standing latch paged in the span with no disarm row counted above: execution latched itself all the same
         fault = "fault"
         doc["disarm"] = "standing_latch"
@@ -429,7 +440,7 @@ def score(
         doc["disarm"] = "arm_not_from_owner"
     if armed == "none" and fault != "fault" and not unplanned:  # an entry sent unarmed is never `not_armed`
         return {**doc, "verdict": "not_armed"}
-    checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s")))
+    checks = dict(robustness(base, span=span, r1_ceiling_s=rec.meta.get("r1_protect_ceiling_s"), amended=amended))
     try:
         snapshots = _lines(base / "api-snapshots.jsonl") if (base / "api-snapshots.jsonl").is_file() else None
     except (OSError, ValueError):
@@ -636,7 +647,7 @@ def _ny_hhmm(o: Mapping[str, Any]) -> str:
 
 
 def _arms_taken(
-    audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date, span: Span
+    audit: Sequence[Any] | None, control: Sequence[Any], day: dt.date, span: Span, *, amended: bool
 ) -> tuple[list[Any], bool, bool, bool]:
     """The journal's paper arms that are the owner's, and whether an owner arm went untaken. The api writes an arm's
     `issued_at` as its now to the second (api control.py) and execution journals the record unchanged (gateway), while
@@ -651,9 +662,9 @@ def _arms_taken(
     makes the session at best `insufficient` (an input is missing), never `not_armed`. The fourth value: a paper arm
     issued at or before the span's start (its owner row, if any, is outside the staged rows) still in force at
     `first_entry`: it can be matched neither way, so the caller makes the session at best `insufficient`.
-    An arm row of the api's automatic actor is read as an owner arm row is, in every sentence above, when it was made
-    under the owner's standing grant in force at that time and the api did not take it back; any other one is no
-    owner's row."""
+    From `automatic_from` on (`amended`) an arm row of the api's automatic actor is read as an owner arm row is, in
+    every sentence above, when it was made under the owner's standing grant in force at that time and the api did not
+    take it back; any other one is no owner's row."""
     if audit is None:
         return [r for r in control if isinstance(r, Mapping) and r.get("type") == "arm"], False, False, False
     cutoff = dt.datetime.combine(day, LAST_ENTRY, NY)
@@ -671,7 +682,7 @@ def _arms_taken(
             raise JobRefused(A_ERROR, "the api's audit rows cannot be read")
         if r.get("action") != "arm":
             continue
-        granted = is_automatic(r) and under_grant(audit, r) and not taken_back(audit, r)
+        granted = amended and is_automatic(r) and under_grant(audit, r) and not taken_back(audit, r)
         if r.get("actor_kind") != "owner" and not granted:
             continue
         if "issued_at" in r:

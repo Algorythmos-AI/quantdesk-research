@@ -53,6 +53,26 @@ class ArmedError(ValueError):
     """The scorer refuses: a record is not accepted, the figures are not named, or an input cannot be read."""
 
 
+def new_rules_on(automatic_from: Any, day: dt.date) -> bool:
+    """Whether `day` is scored by the rules of the automatic nights: only from the session QD-EXP-0004's front matter
+    names in `automatic_from`, which the owner writes when he accepts them. Null, absent, or a later date: False, and
+    every rule reads as it did before (`amended=False` below, the default everywhere). Anything that is not a
+    calendar date refuses: which rules count is never guessed."""
+    if automatic_from is None:
+        return False
+    first: dt.date | None = None
+    if isinstance(automatic_from, dt.date) and not isinstance(automatic_from, dt.datetime):
+        first = automatic_from
+    elif isinstance(automatic_from, str):
+        try:
+            first = dt.date.fromisoformat(automatic_from)
+        except ValueError:
+            first = None
+    if first is None:
+        raise ArmedError(f"{EXPERIMENT}'s automatic_from is not a date")
+    return day >= first
+
+
 def gate(records: Iterable[Any]) -> str:
     """The scorer runs only when QD-EXP-0004, QD-DEC-0004 and QD-DEC-0005 are ACCEPTED and QD-EXP-0004 names the
     owner's figures by their sha256. Returns that hash."""
@@ -220,15 +240,15 @@ def disarms(records: Sequence[Any], span: Span, *, latch_loss: bool) -> str:
 
 # The latch names execution journals, as refusal codes (risk/guard.py: "LATCH_" + the latch's kind): the owner's loss
 # limits, and the standing latches (faults of execution itself) with an unreadable latch. The standing latches hold
-# the two execution has had from the start and its six stops of an armed night: a silent engine, an exit that did
+# the two execution has had from the start (`FIRST_FAULT_LATCHES`, with the unreadable one: the only ones read before
+# `automatic_from`) and its six stops of an armed night: a silent engine, an exit that did
 # not end flat, a sell the broker refused three times, a position held past the close, two blind exits in a day, a
 # lost database.
 LOSS_LATCHES: frozenset[str] = frozenset({"LATCH_DAY", "LATCH_WEEK", "LATCH_ENGINE", "LATCH_CORRELATED"})
+FIRST_FAULT_LATCHES: frozenset[str] = frozenset({"LATCH_UNPROTECTED", "LATCH_STOP_SLIPPAGE", "LATCH_UNREADABLE"})
 FAULT_LATCHES: frozenset[str] = frozenset(
     {
-        "LATCH_UNPROTECTED",
-        "LATCH_STOP_SLIPPAGE",
-        "LATCH_UNREADABLE",
+        *FIRST_FAULT_LATCHES,
         "LATCH_ENGINE_SILENT",
         "LATCH_EXIT_NOT_FLAT",
         "LATCH_SELL_REFUSED",
@@ -279,15 +299,21 @@ def standing_latch_paged(evidence: Mapping[str, Any] | None, span: Span) -> bool
 NO_STOP_PAGE = re.compile(r"NO_STOP_ORDER_UNKNOWN(_T\d+)?")
 
 
-def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool) -> bool:
+def latch_loss(
+    refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None, *, build_ok: bool, amended: bool = False
+) -> bool:
     """Whether the day's LATCH disarm can be the owner's loss limit. Execution's disarm record does not name the latch;
     its refusals do. So only when: the build tells an unreadable latch apart (`build_ok`, LATCH_BUILDS); a refusal of
     the day names a loss latch; none names a standing or unreadable latch, or a latch the scorer does not know
     (`fault_latch`); and the staged evidence was read and shows no standing latch (no `unprotected` latch file, no
     page of such a latch in the ledger or the delivery latches). Anything else, a missing or unreadable input
-    included, is a fault."""
+    included, is a fault. Before `automatic_from` (`amended` False) only `FIRST_FAULT_LATCHES` are read as standing."""
+
+    def standing(c: str) -> bool:
+        return fault_latch(c) if amended else c in FIRST_FAULT_LATCHES
+
     codes = set(refusal_codes)
-    if not build_ok or not codes & LOSS_LATCHES or any(fault_latch(c) for c in codes):
+    if not build_ok or not codes & LOSS_LATCHES or any(standing(c) for c in codes):
         return False
     if not isinstance(evidence, Mapping) or evidence.get("latch_unprotected") is not None:
         return False
@@ -303,7 +329,7 @@ def latch_loss(refusal_codes: Iterable[str], evidence: Mapping[str, Any] | None,
             return False
         if isinstance(rows, list):
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
-    return not any(fault_latch(c) for c in paged)
+    return not any(standing(c) for c in paged)
 
 
 # ---- an arming the api made by itself under the owner's standing grant (the api's audit rows) ------------------------
@@ -387,17 +413,17 @@ def taken_back(audit: Sequence[Any], arm: Mapping[str, Any]) -> bool:
     return False
 
 
-def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime) -> bool:
+def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amended: bool = False) -> bool:
     """Whether the owner's own disarm, from the api's audit rows (action, ts, actor_kind, reason), is the latest arm or
     disarm row at or before `t`. Rows not staged (None) or not readable are no proof: False. The rows of the standing
     grant and of the automatic arming (`GRANT_ROWS`) and of a kill (`KILL_ROWS`) are neither and are passed over; an
-    automatic arm is an arm."""
+    automatic arm is an arm. Before `automatic_from` (`amended` False) such a row is one that cannot be read."""
     if audit is None:
         return False
     last: Mapping[str, Any] | None = None
     last_t: dt.datetime | None = None
     for r in audit:
-        if isinstance(r, Mapping) and r.get("action") in GRANT_ROWS | KILL_ROWS:
+        if amended and isinstance(r, Mapping) and r.get("action") in GRANT_ROWS | KILL_ROWS:
             continue
         if not isinstance(r, Mapping) or r.get("action") not in ("arm", "disarm"):
             return False
@@ -632,14 +658,16 @@ def _ceiling(v: Any) -> float | None:
     return float(v)
 
 
-def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any, span: Span) -> tuple[str, list[int]]:
+def _r1(
+    orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any, span: Span, *, amended: bool
+) -> tuple[str, list[int]]:
     """Every fill had a stop resting at the broker within the owner's ceiling: each filled entry's `protected` time
     (execution #47's order event, written when a poll sees the trade's stop resting) minus its fill time (the broker's
     `broker_filled_at` on the fill event, else the fill event's own time) is at or under `r1_protect_ceiling_s`; one
     over it is FAIL; with the ceiling null (the owner has not set it) R1 is UNKNOWN. Also: the `unprotected` latch
     (the gateway's own bound, counted in polls) is not in force and was not paged (the ledger and the delivery
     latches, so a removed latch file cannot hide a trip), no page of the span says a held position had no stop
-    (`NO_STOP_PAGE`), every `protect_missing` was re-rested, and every filled
+    (`NO_STOP_PAGE`, read from `automatic_from` on), every `protect_missing` was re-rested, and every filled
     entry has its `protected` row (a trade without one is UNKNOWN, never passed: execution #47 can lose a row). A page
     ledger not read is UNKNOWN."""
     latch = ev.get("latch_unprotected", "unreadable")
@@ -655,7 +683,7 @@ def _r1(orders: Sequence[Mapping[str, Any]], ev: Mapping[str, Any], ceiling: Any
             paged |= {str(r.get("code")) for r in rows if isinstance(r, Mapping)}
     if "LATCH_UNPROTECTED" in paged:
         return "FAIL", []
-    if any(isinstance(c, str) and NO_STOP_PAGE.fullmatch(c) for c in paged_in(ev, span)):
+    if amended and any(isinstance(c, str) and NO_STOP_PAGE.fullmatch(c) for c in paged_in(ev, span)):
         return "FAIL", []
     filled: dict[str, dt.datetime] = {}
     protected: dict[str, dt.datetime] = {}
@@ -759,11 +787,14 @@ EOD_NOT_READ: frozenset[str] = frozenset(
 )
 
 
-def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool) -> str:
+def _r4(
+    ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span, *, evidence_build: bool, amended: bool
+) -> str:
     """End-of-day reconcile clean: the day's result file with the code OK and no mismatch, no reconcile block, no
     RECONCILE_MISMATCH disarm. A code that names a fault is FAIL whatever the figures and the block say; one that
-    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN. No result file is FAIL on a
-    build that writes it every run (EVIDENCE_BUILDS), UNKNOWN before."""
+    says the run could not read what it judges (EOD_NOT_READ), or no code, is UNKNOWN (the code is read from
+    `automatic_from` on). No result file is FAIL on a build that writes it every run (EVIDENCE_BUILDS), UNKNOWN
+    before."""
     for r in control:
         if isinstance(r, Mapping) and r.get("type") == "disarm" and r.get("reason_code") == "RECONCILE_MISMATCH":
             t = _utc(r.get("ts"))
@@ -780,7 +811,7 @@ def _r4(ev: Mapping[str, Any], control: Sequence[Any], day: dt.date, span: Span,
     if isinstance(mism, int) and mism > 0:
         return "FAIL"
     code = eod.get("code")
-    if code != EOD_OK:
+    if amended and code != EOD_OK:
         return "UNKNOWN" if not isinstance(code, str) or code in EOD_NOT_READ else "FAIL"
     if not (isinstance(mism, int) and isinstance(comp, int)) or ev.get("reconcile_block") is not False:
         return "UNKNOWN"
@@ -908,19 +939,21 @@ def robustness_checks(
     span: Span,
     evidence_build: bool,
     r1_ceiling_s: Any,
+    amended: bool = False,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """R1 to R5 of the session and their details (R1's seconds from fill to resting stop, compared with the owner's
     `r1_protect_ceiling_s`; null is UNKNOWN). Disarms, latches, pages and arms are read over `span`. Every check is
     UNKNOWN unless the staged evidence says execution's journal hash chain verified (`journal_chain_ok`): a broken or
-    unverified chain, or no evidence staged, reads nothing."""
+    unverified chain, or no evidence staged, reads nothing. `amended`: the day is scored by the rules of the automatic
+    nights (`new_rules_on`)."""
     if not isinstance(evidence, Mapping) or evidence.get("journal_chain_ok") is not True:
         return dict.fromkeys(("R1", "R2", "R3", "R4", "R5"), "UNKNOWN"), {"r1_seconds": []}
-    r1, secs = _r1(orders, evidence, r1_ceiling_s, span)
+    r1, secs = _r1(orders, evidence, r1_ceiling_s, span, amended=amended)
     out = {
         "R1": r1,
         "R2": _r2(orders),
         "R3": _r3(orders, evidence),
-        "R4": _r4(evidence, control, day, span, evidence_build=evidence_build),
+        "R4": _r4(evidence, control, day, span, evidence_build=evidence_build, amended=amended),
         "R5": _r5(evidence, day, span, orders, control, evidence_build=evidence_build),
     }
     return out, {"r1_seconds": secs}
