@@ -310,7 +310,7 @@ def test_a_night_under_a_standing_grant_with_no_arm_is_not_armed(
 # ---- 5. the first automatic night's one-trade cap ----------------------------------------------------------------------
 
 # PROPOSED NAME: execution's refusal of every entry after the first on the first automatic night
-CAP = "FIRST_NIGHT_CAP"
+CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
 LATER = [("11:10", "2026-12-23T16:10:20Z", "aaaaaaaaaaaaaaa1"), ("12:20", "2026-12-23T17:20:20Z", "aaaaaaaaaaaaaaa2")]
 
 
