@@ -50,11 +50,16 @@ or cannot be read is late. Such a result says `owner_values: strict`.
 | The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` | 10, as QD-EXP-0004 has it |
 | Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` | false |
 | Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` | false |
-| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` | none: with no hash nothing is scored |
+| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` | QD-EXP-0004's hash |
 | First live session, at the swap | `live_from` | null until the swap | null |
 
-The scorer takes these values from this record. It reads QD-EXP-0004's ceiling only as the strict value, never in place
-of one missing here: with no ceiling, set in time, R1 is `UNKNOWN`. With no answer to rule 14 or 15 it is no.
+**What a late hash costs.** For a session already open or held, R6 compares the staged file with QD-EXP-0004's hash, never
+with the new one. So if he uses another figures file and names it here too late, R6 is `FAIL` and that session fails,
+even when he armed by the new file. A new file counts from the first session that opens after `accepted_at`.
+
+The scorer takes these values from this record. It reads QD-EXP-0004's ceiling and hash only for a late acceptance, never
+in place of one missing here: with no ceiling, set in time, R1 is `UNKNOWN`; with no hash here nothing is scored at all.
+With no answer to rule 14 or 15 it is no.
 
 ## What had been seen when this was written
 

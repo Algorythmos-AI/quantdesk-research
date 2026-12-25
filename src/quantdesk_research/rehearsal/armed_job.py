@@ -296,12 +296,12 @@ def score(
     """The session's result document. Raises JobRefused for what is refused before any result."""
     try:
         experiment = record_of(records, day)
-        sha = gate(records, experiment)
+        gate(records, experiment)
+        rec = next(r for r in records if r.id == experiment)
+        owner = owner_values(rec, next(r for r in records if r.id == EXPERIMENT), day)
     except ArmedError as e:
         raise JobRefused(A_REFUSED, str(e)) from None
     amended = experiment == SUCCESSOR  # which rules this session is scored by, once, for every rule below
-    rec = next(r for r in records if r.id == experiment)
-    owner = owner_values(rec, next(r for r in records if r.id == EXPERIMENT), day)
     first = _named(rec, "first_session")
     if first is None or day < first:
         raise JobRefused(A_REFUSED, f"{day.isoformat()} is before the first armed session")
@@ -548,7 +548,7 @@ def score(
         snapshots = _lines(base / "api-snapshots.jsonl") if (base / "api-snapshots.jsonl").is_file() else None
     except (OSError, ValueError):
         snapshots = None  # unreadable: R6 is UNKNOWN, never PASS
-    checks["R6"], r6_fields = r6(manifest.get("figures"), sha, snapshots=snapshots)
+    checks["R6"], r6_fields = r6(manifest.get("figures"), owner.figures, snapshots=snapshots)
     notes: list[str] = []
     if audit is None:
         notes.append(

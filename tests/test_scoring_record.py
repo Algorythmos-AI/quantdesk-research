@@ -497,6 +497,31 @@ def test_a_late_ceiling_is_the_old_records(tmp_path: Path, monkeypatch: pytest.M
     assert doc is not None and doc["checks"]["R1"] == want
 
 
+NEW_FILE = {"sha256": "e" * 64, "armings": [{"issued_at": "x", "equal": T.EQ}]}
+
+
+@pytest.mark.parametrize(
+    ("at", "want"),
+    [(IN_TIME, (0, "pass", "PASS")), *[(x, (1, "fail", "FAIL")) for x in (LATE, *NO_TIME)]],
+)
+def test_a_figures_file_named_after_the_open_does_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, want: tuple[Any, ...]
+) -> None:
+    """The staged file is not the one QD-EXP-0004 names; the new record names it, in time or not."""
+    root = accept_0005(T.registry(tmp_path, A.R), accepted_at=at, paper_figures_sha256=f"'{'e' * 64}'")
+    code, _, doc = score(tmp_path, monkeypatch, MONDAY, root, figures=NEW_FILE)
+    assert doc is not None and (code, doc["verdict"], doc["checks"]["R6"]) == want
+
+
+@pytest.mark.parametrize("sha", ["null", "abc"])
+def test_a_late_acceptance_with_no_hash_in_the_old_record_scores_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sha: str
+) -> None:
+    root = write(accept_0005(T.registry(tmp_path, A.R), accepted_at=LATE), OLD, paper_figures_sha256=sha)
+    code, line, doc = score(tmp_path, monkeypatch, MONDAY, root)
+    assert (code, doc) == (2, None) and OLD in line and "sha256" in line
+
+
 def test_the_old_records_sessions_do_not_know_the_time_of_acceptance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

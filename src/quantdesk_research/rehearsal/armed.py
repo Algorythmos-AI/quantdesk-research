@@ -108,9 +108,14 @@ def gate(records: Iterable[Any], experiment: str = EXPERIMENT) -> str:
         r = by_id.get(rid)
         if r is None or r.status != "ACCEPTED":
             raise ArmedError(f"{rid} is not ACCEPTED: nothing is scored under {experiment}")
-    sha = by_id[experiment].meta.get("paper_figures_sha256")
+    return figures_of(by_id[experiment])
+
+
+def figures_of(rec: Any) -> str:
+    """The sha256 by which `rec` names the owner's figures file."""
+    sha = rec.meta.get("paper_figures_sha256")
     if not (isinstance(sha, str) and SHA256_RE.match(sha)):
-        raise ArmedError(f"{experiment}'s paper_figures_sha256 is not written: the owner's figures are not named")
+        raise ArmedError(f"{rec.id}'s paper_figures_sha256 is not written: the owner's figures are not named")
     return sha
 
 
@@ -118,6 +123,7 @@ def gate(records: Iterable[Any], experiment: str = EXPERIMENT) -> str:
 class OwnerValues:
     """The values of the owner's a session is scored with. `strict`: his own came too late for it."""
 
+    figures: str
     ceiling: Any
     stop_fill_decides: bool
     stale_refusals: bool
@@ -127,16 +133,16 @@ class OwnerValues:
 def owner_values(rec: Any, old: Any, day: dt.date) -> OwnerValues:
     """The owner's values for `day`. Under QD-EXP-0005 his own count only when he fixed them (`accepted_at`) before that
     session opened, 09:30 New York; a session already open or held then, or a time that cannot be read, takes the strict
-    ones: QD-EXP-0004's ceiling and no to both questions, so that no milder reading is chosen after the fact. Under
-    QD-EXP-0004 its ceiling, as ever."""
-    ceiling = rec.meta.get("r1_protect_ceiling_s")
+    ones: QD-EXP-0004's figures file and ceiling, and no to both questions, so that nothing is chosen after the fact.
+    Under QD-EXP-0004 its file and ceiling, as ever. Refuses when the record it reads names no figures file."""
+    figures, ceiling = figures_of(rec), rec.meta.get("r1_protect_ceiling_s")
     if rec.id != SUCCESSOR:
-        return OwnerValues(ceiling, False, False, False)
+        return OwnerValues(figures, ceiling, False, False, False)
     at = _utc(rec.meta.get("accepted_at"))
     if at is None or at >= dt.datetime.combine(day, dt.time(9, 30), NY):
-        return OwnerValues(old.meta.get("r1_protect_ceiling_s"), False, False, True)
+        return OwnerValues(figures_of(old), old.meta.get("r1_protect_ceiling_s"), False, False, True)
     stop, stale = rec.meta.get("stop_fill_decides_exit"), rec.meta.get("stale_refusal_is_quote_age")
-    return OwnerValues(ceiling, stop is True, stale is True, False)
+    return OwnerValues(figures, ceiling, stop is True, stale is True, False)
 
 
 def _utc(v: Any) -> dt.datetime | None:
