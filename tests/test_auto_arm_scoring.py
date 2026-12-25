@@ -501,8 +501,13 @@ def without(row: dict[str, Any], *names: str) -> dict[str, Any]:
         pytest.param([GRANT, AUTO_ARM, {**REVOKE, "ts": "2026-12-23T16:30:00Z"}], id="revoked later that day"),
         pytest.param([GRANT, ATTEMPT, SEQ_ARM, TAKEN], id="every row of a taken night"),
         pytest.param(
-            [GRANT, {**WITHDRAWN, "arm_seq": 30, "ts": "2026-12-23T13:59:59Z"}, SEQ_ARM],
-            id="a withdrawal that names an earlier night's arming",
+            [
+                GRANT,
+                {**SEQ_ARM, "seq": 30, "ts": "2026-12-22T14:00:00.4Z", "issued_at": "2026-12-22T14:00:00Z"},
+                {**WITHDRAWN, "arm_seq": 30, "ts": "2026-12-23T13:59:59Z"},
+                SEQ_ARM,
+            ],
+            id="a withdrawal that names an earlier night's arming, staged",
         ),
     ],
 )
