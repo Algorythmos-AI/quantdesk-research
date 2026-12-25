@@ -174,10 +174,19 @@ def digest(b: bytes) -> str:
 
 
 def as_0004(b: bytes) -> bytes:
-    """A result of QD-EXP-0005 with the two things every one of them says differently taken back: the record's own id,
-    and what it lists as not judged. Whatever else differs stays."""
+    """A result of QD-EXP-0005 with what every one of them says beside its judgement taken back: the record's own id,
+    what it lists as not judged, when both records were accepted and which values were used. Each must be exactly what
+    these nights give. Whatever else differs stays."""
     doc = json.loads(b)
     assert (doc["experiment"], doc.pop("not_judged")) == ("QD-EXP-0005", ["held_exit_time"])
+    assert doc.pop("accepted_at") == {"QD-EXP-0005": "2026-12-20T12:00:00-05:00", "QD-DEC-0007": None}
+    assert doc.pop("owner_values") == {
+        "from": "QD-EXP-0005",
+        "paper_figures_sha256": T.SHA,
+        "r1_protect_ceiling_s": 30,
+        "stop_fill_decides_exit": False,
+        "stale_refusal_is_quote_age": False,
+    }
     return (json.dumps({**doc, "experiment": "QD-EXP-0004"}, sort_keys=True, indent=1) + "\n").encode()
 
 
