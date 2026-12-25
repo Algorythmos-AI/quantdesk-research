@@ -188,6 +188,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WINDOW_RECORD = "QD-EXP-0004"  # its first_session opens the paper period (D-032)
 SUCCESSOR = "QD-EXP-0005"  # supersedes it from its own first_session on
 SCORING = frozenset({WINDOW_RECORD, SUCCESSOR})  # each names the owner's values for its own sessions, and live_from
+CUT_OVER = dt.date(2026, 12, 28)  # the one day QD-EXP-0005 may name: which record scores a session never moves
 OWNER_ANSWERS = ("stop_fill_decides_exit", "stale_refusal_is_quote_age")  # QD-EXP-0005 rules 14 and 15
 FIGURES_REQUIRED = SCORING  # records that name the owner's private figures file
 
@@ -254,9 +255,8 @@ def _successor(rec: Record, records: Iterable[Record]) -> list[Issue]:
     old = next((r for r in records if r.id == WINDOW_RECORD), None)
     v = rec.meta.get("first_session")
     first = None if isinstance(v, dt.datetime) else _date_of(v)
-    opened = _date_of(old.meta.get("first_session")) if old is not None else None
-    if first is None or (opened is not None and first < opened):
-        issues.append(Issue("bad-first-session", rec.id, f"not a date from {WINDOW_RECORD}'s first_session on"))
+    if first != CUT_OVER:
+        issues.append(Issue("bad-first-session", rec.id, f"not {CUT_OVER.isoformat()}"))
     if old is None or rec.meta.get("supersedes") != WINDOW_RECORD:
         issues.append(Issue("bad-supersedes", rec.id, f"does not name {WINDOW_RECORD}"))
     elif old.meta.get("superseded_by") == rec.id and _date_of(old.meta.get("superseded_from")) != first:
