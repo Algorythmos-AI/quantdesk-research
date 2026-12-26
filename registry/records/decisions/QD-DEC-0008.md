@@ -102,7 +102,7 @@ nights it speaks of, five of their sentences are read with it:
 - QD-EXP-0005 rule 8, "Whether the next night is still held to one contract is the order service's to say, by its mark": by
   its record of the night. The mark says only that the first night has passed.
 - QD-EXP-0005, "Six things are known that can give a better verdict here than under QD-EXP-0004." This record adds two more,
-  the first two points under Consequences.
+  the two numbered points under Consequences.
 - QD-DEC-0007, that the order service never sends the code once the first night has passed, and that there it is a fault:
   it does send it on a later night that is held to the limit.
 
@@ -110,7 +110,8 @@ nights it speaks of, five of their sentences are read with it:
 
 - **It can make a score better in two ways,** both on a later automatic night with a refused second entry, where QD-DEC-0007's
   points 2 and 4 hold:
-  1. the night was held to the limit: from `fail` to `pass`, when everything else is good;
+  1. the night was held to the limit: from `fail` to `pass` when everything else is good, or to `insufficient` where
+     something else is not known;
   2. the night's record is not known: from `fail` to `insufficient`, when nothing else fails it.
 - **It makes scores stricter in two ways:** a night held to the limit fails with more than one contract or entry, and a
   night whose record is not known cannot pass, also with no refusal.
