@@ -217,7 +217,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0008"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0009"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
