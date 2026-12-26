@@ -1,7 +1,7 @@
 ---
 id: QD-EXP-0005
 title: Paper sessions of the Options Clone that the system may arm by itself, against the paper desk
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-26"
 decision: QD-DEC-0001
 hypotheses: []
@@ -10,12 +10,12 @@ first_session: "2026-12-28"
 supersedes: QD-EXP-0004
 superseded_by: null
 superseded_from: null
-paper_figures_sha256: null
+paper_figures_sha256: "0940776922f1e2a4472a3b87a082e75a47eb329830eb1fcd7fdb7b6ef6dd0ce3"
 live_from: null
-r1_protect_ceiling_s: null
-stop_fill_decides_exit: null
-stale_refusal_is_quote_age: null
-accepted_at: null
+r1_protect_ceiling_s: 10
+stop_fill_decides_exit: false
+stale_refusal_is_quote_age: false
+accepted_at: "2026-12-26T15:58:18+11:00"
 ---
 
 ## What this record is
@@ -49,11 +49,11 @@ says which values were used, whose they are, and the `accepted_at` it read in th
 
 | Figure | Front matter | Value now | QD-EXP-0004's value |
 |---|---|---|---|
-| When he fixed these values | `accepted_at` | `<owner-set>` | none: missing is late |
-| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | `<owner-set>` | 10 |
-| Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | `<owner-set>` | false |
-| Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | `<owner-set>` | false |
-| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | `<owner-set>` | QD-EXP-0004's hash |
+| When he fixed these values | `accepted_at` | 2026-12-26 15:58:18 Sydney | none: missing is late |
+| The most seconds from a fill to its stop resting at the broker (R1) | `r1_protect_ceiling_s` | 10 | 10 |
+| Whether a stop that sold decides the exit, whatever the bot wrote (rule 14) | `stop_fill_decides_exit` | false | false |
+| Whether a quote refused as not usable, for its age alone, counts as the age limit (rule 15) | `stale_refusal_is_quote_age` | false | false |
+| sha256 of his private `paper-figures.json` (with its `nonce`) | `paper_figures_sha256` | the same hash: the file is unchanged | QD-EXP-0004's hash |
 | First live session, at the swap | `live_from` | null until the swap | null |
 
 **What a late hash costs.** For a session already open or held, R6 compares the staged file with QD-EXP-0004's hash, never
