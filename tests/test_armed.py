@@ -484,6 +484,17 @@ def test_both_known_build_sets_name_the_same_execution_image() -> None:
     assert LATCH_BUILDS == EVIDENCE_BUILDS
 
 
+def test_the_next_execution_image_stands_beside_the_first() -> None:
+    """QD-EXP-0005 rule 13: a new release's digest is added beside the old one, never in its place, so that a night held
+    on the old image is still scored as it was."""
+    from quantdesk_research.rehearsal.armed import EVIDENCE_BUILDS, LATCH_BUILDS
+
+    first = "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"
+    for builds in (LATCH_BUILDS, EVIDENCE_BUILDS):
+        assert first in builds
+        assert len(builds) == 2
+
+
 # ---- disarms ---------------------------------------------------------------------------------------------------------
 
 
