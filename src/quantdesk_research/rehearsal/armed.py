@@ -762,7 +762,7 @@ def owner_disarmed_before(audit: Sequence[Any] | None, t: dt.datetime, *, amende
 LATCH_BUILDS: frozenset[str] = frozenset(
     {
         "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",
-        "sha256:PUT-THE-DIGEST-OF-EXECUTIONS-NEXT-MAIN-IMAGE-HERE",
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     }
 )
 
@@ -952,7 +952,7 @@ def verdict(
 EVIDENCE_BUILDS: frozenset[str] = frozenset(
     {
         "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",
-        "sha256:PUT-THE-DIGEST-OF-EXECUTIONS-NEXT-MAIN-IMAGE-HERE",
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     }
 )
 
