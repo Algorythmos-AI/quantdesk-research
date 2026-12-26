@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -45,14 +46,19 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0004",
         "QD-DEC-0005",
         "QD-DEC-0006",
+        "QD-DEC-0007",
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
         "QD-EXP-0004",
+        "QD-EXP-0005",
     }
+    # QD-EXP-0005 and QD-DEC-0007 wait for the owner's word: PROPOSED until he gives it, ACCEPTED after, nothing else.
+    waiting = {"QD-DEC-0007", "QD-EXP-0005"}
+    assert {r.status for r in recs if r.id in waiting} <= {"PROPOSED", "ACCEPTED"}
     # The owner accepted QD-DEC-0001, QD-DEC-0003 and QD-EXP-0002 in writing on 2026-12-17, and QD-DEC-0004 and
     # QD-EXP-0003 on 2026-12-20; any other change of status must change this line too.
-    assert {r.id: r.status for r in recs} == {
+    assert {r.id: r.status for r in recs if r.id not in waiting} == {
         "QD-DEC-0001": "ACCEPTED",
         "QD-DEC-0002": "PROPOSED",
         "QD-DEC-0003": "ACCEPTED",
@@ -210,7 +216,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0007"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0008"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
@@ -468,3 +474,179 @@ def test_qd_exp_0004_carries_r1_protect_ceiling_s_null_until_the_owner_sets_it(r
     rec = next(r for r in records if r.id == "QD-EXP-0004")
     assert "r1_protect_ceiling_s" in rec.meta
     assert (rec.meta["r1_protect_ceiling_s"] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+
+
+# ---- QD-EXP-0005, which supersedes QD-EXP-0004 from its own first session ---------------------------------------------
+
+
+FIFTH = {
+    "decision": "QD-DEC-0001",
+    "first_session": '"2026-12-28"',
+    "supersedes": "QD-EXP-0004",
+    "live_from": "null",
+    "paper_figures_sha256": "null",
+    "r1_protect_ceiling_s": "null",
+    "stop_fill_decides_exit": "null",
+    "stale_refusal_is_quote_age": "null",
+    "accepted_at": "null",
+}
+SET: dict[str, str | None] = {
+    "paper_figures_sha256": f"'{'a' * 64}'",
+    "r1_protect_ceiling_s": "10",
+    "stop_fill_decides_exit": "false",
+    "stale_refusal_is_quote_age": "false",
+    "accepted_at": '"2026-12-27T18:00:00-05:00"',
+}
+
+
+def with_fifth(
+    tmp_path: Path, status: str = "PROPOSED", older: str = "", over: dict[str, str | None] | None = None
+) -> list[str]:
+    """The issues of a registry whose QD-EXP-0005 has these front matter lines (None: the key is not there)."""
+    root = make_repo(tmp_path)
+    put(root, "decisions", "QD-DEC-0001", EXP.format(id="QD-DEC-0001", extra=""))
+    for n in range(1, 4):
+        put(root, "experiments", f"QD-EXP-000{n}", EXP.format(id=f"QD-EXP-000{n}", extra="decision: QD-DEC-0001\n"))
+    fourth = (
+        'decision: QD-DEC-0001\npaper_figures_sha256: null\nfirst_session: "2026-12-23"\nlive_from: null\n'
+        f"r1_protect_ceiling_s: null\n{older}"
+    )
+    put(root, "experiments", "QD-EXP-0004", EXP.format(id="QD-EXP-0004", extra=fourth))
+    extra = "".join(f"{k}: {v}\n" for k, v in {**FIFTH, **(over or {})}.items() if v is not None)
+    doc = EXP.format(id="QD-EXP-0005", extra=extra).replace("status: PROPOSED", f"status: {status}")
+    put(root, "experiments", "QD-EXP-0005", doc)
+    return codes(root)
+
+
+def test_qd_exp_0005_is_valid_with_its_owner_values_null_only_while_proposed(tmp_path: Path) -> None:
+    assert with_fifth(tmp_path / "proposed") == []
+    assert with_fifth(tmp_path / "accepted", "ACCEPTED", over=SET) == []
+    assert sorted(with_fifth(tmp_path / "early", "ACCEPTED")) == [
+        "bad-accepted-at",
+        "bad-paper-figures-sha256",
+        "bad-r1-ceiling",
+        "bad-stale-refusal-is-quote-age",
+        "bad-stop-fill-decides-exit",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("over", "issue"),
+    [
+        ({"first_session": None}, "bad-first-session"),
+        ({"first_session": "null"}, "bad-first-session"),
+        ({"first_session": '"soon"'}, "bad-first-session"),
+        ({"first_session": "12"}, "bad-first-session"),
+        ({"first_session": "true"}, "bad-first-session"),
+        ({"first_session": "2026-12-28 09:00:00"}, "bad-first-session"),  # a time, not a day
+        ({"first_session": '"2026-12-23"'}, "bad-first-session"),  # QD-EXP-0004's own first session
+        ({"first_session": '"2026-12-24"'}, "bad-first-session"),
+        ({"first_session": '"2026-12-29"'}, "bad-first-session"),  # Monday would go back to QD-EXP-0004
+        ({"first_session": '"2027-12-28"'}, "bad-first-session"),
+        ({"first_session": '"2026-12-22"'}, "bad-first-session"),  # before the record it supersedes began
+        ({"supersedes": None}, "bad-supersedes"),
+        ({"supersedes": "null"}, "bad-supersedes"),
+        ({"supersedes": "QD-EXP-0003"}, "bad-supersedes"),
+        ({"supersedes": "QD-EXP-0099"}, "bad-supersedes"),
+        ({"live_from": None}, "bad-live-from"),
+        ({"live_from": '"2026-12-28"'}, "bad-live-from"),  # not after its first session
+        ({"live_from": '"soon"'}, "bad-live-from"),
+        ({"paper_figures_sha256": None}, "bad-paper-figures-sha256"),
+        ({"paper_figures_sha256": "abc"}, "bad-paper-figures-sha256"),
+        ({"r1_protect_ceiling_s": None}, "bad-r1-ceiling"),
+        ({"r1_protect_ceiling_s": "0"}, "bad-r1-ceiling"),
+        ({"stop_fill_decides_exit": None}, "bad-stop-fill-decides-exit"),
+        ({"stop_fill_decides_exit": "1"}, "bad-stop-fill-decides-exit"),
+        ({"stop_fill_decides_exit": '"true"'}, "bad-stop-fill-decides-exit"),
+        ({"accepted_at": None}, "bad-accepted-at"),
+        ({"accepted_at": '"2026-12-27"'}, "bad-accepted-at"),  # a day, not a time
+        ({"accepted_at": '"2026-12-27T18:00:00"'}, "bad-accepted-at"),  # of no zone
+        ({"accepted_at": "true"}, "bad-accepted-at"),
+        ({"accepted_at": '"2020-01-01T00:00:00Z"'}, "bad-accepted-at"),  # before the record was written
+        ({"stale_refusal_is_quote_age": None}, "bad-stale-refusal-is-quote-age"),
+        ({"stale_refusal_is_quote_age": "1"}, "bad-stale-refusal-is-quote-age"),
+        ({"stale_refusal_is_quote_age": '"true"'}, "bad-stale-refusal-is-quote-age"),
+    ],
+)
+def test_qd_exp_0005_s_link_dates_and_owner_values_are_checked(
+    tmp_path: Path, over: dict[str, str | None], issue: str
+) -> None:
+    assert issue in with_fifth(tmp_path, over=over)
+
+
+@pytest.mark.parametrize(
+    ("older", "bad"),
+    [
+        ("superseded_by: null\nsuperseded_from: null\n", False),  # as the owner left it
+        ('superseded_by: QD-EXP-0005\nsuperseded_from: "2026-12-28"\n', False),
+        ('superseded_by: QD-EXP-0005\nsuperseded_from: "2026-12-24"\n', True),  # two days for one cut-over
+        ("superseded_by: QD-EXP-0005\nsuperseded_from: null\n", True),
+    ],
+)
+def test_a_closing_written_in_qd_exp_0004_must_say_the_same_day(tmp_path: Path, older: str, bad: bool) -> None:
+    assert ("bad-supersedes" in with_fifth(tmp_path, older=older)) is bad
+
+
+def test_the_real_qd_exp_0005_leaves_every_owner_value_unset_while_proposed(repo_root: Path) -> None:
+    records, _ = load_records(repo_root)
+    rec = next(r for r in records if r.id == "QD-EXP-0005")
+    assert (rec.meta["first_session"], rec.meta["supersedes"]) == ("2026-12-28", "QD-EXP-0004")
+    assert rec.meta["live_from"] is None and rec.meta["superseded_by"] is None and rec.meta["superseded_from"] is None
+    for key in (
+        "paper_figures_sha256",
+        "r1_protect_ceiling_s",
+        "stop_fill_decides_exit",
+        "stale_refusal_is_quote_age",
+        "accepted_at",
+    ):
+        assert (rec.meta[key] is None) == (rec.status == "PROPOSED")  # the owner writes it on accepting
+
+
+def test_the_records_the_owner_accepted_are_not_touched(repo_root: Path) -> None:
+    """The owner's decision: QD-EXP-0004, QD-DEC-0005 and QD-EXP-0003 keep every character they had."""
+    folder = repo_root / "registry" / "records"
+    assert {
+        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()[:32]
+        for name in ("experiments/QD-EXP-0004.md", "experiments/QD-EXP-0003.md", "decisions/QD-DEC-0005.md")
+    } == {
+        "experiments/QD-EXP-0004.md": "2cd61632dd8324e7bbc6b21bd5aa0bfc",
+        "experiments/QD-EXP-0003.md": "b9e8a8623b3946b2b2c45cbae1279379",
+        "decisions/QD-DEC-0005.md": "02460bae39d0c3868933c2266449f1bb",
+    }
+
+
+def test_the_real_qd_exp_0005_counts_its_milder_places_right(repo_root: Path) -> None:
+    body = next(r for r in load_records(repo_root)[0] if r.id == "QD-EXP-0005").body
+    head, _, rest = body.partition(" things are known that can give a better verdict here than under QD-EXP-0004.\n\n")
+    places = [x for x in rest.split("\n\n")[0].splitlines() if x.startswith("- ")]
+    assert head.endswith({5: "Five", 6: "Six", 7: "Seven"}[len(places)])
+    assert "name one entry" in rest and "for its age alone" in rest
+
+
+@pytest.mark.parametrize(
+    ("status", "at", "bad"),
+    [
+        ("PROPOSED", "accepted_at: null\n", False),
+        ("ACCEPTED", 'accepted_at: "2026-12-27T18:00:00-05:00"\n', False),
+        ("ACCEPTED", "accepted_at: 2026-12-27T18:00:00-05:00\n", False),
+        ("ACCEPTED", "accepted_at: null\n", True),
+        ("PROPOSED", "", True),
+        ("ACCEPTED", "", True),
+        ("ACCEPTED", 'accepted_at: "2026-12-27"\n', True),
+        ("ACCEPTED", "accepted_at: 2026-12-27 18:00:00\n", True),  # of no zone
+        ("ACCEPTED", "accepted_at: soon\n", True),
+        ("ACCEPTED", 'accepted_at: "2020-01-01T00:00:00Z"\n', True),  # before the record was written
+    ],
+)
+def test_qd_dec_0007_names_the_time_it_was_accepted(tmp_path: Path, status: str, at: str, bad: bool) -> None:
+    root = make_repo(tmp_path)
+    for n in range(1, 7):
+        put(root, "decisions", f"QD-DEC-000{n}", EXP.format(id=f"QD-DEC-000{n}", extra=""))
+    doc = EXP.format(id="QD-DEC-0007", extra=at).replace("status: PROPOSED", f"status: {status}")
+    put(root, "decisions", "QD-DEC-0007", doc)
+    assert ("bad-accepted-at" in codes(root)) is bad
+
+
+def test_the_real_qd_dec_0007_has_no_time_while_proposed(repo_root: Path) -> None:
+    rec = next(r for r in load_records(repo_root)[0] if r.id == "QD-DEC-0007")
+    assert (rec.meta["accepted_at"] is None) == (rec.status == "PROPOSED")

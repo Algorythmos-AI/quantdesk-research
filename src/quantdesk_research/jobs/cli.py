@@ -56,7 +56,8 @@ tca reads only the live account's rows (quantdesk_research.accounts, D-032): a d
 logs `not_live_evidence` (exit 3, no live input); a day mixing accounts cannot be read (4).
 tca, drift and attribution treat every day of the paper window [paper_from, live_from) as not live evidence,
 whatever its rows' labels say (QD-EXP-0004 rule 4): no report, `not_live_evidence`, exit 3. paper_from is the earlier
-of QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from is null (open-ended) until the swap. A
+of QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from is null (open-ended) until the swap,
+and is QD-EXP-0005's once that record is ACCEPTED. A
 registry that does not say the window readably refuses (4).
 
 Exit codes tell the truth: 0 every engine produced its report; 3 an input is missing; 4 an input (or the registry's
@@ -883,7 +884,9 @@ def main(argv: Sequence[str] | None = None, now: dt.datetime | None = None) -> i
         action="store_true",
         help="write QD-EXP-0003's closing report on a day from superseded_from on; refuse (2) any other day",
     )
-    ap4 = sub.add_parser("armed", help="QD-EXP-0004: score one armed paper session of the Options Clone")
+    ap4 = sub.add_parser(
+        "armed", help="QD-EXP-0004 and QD-EXP-0005: score one armed paper session of the Options Clone"
+    )
     ap4.add_argument("--date", type=dt.date.fromisoformat, help="session date (default: today, New York)")
     rp = sub.add_parser("replay")
     rp.add_argument("--engine", choices=ENGINES, required=True)

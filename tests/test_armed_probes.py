@@ -14,6 +14,7 @@ from quantdesk_research.registry import load_records
 from quantdesk_research.rehearsal import armed, armed_job
 from quantdesk_research.rehearsal.calendar import read_calendar
 from tests import test_armed_job as T
+from tests.test_automatic_from import accept_0005
 from tests.test_rehearsal import calendar_doc
 
 R = Path(T.__file__).resolve().parents[1]
@@ -281,7 +282,7 @@ def test_13_a_half_day_is_not_scored_and_never_holds_the_next_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Armed on paper on Thu 24 Dec (a half day): it is logged not_scored and Mon 28 Dec is scored after 23 Dec."""
-    root = T.registry(tmp_path, R)
+    root = accept_0005(T.registry(tmp_path, R))  # 28 Dec is that record's first session
     records = load_records(root)[0]
     got: dict[dt.date, tuple[int, str]] = {}
     for day in (dt.date(2026, 12, 23), dt.date(2026, 12, 24), dt.date(2026, 12, 28)):
@@ -449,7 +450,7 @@ def test_what_happens_on_the_half_day_s_span_counts_against_28_dec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
     evb(monkeypatch)
-    root = T.registry(tmp_path, R)
+    root = accept_0005(T.registry(tmp_path, R))  # 28 Dec is that record's first session
     recs = load_records(root)[0]
     fault = {"type": "disarm", "ts": "2026-12-23T22:00:00Z", "reason_code": "JOURNAL_FAILURE"}  # 17:00 New York
     rogue = {"type": "arm", "env": "paper", "issued_at": "2026-12-24T15:00:00Z", "expires_at": "2026-12-24T18:00:00Z"}

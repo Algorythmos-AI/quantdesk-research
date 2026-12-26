@@ -40,10 +40,12 @@ def require_live(rows: list[Mapping[str, Any]]) -> None:
 
 
 # The paper window [paper_from, live_from) from the registry (QD-EXP-0004 rule 4): paper_from is the earlier of
-# QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from (QD-EXP-0004) is null until the owner's
-# swap, and the window stays open-ended while it is.
+# QD-EXP-0003's superseded_from and QD-EXP-0004's first_session; live_from is null until the owner's swap, and the
+# window stays open-ended while it is. It is QD-EXP-0004's until QD-EXP-0005 is ACCEPTED and QD-EXP-0005's after: a
+# record the owner has not accepted never ends the window.
 PAPER_PERIOD_STARTS = (("QD-EXP-0003", "superseded_from"), ("QD-EXP-0004", "first_session"))
 WINDOW_RECORD = "QD-EXP-0004"
+SUCCESSOR = "QD-EXP-0005"
 
 
 def _day(v: Any) -> dt.date | None:
@@ -67,17 +69,16 @@ class PaperWindow:
 
 
 def paper_window(records: Iterable[Any]) -> PaperWindow | None:
-    """The paper window, or None when the registry does not say it readably (no start, or QD-EXP-0004 without a
-    `live_from` key, one that is neither null nor a date, or one on or before its `first_session`): the caller
-    refuses."""
+    """The paper window, or None when the registry does not say it readably (no start, or the record that ends it
+    without a `live_from` key, with one that is neither null nor a date, or with one on or before its `first_session`;
+    or, with QD-EXP-0005 ACCEPTED, a `live_from` in QD-EXP-0004 that is not the same): the caller refuses."""
     starts: list[dt.date] = []
-    end: dt.date | None = None
-    end_read = False
+    ends: dict[str, dt.date | None] = {}
     for r in records:
         for rid, field in PAPER_PERIOD_STARTS:
             if r.id == rid and (d := _day(r.meta.get(field))) is not None:
                 starts.append(d)
-        if r.id == WINDOW_RECORD:
+        if r.id == WINDOW_RECORD or (r.id == SUCCESSOR and r.status == "ACCEPTED"):
             if "live_from" not in r.meta:
                 return None
             v = r.meta["live_from"]
@@ -87,10 +88,13 @@ def paper_window(records: Iterable[Any]) -> PaperWindow | None:
             first = _day(r.meta.get("first_session"))
             if end is not None and (first is None or end <= first):
                 return None  # a live_from on or before the first session would shut or invert the window
-            end_read = True
-    if not starts or not end_read:
+            ends[r.id] = end
+    if not starts or WINDOW_RECORD not in ends:
         return None
-    return PaperWindow(min(starts), end)
+    older = ends[WINDOW_RECORD]
+    if SUCCESSOR in ends and older is not None and older != ends[SUCCESSOR]:
+        return None  # two ends for one window
+    return PaperWindow(min(starts), ends.get(SUCCESSOR, older))
 
 
 def require_not_paper_day(day: dt.date, window: PaperWindow) -> None:
