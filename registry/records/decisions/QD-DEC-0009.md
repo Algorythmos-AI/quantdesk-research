@@ -33,7 +33,7 @@ status `unknown` is not enough. An entry that two plans name counts for neither.
 
 1. **Our ask was refused,** in the sense above, at a time from the bar's end to the next bar's end. Every decision line
    our bot has at that key says it asked: `entered` or `entry-refused`, for this signal. Plans with no `entry_id` count
-   as plans too.
+   as plans too. A signal marked `already` is no ask.
 2. **The paper desk saw the same signal and refused it itself.** It has at least one decision line for that name and bar,
    and every such line says `signal-refused` and holds our signal, not marked `already`.
 3. **Only its own trades stopped it.** Every live signal at that key has a list `failed` that is not empty and holds
@@ -50,8 +50,25 @@ status `unknown` is not enough. An entry that two plans name counts for neither.
 7. **Nothing that can be read says our own bot broke its rules.** The entry stays unexplained when, at the bar's end:
    - a trade of ours that filled by then, or whose fill time cannot be read, was not closed;
    - we had already filled 2 entries in that name, or 5 that day, which is all our bot may do;
+   - an entry order of ours, sent before this ask, had not ended when the ask came in, or nobody can say;
+   - **our own losses surely called for a pause,** by the word described below;
    - the list holds `off`, we filled at least 2 of the paper desk's last 3 closed trades, and the later of ours closed less
      than 30 minutes before. Those were losses there, so our own pause was due.
+
+**The word on our own trades.** The evening command gives each trade of ours that was bought and sold that day one word,
+`lost`: `yes`, `no` or `unknown`. It is worked out on the server from the order service's own fills, never from our bot's
+booking, and no price or amount leaves the server with it. Sold at the buying price is `yes`: the fees make it a loss. Sold
+for a cent a share more, or better, is `no`. All else is `unknown`: a missing or odd fill, less sold than bought, or a price
+that is not the broker's own.
+
+A pause was *surely due* when it follows in every reading of the words that are not known: our last 3 sales lost; or our
+last 2 lost and the later was less than 30 minutes before the ask; or a trade of the same name lost less than 20 minutes
+before it. The sale's time is the broker's and the ask's time the order service's, so 2 seconds are left between them. A
+word counts only when its row stood in the order service's journal before the ask: later, our bot could not know it. With a
+sale time missing, or two the same, the order of the sales is not known.
+
+**A word can only make an answer harder.** `yes` can turn an unknown entry back into an unexplained one. `no` and `unknown`
+never excuse anything. A session staged without the words is read as before them.
 
 | Block | A trade we were refused must be |
 |---|---|
@@ -71,7 +88,7 @@ Each refused trade behind a use is therefore listed with `contract: not compared
 ## After a use
 
 **An `insufficient` session is a NO-GO for the next night, until a person has read the session and the owner has decided.**
-He decides each time. The reading holds three checks:
+He decides each time. The reading holds four checks:
 
 1. Should our bot have paused by its own trades: two losses in a row, three in a row, 20 minutes for one name? Source: the
    order service's own fills, never the bot's plans.
@@ -79,19 +96,30 @@ He decides each time. The reading holds three checks:
    the account's size and its open positions at that moment.
 3. Did both desks choose the same contract for each refused trade, and if not, is the reason known? Source: both desks'
    plans and decision lines on the server.
+4. **Did a stop by amount trip, or should it have?** Our bot stops for the day, the week or until it is cleared when it has
+   lost a set amount. The paper desk's amounts are larger, so ours can be due alone. Source: the order service's own fills
+   against our bot's limits, and its latches.
 
-A yes to the first, a no to the second, or a contract difference with no known reason is written down as a possible fault,
-whatever the score says, and put to the owner. The person who writes the session report counts the sessions in which this
-record was used and tells the owner after the second, and after each one from then on.
+A yes to the first, a no to the second, a stop under the fourth that was due and not kept, or a contract
+difference with no known reason is written down as a possible fault, whatever the score says, and put to the owner. The
+person who writes the session report counts the sessions in which this record was used and tells the owner after the
+second, and after each one from then on.
 
 Our bot counts a trade as a loss when it closes below zero after fees, so one sold at its buying price is a loss.
 
-**What only this reading can find.** The staged data does not say which trades lost. So the scorer cannot tell when our bot
-forgot a pause that its **own** losses called for: after two in a row, after three in a row, or for one name. A session with
-such a fault failed before this record, and can be `insufficient` with it. Each use therefore names, under
-`our_own_blocks_possible`, the pauses our own trades could have called for, by the number and the exit times in our bot's
-plans. The bot itself counts the 20 minutes from when it notices the exit, a little later. **A list that is not empty is
-where the reader starts.** An empty one does not replace the first check.
+**What only this reading can find.** The word `lost` holds no amount and is not always known. So the scorer cannot see:
+
+- **a stop by amount** (day, week, or the fall from the best point) that our bot forgot: nothing staged shows it, and no use
+  names it. The fourth check is the only guard;
+- a pause that rests on a word that is `unknown`, or on the last seconds or minutes before a pause ends. The bot counts a
+  pause from when it notices the sale, a little later than the sale itself, and longer if it was down;
+- our bot's other stops: a feed that is not fit, a journal that failed, a trade whose result it does not know;
+- a trade closed outside our own orders, and whether the contract of the ask itself was the paper desk's.
+
+A session with such a fault failed before this record, and can be `insufficient` with it. Each use therefore names, under
+`our_own_blocks_possible`, the pauses our own trades can have called for, by their number, the exit times in our bot's plans
+and the words, and lists our own trades with their words under `our_trades`. **A list of pauses that is not empty is where
+the reader starts.** An empty one replaces neither the first check nor the fourth.
 
 ## Which accepted sentences this record adds to
 
@@ -118,21 +146,36 @@ scorer. This record reads it that way: **a refused ask is an entry of ours.**
 
 - **It can make a score better in one way:** from `fail` to `insufficient`. It can never give a `pass`.
 - **It can hide a fault of our bot as `insufficient`,** one that failed the session before. That is why each use is listed,
-  and why a person makes the three checks.
+  and why a person makes the four checks.
 - **Every result on which this record counts says so:** under `lab_own_trades`, the `accepted_at` that was read here, and
-  each use with its bar, the paper desk's blocks, our refusal codes, the trades behind it and the pauses of our own that were possible. With no use the list is empty.
+  each use with its bar, the paper desk's blocks, our refusal codes, the trades behind it,
+  our own trades with their words and the pauses of our own that were possible. With no use the list is empty.
   The line the evening command prints gives the number of uses.
 - **QD-DEC-0008 goes first.** This record is built on it and its number follows it. On a later automatic night a refusal
   under the limit of one entry is `explained` only through QD-DEC-0008, and without that point 1 cannot hold for it.
 - **The accepted record must be in the research release on the server before that evening's command runs.** The records are
   part of that release: accepted in time but not installed, it is not read, and that session's result stays.
+- **The words come from the evening command** on the server, which is released apart from research. Until it stages them,
+  every trade of ours is `unknown` and nothing else changes.
 - Until this record is accepted, every session is scored exactly as before it, to the byte.
 - **No session is known that tests it and has not been seen.** 28 December had been read in full when it was written. The
   first test is the first session after acceptance in which it is used. Every session before that is reported as not used.
 
+## Considered and not done
+
+Both of these would make a verdict milder, from `fail` to `insufficient`. No real night has shown the need for either. What
+it costs to leave them out is that an honest night can fail, as it did before this record. **Neither is added without a new
+record that the owner accepts.**
+
+- **Letting the word replace the rule on the paper desk's last 3 trades** (the last line of point 7). When two of those three
+  were ours too, and ours were no losses, our own pause was not due, and the entry stays unexplained all the same.
+- **Reading our sale's time from the order service** where point 7 asks whether a trade of ours was not closed. Our bot
+  notices a sale some seconds later than it happens. When the bar ends between the two, its plan says that it still held the
+  trade, and the entry stays unexplained.
+
 ## What was read, and what was not
 
-The blocks' names and numbers (2 and 3 losses, 20 and 30 minutes, 2 entries a name, 5 a day) were read in our copy of the engine, quantdesk-options-clone
-at ffee5f6. The paper desk's own code was not read for this. That it lists every failed block, with `off` first and the code
-`losses`, was seen in its decision file of 28 December. `open-position` was not seen in that file.
+The blocks' names and numbers (2 and 3 losses, 20 and 30 minutes, 2 entries a name, 5 a day, the fee) were read in our
+copy of the engine, quantdesk-options-clone at ffee5f6. The paper desk's own code was not read for this. That it
+lists every failed block, with `off` first and the code `losses`, was seen in its decision file of 28 December. `open-position` was not seen in that file.
 **Before the owner accepts this record, someone reads the four names and the first four numbers in the version the paper desk runs.**

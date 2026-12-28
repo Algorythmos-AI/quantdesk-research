@@ -15,6 +15,8 @@ from typing import Any
 
 from quantdesk_research.rehearsal.session import LAB_ENTRY_ACTIONS
 
+# The numbers of our own bot stand here and nowhere else: tests/test_our_own_losses.py compares each with its released
+# config. The first four are the paper desk's too, by its own block names.
 RECORD = "QD-DEC-0009"
 Key = tuple[str, str, str, str]  # root, signal bar, setup, side
 LOSS_PAUSE, DONE, COOLDOWN, HELD = "loss-pause", "off", "cooldown", "open-position"
@@ -24,7 +26,10 @@ PAUSE_AFTER, DONE_AFTER = 2, 3  # losses in a row
 NAME_WAIT, PAUSE = dt.timedelta(minutes=20), dt.timedelta(minutes=30)
 BAR = dt.timedelta(minutes=2)
 PER_NAME, PER_DAY = 2, 5  # filled entries our own bot may have in one name and in one day
+CLOCKS = dt.timedelta(seconds=2)  # a sale has the broker's time, an ask the order service's
 FILLED, REFUSED = "filled", "refused"
+LOST, WON, UNKNOWN = "yes", "no", "unknown"  # what the evening command says of a trade of ours, by the fills alone
+FEE, LEAST_GAIN = 0.03, 0.01  # per contract each way; and per share, the least the evening command calls no loss
 
 
 @dataclass(frozen=True)
@@ -40,7 +45,7 @@ class Trade:
 @dataclass(frozen=True)
 class Use:
     """One entry of ours the record speaks of: the paper desk's blocks, the trades of its own they look at, and the
-    blocks our own trades can have called for, had they lost (nothing staged says whether they did)."""
+    blocks our own trades can have called for: had those with no word lost."""
 
     blocks: list[str]
     trades: list[Trade]
@@ -49,11 +54,14 @@ class Use:
 
 @dataclass(frozen=True)
 class Own:
-    """One filled trade of ours. `closed`: None unless the bot's plan says closed, with a time that can be read."""
+    """One filled trade of ours. `closed`: None unless the bot's plan says closed, with a time that can be read.
+    `lost` and `sold`: the word and the broker's time of its closing fill, from a row that stood before the ask."""
 
     key: Key
     filled: dt.datetime | None
     closed: dt.datetime | None
+    lost: str = UNKNOWN
+    sold: dt.datetime | None = None
 
 
 def _last(trades: Sequence[Trade], n: int, end: dt.datetime) -> tuple[list[Trade], list[Trade], int]:
@@ -154,14 +162,45 @@ def entry_lines(lab: Sequence[Mapping[str, Any]]) -> Counter[Key]:
 
 
 def our_blocks_possible(own: Sequence[Own], root: str, end: dt.datetime) -> list[str]:
-    """The blocks our own trades would have called for if they lost, by their number and times."""
-    done = [(t.key[0], t.closed) for t in own if t.closed is not None and t.closed <= end]
-    out = [DONE] if len(done) >= DONE_AFTER else []
-    if len(done) >= PAUSE_AFTER and end - max(at for _, at in done) <= PAUSE:
+    """The blocks our own trades can have called for, by their number, their times and their words."""
+    done = sorted((t.closed, t.lost != WON, t.key[0]) for t in own if t.closed is not None and t.closed <= end)
+
+    def all_lost(n: int) -> bool:
+        """Whether the last `n` can all have lost, in whatever order equal times are read."""
+        if len(done) < n:
+            return False
+        edge = done[-n][0]
+        after = [may for at, may, _ in done if at > edge]
+        return all(after) and sum(may for at, may, _ in done if at == edge) >= n - len(after)
+
+    out = [DONE] if all_lost(DONE_AFTER) else []
+    if all_lost(PAUSE_AFTER) and end - done[-1][0] <= PAUSE:
         out.append(LOSS_PAUSE)
-    if any(name == root and end - at <= NAME_WAIT for name, at in done):
+    if any(may and name == root and end - at <= NAME_WAIT for at, may, name in done):
         out.append(COOLDOWN)
     return out
+
+
+def our_pause_was_due(own: Sequence[Own], root: str, asked: dt.datetime | None) -> bool:
+    """Whether losses of our own surely called for a pause when we asked (point 7), in every reading of what is not
+    known. The bot counts a pause from when it noticed the sale, never before the sale itself."""
+    if asked is None:
+        return False
+    times = [t.sold for t in own]
+    if all(t.lost == LOST for t in own):
+        row = len(own)  # their order says nothing
+    elif None in times or len(set(times)) != len(times):
+        row = 0
+    else:
+        latest = sorted(((t.sold, t.lost) for t in own if t.sold is not None), reverse=True)
+        row = next(n for n, (_, word) in enumerate(latest) if word != LOST)
+    if row >= DONE_AFTER:
+        return True
+    known = [at for at in times if at is not None]
+    if row >= PAUSE_AFTER and len(known) == len(times) and asked < max(known) + PAUSE - CLOCKS:
+        return True
+    wait = NAME_WAIT - CLOCKS
+    return any(t.key[0] == root and t.lost == LOST and t.sold is not None and asked < t.sold + wait for t in own)
 
 
 def lab_trades(
@@ -207,13 +246,14 @@ def looked_at(failed: Sequence[str], trades: Sequence[Trade], root: str, end: dt
 @dataclass(frozen=True)
 class Desks:
     """What the scorer has read of the session. `ours_at`: FILLED, REFUSED or None (neither, or not surely one of them)
-    for our entry at a key. `read`: a time with its zone, else None."""
+    for our entry at a key. `read`: a time with its zone, else None. `asked`: when the order service got the ask."""
 
     lab: Sequence[Mapping[str, Any]]
     lab_plans: Mapping[Key, Sequence[Mapping[str, Any]]]
     ours_at: Callable[[Key], str | None]
     our_trades: Sequence[Own]
     read: Callable[[Any], dt.datetime | None]
+    asked: dt.datetime | None = None
 
 
 def use_of(k: Key, end: dt.datetime, desks: Desks) -> Use | None:
@@ -229,6 +269,8 @@ def use_of(k: Key, end: dt.datetime, desks: Desks) -> Use | None:
         return None  # we asked while we held a trade of our own
     if len(own) >= PER_DAY or sum(t.key[0] == k[0] for t in own) >= PER_NAME:
         return None  # one more entry than our own bot may have
+    if our_pause_was_due(own, k[0], desks.asked):
+        return None  # our own losses called for a pause, and we asked
     exits = {t.key: t.closed for t in own if t.closed is not None}
     for failed in lists:
         if not caused(failed, trades, k[0], end) or we_should_have_paused(failed, trades, exits, end):

@@ -795,6 +795,11 @@ def test_our_own_exit_that_cannot_be_read_is_read_against_us() -> None:
     assert lab_own_trades.we_should_have_paused(["off"], trades, {}, dt.datetime.fromisoformat(ny("13:00:00")))
 
 
+def test_two_of_ours_that_share_one_place_among_the_three_are_one() -> None:
+    trades = [trade(1, "10:20:00", both), trade(2, "10:20:00", both), trade(3, "10:30:00"), trade(4, "12:31:00")]
+    assert not lab_own_trades.we_should_have_paused(["off"], trades, {}, dt.datetime.fromisoformat(ny("13:00:00")))
+
+
 def own(closed: str, root: str = "CCC", bar: str = "b") -> Any:
     at = [dt.datetime.fromisoformat(ny(x)) for x in ("10:00:00", closed)]
     return lab_own_trades.Own((root, f"{bar}{closed}", "s1", "call"), at[0], at[1])

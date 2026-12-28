@@ -24,6 +24,14 @@ jobs:
         run: make lint
       - name: Types (mypy --strict)
         run: make typecheck
+      - name: The bot's released config, for the test that compares its numbers with ours
+        run: |
+          mkdir -p "$RUNNER_TEMP/bot-config"
+          for f in options_clone.yaml risk.yaml; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/bot-config/$f" \
+              "https://raw.githubusercontent.com/Algorythmos-AI/quantdesk-options-clone/main/config/$f"
+          done
+          echo "QD_OPTIONS_CLONE_CONFIG=$RUNNER_TEMP/bot-config" >> "$GITHUB_ENV"
       - name: Tests (network blocked by the autouse fixture)
         run: make test
       - name: Registry

@@ -686,10 +686,40 @@ def score(
         sent = any(o.get("event") in ("sent", "fill", "partial_fill") or _leg(o) != "" for o in rows)
         return lab_own_trades.REFUSED if refusal_of.get(k) == "explained" and not sent and not p.get("filled") else None
 
+    def the_word(p: Mapping[str, Any], before: Any) -> tuple[str, dt.datetime | None]:
+        """Whether a trade of ours lost, and when it was sold, by the one word staged on its closing fill, if that row
+        stood in the order service's journal before the row `before`: later, the bot could not know it."""
+        rows = [o for o in by_intent.get(str(p.get("entry_id")), []) if o.get("lost") is not None]
+        if len(rows) != 1 or str(p.get("entry_id")) in shared:
+            return lab_own_trades.UNKNOWN, None
+        (o,) = rows
+        known = o["lost"] in (lab_own_trades.LOST, lab_own_trades.WON) and _leg(o) in ("p", "x", "f")
+        if not known or not is_number(o.get("seq")) or not is_number(before) or o["seq"] >= before:
+            return lab_own_trades.UNKNOWN, None
+        return str(o["lost"]), _ts(o.get("broker_filled_at"))
+
+    def an_order_of_ours_worked(before: Any) -> bool:
+        """Whether an entry order of ours, sent before the row `before`, had not ended there; true if nobody can say."""
+        over = ("fill", "cancel_confirmed", "rejected")
+        ours = [o for o in orders if _leg(o) == "e" and o.get("engine") in (None, "options_clone")]
+        if not is_number(before) or not all(is_number(o.get("seq")) for o in ours):
+            return True
+        early = [o for o in ours if o["seq"] < before]
+        never_there = ("resolved", "ABSENT_AFTER_WINDOW")
+        ended = {
+            str(o["client_order_id"])
+            for o in early
+            if o.get("event") in over or (o.get("event"), o.get("reason_code")) == never_there
+        }
+        return any(o.get("event") == "sent" and str(o["client_order_id"]) not in ended for o in early)
+
     def by_its_own_trades(k: tuple[str, str, str, str]) -> bool:
         """Whether QD-DEC-0009 speaks of our entry at `k`; each time it does, the use is listed in the result."""
         if uses is None or lab is None or lplans is None:
             return False
+        rows = entry_rows_of(cplans_at[k][0])
+        received = next((o for o in rows if o.get("event") == "intent_received"), {})
+        first = received.get("seq")
         desks = lab_own_trades.Desks(
             lab=lab,
             lab_plans=lplans_at,
@@ -699,21 +729,22 @@ def score(
                     (str(p.get("root")), str(p.get("signal_bar")), str(p.get("setup")), str(p.get("side"))),
                     _ts(p.get("filled_at")),
                     _ts(p.get("exit_at")) if p.get("state") == "closed" else None,
+                    *the_word(p, first),
                 )
                 for p in cplans
                 if p.get("filled") or (p.get("entry_id") and bought(p))
             ],
             read=_ts,
+            asked=_ts(received.get("ts")),
         )
         end = _bar_time(day, k[1])
         use = lab_own_trades.use_of(k, end, desks)
-        rows = entry_rows_of(cplans_at[k][0])
         # our own decision line must say that the bot asked there, and the order service that it asked at that time
         said = seen.get(k, [])
         asked = bool(said) and all(x.chosen and x.action in LAB_ENTRY_ACTIONS for x in said)
         times = [_ts(o.get("ts")) for o in rows]
         in_time = all(t is not None and end <= t <= end + lab_own_trades.BAR for t in times)
-        if use is None or not asked or not in_time:
+        if use is None or not asked or not in_time or an_order_of_ours_worked(first):
             return False
         uses.append(
             {
@@ -727,6 +758,11 @@ def score(
                     for t in use.trades
                 ],
                 "our_own_blocks_possible": use.ours_possible,
+                "our_trades": [
+                    {"chain": chain[t.key[0]], "bar": t.key[1], "lost": t.lost}
+                    for t in sorted(desks.our_trades, key=lambda t: t.key[1])
+                    if t.filled is None or t.filled <= end
+                ],
             }
         )
         uses.sort(key=lambda u: (u["bar"], u["chain"]))
