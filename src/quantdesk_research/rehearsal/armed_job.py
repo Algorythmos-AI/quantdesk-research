@@ -43,6 +43,7 @@ from quantdesk_research.rehearsal.armed import (
     FIRST_NIGHT_CAP,
     FIRST_NIGHT_RECORD,
     LATCH_BUILDS,
+    LATER_NIGHT_RECORD,
     NY,
     SUCCESSOR,
     ArmedError,
@@ -65,6 +66,7 @@ from quantdesk_research.rehearsal.armed import (
     is_automatic,
     known_actor,
     latch_loss,
+    later_night,
     named_day,
     of_day,
     order_not_ours,
@@ -383,12 +385,20 @@ def score(
     # The first automatic night's one-entry refusal is explained by QD-DEC-0007 alone, on such a night, and for each
     # refusal only after an entry of that night (`entry_before`): the order service sends the code for a fault too. The
     # record counts only when it was accepted before the session opened, by its own `accepted_at`.
-    capped = (
-        any(granted != "no" for _, granted in automatic)
-        and first_night(_evidence(base), span[1]) != "passed"
-        and FIRST_NIGHT_CAP in explained_refusals(records, FIRST_NIGHT_RECORD)
-        and any(r.id == FIRST_NIGHT_RECORD and accepted_in_time(r, day) for r in records)
-    )
+    under_yes = any(granted != "no" for _, granted in automatic)
+    passed = first_night(_evidence(base), span[1]) == "passed"
+
+    def explains_the_cap(rid: str) -> bool:
+        return FIRST_NIGHT_CAP in explained_refusals(records, rid) and any(
+            r.id == rid and accepted_in_time(r, day) for r in records
+        )
+
+    capped = under_yes and not passed and explains_the_cap(FIRST_NIGHT_RECORD)
+    # On an automatic night after the first one the order service's own record of the night says whether the limit still
+    # held (QD-DEC-0008). None: that record does not speak of this session, and nothing below differs from before it.
+    later: str | None = None
+    if under_yes and passed and explains_the_cap(LATER_NIGHT_RECORD):
+        later = later_night(_evidence(base), day, [r for r, _ in automatic])
     by_intent: dict[str, list[Mapping[str, Any]]] = {}
     for o in orders:
         by_intent.setdefault(str(o.get("intent_id")), []).append(o)
@@ -419,13 +429,15 @@ def score(
         k = key_of.get(str(o.get("intent_id")))
         got, complete = _codes(o)
         at = _ts(o.get("ts"))
+        limit = FIRST_NIGHT_CAP in got and (capped or later in ("held", "unknown")) and entry_before(orders, o)
         here = explained_at(
-            explained | {FIRST_NIGHT_CAP} if capped and entry_before(orders, o) else explained,
+            explained | {FIRST_NIGHT_CAP} if limit else explained,
             owner_disarmed=at is not None and owner_disarmed_before(audit, at, amended=amended),
             execution_version=version,
             latch_builds=LATCH_BUILDS,
         )
-        st = refusal_status(got, here, complete=complete)
+        # the night's record not known: the limit cannot be told from a fault; `unknown`, unless another code fails it
+        st = refusal_status(got, here, complete=complete and not (limit and later == "unknown"))
         if _leg(o) not in ("", "e"):
             st = "unexplained"  # a protect, exit or flatten leg refused: no owner limit may block an exit
         refused_runs.append(st)  # every refusal counts: unexplained fails, unknown is at best insufficient
@@ -506,14 +518,17 @@ def score(
     if amended and unread_page(_evidence(base), span):
         doubts.append("unread_page")
     # The first automatic night is one contract and one entry (the owner's limit): more of either fails the session.
+    # So is a later one that the order service's record of the night says was held to the limit (QD-DEC-0008).
     # An automatic night that nothing readable places before or after the first one is not judged. Where the mark is
     # staged but not readable the limit is read as in force, as the order service itself reads such a mark.
     over: list[str] = []
-    if any(granted != "no" for _, granted in automatic):
+    if under_yes:
         mark = first_night(_evidence(base), span[1])
         if mark in ("missing", "unreadable"):
             doubts.append("first_night_mark")
-        if mark in ("first", "unreadable") or first_night_capped(orders):
+        if later == "unknown":
+            doubts.append("auto_night")
+        if mark in ("first", "unreadable") or later == "held" or first_night_capped(orders):
             over, readable = over_one_contract(orders)
             if not readable:
                 doubts.append("first_night_quantity")
@@ -534,6 +549,9 @@ def score(
             "stop_fill_decides_exit": owner.stop_fill_decides,
             "stale_refusal_is_quote_age": owner.stale_refusals,
         }
+    if later is not None:
+        read = next(r.meta.get("accepted_at") for r in records if r.id == LATER_NIGHT_RECORD)
+        doc["later_night"] = {"record": LATER_NIGHT_RECORD, "accepted_at": as_read(read), "limit": later}
     if doubts:
         doc["unjudged"] = doubts
     if unplanned:
