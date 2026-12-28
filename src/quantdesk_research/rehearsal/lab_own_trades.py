@@ -8,9 +8,12 @@ Keys hold a name and stay in this module's memory; what the scorer writes of the
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from quantdesk_research.rehearsal.session import LAB_ENTRY_ACTIONS
 
 RECORD = "QD-DEC-0009"
 Key = tuple[str, str, str, str]  # root, signal bar, setup, side
@@ -20,6 +23,7 @@ DONE_CODES = ["losses"]  # `off` has other codes, and none of them is a loss of 
 PAUSE_AFTER, DONE_AFTER = 2, 3  # losses in a row
 NAME_WAIT, PAUSE = dt.timedelta(minutes=20), dt.timedelta(minutes=30)
 BAR = dt.timedelta(minutes=2)
+PER_NAME, PER_DAY = 2, 5  # filled entries our own bot may have in one name and in one day
 FILLED, REFUSED = "filled", "refused"
 
 
@@ -35,10 +39,21 @@ class Trade:
 
 @dataclass(frozen=True)
 class Use:
-    """One entry of ours the record speaks of: the paper desk's blocks, and the trades of its own they look at."""
+    """One entry of ours the record speaks of: the paper desk's blocks, the trades of its own they look at, and the
+    blocks our own trades can have called for, had they lost (nothing staged says whether they did)."""
 
     blocks: list[str]
     trades: list[Trade]
+    ours_possible: list[str]
+
+
+@dataclass(frozen=True)
+class Own:
+    """One filled trade of ours. `closed`: None unless the bot's plan says closed, with a time that can be read."""
+
+    key: Key
+    filled: dt.datetime | None
+    closed: dt.datetime | None
 
 
 def _last(trades: Sequence[Trade], n: int, end: dt.datetime) -> tuple[list[Trade], list[Trade], int]:
@@ -72,8 +87,11 @@ def caused(failed: Sequence[str], trades: Sequence[Trade], root: str, end: dt.da
     held = _held(trades, end)
     if bool(held) != (HELD in failed) or any(t.ours != REFUSED for t in held):
         return False
+    if HELD in failed and any(t.ours != REFUSED for t in trades if t.filled <= end < t.closed):
+        return False  # it held a trade we made too, sold within the next bar
     can = {
-        LOSS_PAUSE: _refused_among_last(trades, PAUSE_AFTER, end),
+        LOSS_PAUSE: _refused_among_last(trades, PAUSE_AFTER, end)
+        and any(t.closed <= end and end - t.closed <= PAUSE for t in trades),
         DONE: _refused_among_last(trades, DONE_AFTER, end),
         COOLDOWN: any(t.ours == REFUSED for t in _waits(trades, root, end)),
         HELD: bool(held),
@@ -125,9 +143,30 @@ def lab_blocks(lab: Sequence[Mapping[str, Any]], k: Key) -> list[list[str]] | No
     return out or None
 
 
+def entry_lines(lab: Sequence[Mapping[str, Any]]) -> Counter[Key]:
+    """How many decision lines of the paper desk entered at each key (a line enters its last live signal)."""
+    out: Counter[Key] = Counter()
+    for r in lab:
+        live = [s for s in r.get("signals", []) if not s.get("already")]
+        if r.get("action") in LAB_ENTRY_ACTIONS and live:
+            out[(str(r["root"]), str(r["bar"]), str(live[-1]["setup"]), str(live[-1]["side"]))] += 1
+    return out
+
+
+def our_blocks_possible(own: Sequence[Own], root: str, end: dt.datetime) -> list[str]:
+    """The blocks our own trades would have called for if they lost, by their number and times."""
+    done = [(t.key[0], t.closed) for t in own if t.closed is not None and t.closed <= end]
+    out = [DONE] if len(done) >= DONE_AFTER else []
+    if len(done) >= PAUSE_AFTER and end - max(at for _, at in done) <= PAUSE:
+        out.append(LOSS_PAUSE)
+    if any(name == root and end - at <= NAME_WAIT for name, at in done):
+        out.append(COOLDOWN)
+    return out
+
+
 def lab_trades(
     plans: Mapping[Key, Sequence[Mapping[str, Any]]],
-    entries: set[Key],
+    entries: Mapping[Key, int],
     ours_at: Callable[[Key], str | None],
     read: Callable[[Any], dt.datetime | None],
     k: Key,
@@ -135,7 +174,7 @@ def lab_trades(
 ) -> list[Trade] | None:
     """The paper desk's trades that filled by the end of the bar after `k`'s, each traced to one of ours; None when one
     of them, or an entry of its own with no plan, is not (point 5)."""
-    if any(e not in plans for e in entries if e[1] <= k[1]):
+    if any(n > len(plans.get(e, ())) for e, n in entries.items() if e[1] <= k[1]):
         return None
     out: list[Trade] = []
     for key, at_key in plans.items():
@@ -168,14 +207,12 @@ def looked_at(failed: Sequence[str], trades: Sequence[Trade], root: str, end: dt
 @dataclass(frozen=True)
 class Desks:
     """What the scorer has read of the session. `ours_at`: FILLED, REFUSED or None (neither, or not surely one of them)
-    for our entry at a key. `our_trades`: per filled trade of ours its key, fill time and exit time as the bot's plan
-    names them. `read`: a time with its zone, else None."""
+    for our entry at a key. `read`: a time with its zone, else None."""
 
     lab: Sequence[Mapping[str, Any]]
     lab_plans: Mapping[Key, Sequence[Mapping[str, Any]]]
-    lab_entries: set[Key]
     ours_at: Callable[[Key], str | None]
-    our_trades: Sequence[tuple[Key, dt.datetime | None, dt.datetime | None]]
+    our_trades: Sequence[Own]
     read: Callable[[Any], dt.datetime | None]
 
 
@@ -184,15 +221,17 @@ def use_of(k: Key, end: dt.datetime, desks: Desks) -> Use | None:
     if desks.ours_at(k) != REFUSED:
         return None
     lists = lab_blocks(desks.lab, k)
-    trades = lab_trades(desks.lab_plans, desks.lab_entries, desks.ours_at, desks.read, k, end)
+    trades = lab_trades(desks.lab_plans, entry_lines(desks.lab), desks.ours_at, desks.read, k, end)
     if lists is None or trades is None:
         return None
-    for _, filled, closed in desks.our_trades:
-        if (filled is None or filled <= end) and (closed is None or closed > end):
-            return None  # we asked while we held a trade of our own
-    exits = {key: closed for key, _, closed in desks.our_trades if closed is not None}
+    own = [t for t in desks.our_trades if t.filled is None or t.filled <= end]
+    if any(t.closed is None or t.closed > end for t in own):
+        return None  # we asked while we held a trade of our own
+    if len(own) >= PER_DAY or sum(t.key[0] == k[0] for t in own) >= PER_NAME:
+        return None  # one more entry than our own bot may have
+    exits = {t.key: t.closed for t in own if t.closed is not None}
     for failed in lists:
         if not caused(failed, trades, k[0], end) or we_should_have_paused(failed, trades, exits, end):
             return None
     blocks = list(dict.fromkeys(b for failed in lists for b in failed))
-    return Use(blocks, looked_at(blocks, trades, k[0], end))
+    return Use(blocks, looked_at(blocks, trades, k[0], end), our_blocks_possible(own, k[0], end))

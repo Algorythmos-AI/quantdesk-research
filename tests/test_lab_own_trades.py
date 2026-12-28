@@ -201,6 +201,9 @@ def test_the_seven_asks_are_unknown_and_each_is_listed(tmp_path: Path) -> None:
         ("11:10", "refused", "not compared"),
         ("12:52", "refused", "not compared"),
     ]
+    assert fifth["our_own_blocks_possible"] == []  # one trade of our own: no pause of ours was possible
+    third = told["uses"][0]
+    assert [t["bar"] for t in third["trades"]] == ["10:04", "11:10"]
     text = json.dumps(doc)
     assert not any(name in text for name in ("AAA", "BBB", "CCC", "DDD"))  # no symbol in a result (rule 9)
 
@@ -485,6 +488,59 @@ def the_signal_twice_and_once_for_another_block(n: Night) -> None:
     lab_line(n, "11:16")["signals"].append(lab_signal("s1", reason="room", failed=["room"], why={}))
 
 
+def a_plan_of_ours_with_no_setup(n: Night) -> None:
+    n["cplans"].append({"entry_id": "", "filled": True, "state": "open", "root": "ZZZ", "signal_bar": "10:00"})
+
+
+def lab_entered_twice_with_one_plan(n: Night) -> None:
+    n["lab"].append(lab_entry("11:10", root="BBB"))
+
+
+def lab_entry_of_the_same_bar_with_no_plan(n: Night) -> None:
+    n["lab"].append(lab_entry("11:16", root="EEE"))
+
+
+def lab_plan_that_does_not_say_whether_it_filled(n: Night) -> None:
+    lab_trade(n, 20, "EEE", "10:40", "10:40:30", "10:50:00").update(filled=None, filled_at=None)
+
+
+def our_trade_still_selling(n: Night) -> None:
+    plan(n, "cplans", 1)["state"] = "exiting"
+
+
+def a_fill_that_names_no_order(n: Night) -> None:
+    n["orders"].append({**T.ev("fill", 300, None, "2026-12-23T16:16:21Z"), "intent_id": intent_of(4)})
+
+
+def the_ask_was_bought(n: Night) -> None:
+    """Wanted: our bot really bought at 11:16 while the paper desk was in its pause."""
+    who = intent_of(4)
+    leg = {"intent_id": who, "client_order_id": f"{who}-e1"}
+    n["orders"] = [o for o in n["orders"] if o["intent_id"] != who]
+    n["orders"] += [
+        {**T.ev("sent", 300, None, "2026-12-23T16:16:21Z", order_type="limit"), **leg, "qty": 1},
+        {**T.ev("fill", 301, None, "2026-12-23T16:16:22Z", "2026-12-23T16:16:22Z"), **leg},
+    ]
+    plan(n, "cplans", 4).update(state="closed", filled=True, filled_at=ny("11:16:22"), exit_at=ny("11:17:00"))
+
+
+def asked_hours_later(n: Night) -> None:
+    for o in n["orders"]:
+        if o["intent_id"] == intent_of(4):
+            o["ts"] = "2026-12-23T18:30:00Z"
+
+
+def our_own_line_says_we_paused(n: Night) -> None:
+    n["clone"] = [
+        line("11:16", [qd_signal(reason="loss-pause", failed=["loss-pause"], why={})], "CCC", "signal-refused")
+    ]
+
+
+def our_own_line_entered_another_signal(n: Night) -> None:
+    signals = [qd_signal(gates={}, reason=None, failed=[], why=None, setup=s) for s in ("s1", "s2")]
+    n["clone"] = [line("11:16", signals, "CCC", "entered")]
+
+
 def lab_waiting_order_never_filled(n: Night) -> None:
     lab_trade(n, 20, "EEE", "10:40", "10:40:30", "10:50:00")
     plan(n, "lplans", 20).update(state="cancelled", filled=False, filled_at=None, exit_at=None)
@@ -512,6 +568,16 @@ STILL_USED: dict[str, tuple[Change, list[str]]] = {
         (one_entry_named_by_two_plans, [b for b in ALL_SEVEN if b not in ("11:16", "11:18")]),
         (an_answer_to_an_order_nobody_sent, [b for b in ALL_SEVEN if b != "11:16"]),
         (the_signal_twice_and_once_for_another_block, [b for b in ALL_SEVEN if b != "11:16"]),
+        (a_plan_of_ours_with_no_setup, []),
+        (lab_entered_twice_with_one_plan, []),
+        (lab_entry_of_the_same_bar_with_no_plan, []),
+        (lab_plan_that_does_not_say_whether_it_filled, []),
+        (our_trade_still_selling, []),
+        (a_fill_that_names_no_order, [b for b in ALL_SEVEN if b != "11:16"]),
+        (the_ask_was_bought, [b for b in ALL_SEVEN if b != "11:16"]),
+        (asked_hours_later, [b for b in ALL_SEVEN if b != "11:16"]),
+        (our_own_line_says_we_paused, [b for b in ALL_SEVEN if b != "11:16"]),
+        (our_own_line_entered_another_signal, [b for b in ALL_SEVEN if b != "11:16"]),
         # and three that say nothing against any ask
         (lab_waiting_order_never_filled, ALL_SEVEN),
         (lab_entry_after_all_of_them_with_no_plan, ALL_SEVEN),
@@ -606,6 +672,8 @@ CAUSES: dict[str, tuple[list[str], list[Any], bool]] = {
         False,
     ),
     "the pause: a tie that decides nothing": (["loss-pause"], [trade(1, "12:40:00"), trade(2, "12:40:00")], True),
+    "the pause: 30 minutes": (["loss-pause"], [trade(1, "12:20:00", both), trade(2, "12:30:00")], True),
+    "the pause: a second more": (["loss-pause"], [trade(1, "12:20:00", both), trade(2, "12:29:59")], False),
     "off: the third last": (
         ["off"],
         [trade(1, "10:20:00"), trade(2, "10:30:00", both), trade(3, "10:40:00", both)],
@@ -627,6 +695,12 @@ CAUSES: dict[str, tuple[list[str], list[Any], bool]] = {
     "held: filled a second later": (["open-position"], [trade(1, "13:10:00", filled="13:00:01")], False),
     "held: one we made too": (["open-position"], [trade(1, "13:10:00", both)], False),
     "held: two, one of them ours": (["open-position"], [trade(1, "13:10:00"), trade(2, "13:10:00", both)], False),
+    "held: one of ours too, sold within the next bar": (
+        ["open-position"],
+        [trade(1, "13:10:00"), trade(2, "13:01:00", both)],
+        False,
+    ),
+    "held: one of ours too, sold before": (["open-position"], [trade(1, "13:10:00"), trade(2, "12:59:00", both)], True),
     "held, and nothing says so": (["cooldown"], [trade(1, "12:50:00"), trade(2, "13:10:00")], False),
     "every block needs its own cause": (
         ["open-position", "cooldown"],
@@ -721,6 +795,63 @@ def test_our_own_exit_that_cannot_be_read_is_read_against_us() -> None:
     assert lab_own_trades.we_should_have_paused(["off"], trades, {}, dt.datetime.fromisoformat(ny("13:00:00")))
 
 
+def own(closed: str, root: str = "CCC", bar: str = "b") -> Any:
+    at = [dt.datetime.fromisoformat(ny(x)) for x in ("10:00:00", closed)]
+    return lab_own_trades.Own((root, f"{bar}{closed}", "s1", "call"), at[0], at[1])
+
+
+@pytest.mark.parametrize(
+    ("ours", "want"),
+    [
+        ([], []),
+        ([own("12:40:00", "BBB")], []),
+        ([own("12:40:00")], ["cooldown"]),
+        ([own("12:39:59")], []),
+        ([own("11:00:00", "BBB"), own("12:30:00", "BBB")], ["loss-pause"]),
+        ([own("11:00:00", "BBB"), own("12:29:59", "BBB")], []),
+        ([own("10:10:00", "BBB"), own("10:20:00", "BBB"), own("10:30:00", "BBB")], ["off"]),
+    ],
+)
+def test_each_use_names_the_pauses_our_own_trades_could_have_called_for(ours: list[Any], want: list[str]) -> None:
+    assert lab_own_trades.our_blocks_possible(ours, "CCC", dt.datetime.fromisoformat(ny("13:00:00"))) == want
+
+
+def desks(ours: list[Any], closed: str = "12:50:00") -> Any:
+    """One ask of ours in CCC at 13:00 after one trade of the paper desk alone in that name, and `ours` of our own."""
+    key = ("CCC", "12:40", "s1", "call")
+    lab = [lab_entry("12:40", root="CCC"), silent("13:00", "CCC", "cooldown")]
+    plans = {key: [lab_plan(1, "CCC", "12:40", "12:41:00", closed)]}
+    return lab_own_trades.Desks(lab, plans, lambda k: "refused", ours, armed_job._ts)
+
+
+@pytest.mark.parametrize(
+    ("ours", "want"),
+    [
+        ([own("10:10:00")], True),
+        ([own("10:10:00"), own("10:20:00")], False),  # 2 in one name is all our bot may do
+        ([own(f"10:{n}0:00", "BBB") for n in range(1, 5)], True),
+        ([own(f"10:{n}0:00", "BBB") for n in range(1, 6)], False),  # and 5 in a day
+        ([own("13:00:00", "BBB")], True),  # closed as the bar ended
+        ([own("13:00:01", "BBB")], False),
+    ],
+)
+def test_an_ask_our_own_limits_forbid_stays_unexplained(ours: list[Any], want: bool) -> None:
+    end = dt.datetime.fromisoformat(ny("13:00:00"))
+    assert (lab_own_trades.use_of(("CCC", "13:00", "s1", "call"), end, desks(ours)) is not None) is want
+
+
+def test_the_trades_a_wait_or_a_held_trade_looks_at_are_listed(tmp_path: Path) -> None:
+    (held_use,) = score(tmp_path / "held", held())[1]["lab_own_trades"]["uses"]
+    assert [t["bar"] for t in held_use["trades"]] == ["11:36"]
+    (wait_use,) = score(tmp_path / "wait", wait_of_one_name("10:31:00", "10:02"))[1]["lab_own_trades"]["uses"]
+    assert [t["bar"] for t in wait_use["trades"]] == ["10:00"]
+
+
+def test_a_list_of_blocks_that_is_no_list_is_a_no() -> None:
+    for failed in (True, 7, None, "off", {"off": 1}, [], [["off"]], [None]):
+        assert lab_own_trades.own_blocks({"failed": failed, "why": {"codes": ["losses"]}}) is None
+
+
 # ---- the record itself ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -730,5 +861,12 @@ def test_the_real_record_waits_for_the_owner_and_names_what_the_code_reads(repo_
     assert (rec.meta["accepted_at"] is None) == (rec.status == "PROPOSED")
     rows = re.findall(r"(?m)^\| `([a-z-]+)`", rec.body)
     assert set(rows) == lab_own_trades.BLOCKS and len(rows) == 4
+    table = dict(re.findall(r"(?m)^\| `([a-z-]+)`[^|]*\| (.*) \|$", rec.body))
+    pause, wait = lab_own_trades.PAUSE.seconds // 60, lab_own_trades.NAME_WAIT.seconds // 60
+    assert f"last {lab_own_trades.PAUSE_AFTER} closed" in table["loss-pause"]
+    assert f"at most {pause} minutes" in table["loss-pause"]
+    assert f"last {lab_own_trades.DONE_AFTER} closed" in table["off"]
+    assert f"at most {wait} minutes" in table["cooldown"]
+    assert f"filled {lab_own_trades.PER_NAME} entries in that name, or {lab_own_trades.PER_DAY} that day" in rec.body
     assert (lab_own_trades.PAUSE_AFTER, lab_own_trades.DONE_AFTER) == (2, 3)
     assert (dt.timedelta(minutes=20), dt.timedelta(minutes=30)) == (lab_own_trades.NAME_WAIT, lab_own_trades.PAUSE)

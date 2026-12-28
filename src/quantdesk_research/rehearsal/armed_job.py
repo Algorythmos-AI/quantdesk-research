@@ -87,6 +87,7 @@ from quantdesk_research.rehearsal.armed import (
 )
 from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
 from quantdesk_research.rehearsal.session import (
+    LAB_ENTRY_ACTIONS,
     Insufficient,
     clone_keys,
     key_explanation,
@@ -682,7 +683,7 @@ def score(
         if bought(p):
             return lab_own_trades.FILLED
         rows = by_intent.get(str(p["entry_id"]), [])
-        sent = any(o.get("event") == "sent" or _leg(o) != "" for o in rows)
+        sent = any(o.get("event") in ("sent", "fill", "partial_fill") or _leg(o) != "" for o in rows)
         return lab_own_trades.REFUSED if refusal_of.get(k) == "explained" and not sent and not p.get("filled") else None
 
     def by_its_own_trades(k: tuple[str, str, str, str]) -> bool:
@@ -692,30 +693,40 @@ def score(
         desks = lab_own_trades.Desks(
             lab=lab,
             lab_plans=lplans_at,
-            lab_entries=lab_keys,
             ours_at=ours_at,
             our_trades=[
-                (_key(p), _ts(p.get("filled_at")), _ts(p.get("exit_at")))
+                lab_own_trades.Own(
+                    (str(p.get("root")), str(p.get("signal_bar")), str(p.get("setup")), str(p.get("side"))),
+                    _ts(p.get("filled_at")),
+                    _ts(p.get("exit_at")) if p.get("state") == "closed" else None,
+                )
                 for p in cplans
                 if p.get("filled") or (p.get("entry_id") and bought(p))
             ],
             read=_ts,
         )
-        use = lab_own_trades.use_of(k, _bar_time(day, k[1]), desks)
-        if use is None:
+        end = _bar_time(day, k[1])
+        use = lab_own_trades.use_of(k, end, desks)
+        rows = entry_rows_of(cplans_at[k][0])
+        # our own decision line must say that the bot asked there, and the order service that it asked at that time
+        said = seen.get(k, [])
+        asked = bool(said) and all(x.chosen and x.action in LAB_ENTRY_ACTIONS for x in said)
+        times = [_ts(o.get("ts")) for o in rows]
+        in_time = all(t is not None and end <= t <= end + lab_own_trades.BAR for t in times)
+        if use is None or not asked or not in_time:
             return False
-        rows = [o for o in entry_rows_of(cplans_at[k][0]) if o.get("event") == "rejected"]
         uses.append(
             {
                 "chain": chain[k[0]],
                 "bar": k[1],
                 "blocks": use.blocks,
-                "codes": sorted({c for o in rows for c in _codes(o)[0]}),
+                "codes": sorted({c for o in rows if o.get("event") == "rejected" for c in _codes(o)[0]}),
                 "trades": [
                     {"chain": chain[t.key[0]], "bar": t.key[1], "ours": t.ours}
                     | ({"contract": "not compared"} if t.ours == lab_own_trades.REFUSED else {})
                     for t in use.trades
                 ],
+                "our_own_blocks_possible": use.ours_possible,
             }
         )
         uses.sort(key=lambda u: (u["bar"], u["chain"]))
