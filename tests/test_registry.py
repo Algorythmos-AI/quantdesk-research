@@ -47,14 +47,15 @@ def test_the_real_registry_is_valid(repo_root: Path) -> None:
         "QD-DEC-0005",
         "QD-DEC-0006",
         "QD-DEC-0007",
+        "QD-DEC-0008",
         "QD-EXP-0001",
         "QD-EXP-0002",
         "QD-EXP-0003",
         "QD-EXP-0004",
         "QD-EXP-0005",
     }
-    # QD-EXP-0005 and QD-DEC-0007 wait for the owner's word: PROPOSED until he gives it, ACCEPTED after, nothing else.
-    waiting = {"QD-DEC-0007", "QD-EXP-0005"}
+    # These three wait for the owner's word: PROPOSED until he gives it, ACCEPTED after, nothing else.
+    waiting = {"QD-DEC-0007", "QD-DEC-0008", "QD-EXP-0005"}
     assert {r.status for r in recs if r.id in waiting} <= {"PROPOSED", "ACCEPTED"}
     # The owner accepted QD-DEC-0001, QD-DEC-0003 and QD-EXP-0002 in writing on 2026-12-17, and QD-DEC-0004 and
     # QD-EXP-0003 on 2026-12-20; any other change of status must change this line too.
@@ -216,7 +217,7 @@ def test_execution_difference_needs_its_heading(tmp_path: Path) -> None:
 
 
 def test_next_id_and_cli(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0008"
+    assert next_id(repo_root, RecordKind.DECISION) == "QD-DEC-0009"
     assert next_id(repo_root, RecordKind.HYPOTHESIS) == "QD-HYP-0001"
     assert registry_main(["--root", str(repo_root), "validate"]) == 0
     root = make_repo(tmp_path)
@@ -638,12 +639,16 @@ def test_the_real_qd_exp_0005_counts_its_milder_places_right(repo_root: Path) ->
         ("ACCEPTED", 'accepted_at: "2020-01-01T00:00:00Z"\n', True),  # before the record was written
     ],
 )
-def test_qd_dec_0007_names_the_time_it_was_accepted(tmp_path: Path, status: str, at: str, bad: bool) -> None:
+@pytest.mark.parametrize("number", [7, 8])
+def test_a_record_of_the_one_entry_names_the_time_it_was_accepted(
+    tmp_path: Path, number: int, status: str, at: str, bad: bool
+) -> None:
     root = make_repo(tmp_path)
-    for n in range(1, 7):
-        put(root, "decisions", f"QD-DEC-000{n}", EXP.format(id=f"QD-DEC-000{n}", extra=""))
-    doc = EXP.format(id="QD-DEC-0007", extra=at).replace("status: PROPOSED", f"status: {status}")
-    put(root, "decisions", "QD-DEC-0007", doc)
+    for n in range(1, number):
+        timed = "accepted_at: null\n" if n == 7 else ""
+        put(root, "decisions", f"QD-DEC-000{n}", EXP.format(id=f"QD-DEC-000{n}", extra=timed))
+    doc = EXP.format(id=f"QD-DEC-000{number}", extra=at).replace("status: PROPOSED", f"status: {status}")
+    put(root, "decisions", f"QD-DEC-000{number}", doc)
     assert ("bad-accepted-at" in codes(root)) is bad
 
 

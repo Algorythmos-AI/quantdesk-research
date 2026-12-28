@@ -572,6 +572,7 @@ def _names_no_account(row: Mapping[str, Any]) -> bool:
 # and the record that says when it is explained.
 FIRST_NIGHT_RECORD = "QD-DEC-0007"
 FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
+LATER_NIGHT_RECORD = "QD-DEC-0008"  # the same code on a later automatic night
 
 
 def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
@@ -588,6 +589,25 @@ def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
     if passed is None:
         return "unreadable"
     return "first" if passed > close else "passed"
+
+
+def later_night(evidence: Mapping[str, Any] | None, day: dt.date, arms: Sequence[Mapping[str, Any]]) -> str:
+    """Whether the order service held an automatic night after the first one to one entry and one contract, by its own
+    record of that night (`auto_night`, QD-DEC-0008): `held`, `not_held` or `unknown`. The record speaks only when it is
+    of `day` and of the session's one automatic arming (`arms`, the api's rows), and the arming was in force (`taken` or
+    `ended`: while it still says `judging`, `capped` is true by default). Only a literal true or false is an answer. The
+    order service reads a missing `capped` as true, the safe side for an order; here it is no proof. `unknown` too:
+    nothing staged, and the record of another night, which the next automatic arming writes over this one."""
+    night = evidence.get("auto_night") if isinstance(evidence, Mapping) else None
+    if not isinstance(night, Mapping) or len(arms) != 1:
+        return "unknown"
+    issued = _utc(night.get("issued_at"))
+    if issued is None or issued != _utc(arms[0].get("issued_at")) or night.get("ny_date") != day.isoformat():
+        return "unknown"
+    if night.get("status") not in ("taken", "ended"):
+        return "unknown"
+    capped = night.get("capped")
+    return "held" if capped is True else "not_held" if capped is False else "unknown"
 
 
 def first_night_capped(orders: Sequence[Mapping[str, Any]]) -> bool:
