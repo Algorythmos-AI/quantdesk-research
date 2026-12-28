@@ -191,7 +191,7 @@ SCORING = frozenset({WINDOW_RECORD, SUCCESSOR})  # each names the owner's values
 CUT_OVER = dt.date(2026, 12, 28)  # the one day QD-EXP-0005 may name: which record scores a session never moves
 OWNER_ANSWERS = ("stop_fill_decides_exit", "stale_refusal_is_quote_age")  # QD-EXP-0005 rules 14 and 15
 # Each counts only for sessions that open after its `accepted_at`.
-TIMED = frozenset({SUCCESSOR, "QD-DEC-0007", "QD-DEC-0008"})
+TIMED = frozenset({SUCCESSOR, "QD-DEC-0007", "QD-DEC-0008", "QD-DEC-0009"})
 FIGURES_REQUIRED = SCORING  # records that name the owner's private figures file
 
 

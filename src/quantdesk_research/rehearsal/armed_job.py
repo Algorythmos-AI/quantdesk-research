@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
+from quantdesk_research.rehearsal import lab_own_trades
 from quantdesk_research.rehearsal.armed import (
     BROKER_STOP,
     EVIDENCE_BUILDS,
@@ -552,6 +553,12 @@ def score(
     if later is not None:
         read = next(r.meta.get("accepted_at") for r in records if r.id == LATER_NIGHT_RECORD)
         doc["later_night"] = {"record": LATER_NIGHT_RECORD, "accepted_at": as_read(read), "limit": later}
+    # An entry of ours the paper desk could not make because of trades of its own that we were refused (QD-DEC-0009)
+    silent = next((r for r in records if r.id == lab_own_trades.RECORD and r.status == "ACCEPTED"), None)
+    uses: list[dict[str, Any]] | None = [] if amended and silent and accepted_in_time(silent, day) else None
+    if silent is not None and uses is not None:
+        when = as_read(silent.meta.get("accepted_at"))
+        doc["lab_own_trades"] = {"record": silent.id, "accepted_at": when, "uses": uses}
     if doubts:
         doc["unjudged"] = doubts
     if unplanned:
@@ -663,6 +670,57 @@ def score(
         key_t = _bar_time(day, k[1])
         diffs.append(Diff(k[0], t, kind, status, key_t, coded=coded, seq=seq, key=(k[2], k[3]), one_sided=one_sided))
 
+    def bought(p: Mapping[str, Any]) -> bool:
+        return any(o.get("event") in ("fill", "partial_fill") and _leg(o) == "e" for o in entry_rows_of(p))
+
+    def ours_at(k: tuple[str, str, str, str]) -> str | None:
+        """What became of our entry at `k`, where the bot has exactly one plan and its entry is no other plan's."""
+        at_key = [p for p in cplans if (p.get("root"), p.get("signal_bar"), p.get("setup"), p.get("side")) == k]
+        if len(at_key) != 1 or not at_key[0].get("entry_id") or str(at_key[0]["entry_id"]) in shared:
+            return None
+        (p,) = at_key
+        if bought(p):
+            return lab_own_trades.FILLED
+        rows = by_intent.get(str(p["entry_id"]), [])
+        sent = any(o.get("event") == "sent" or _leg(o) != "" for o in rows)
+        return lab_own_trades.REFUSED if refusal_of.get(k) == "explained" and not sent and not p.get("filled") else None
+
+    def by_its_own_trades(k: tuple[str, str, str, str]) -> bool:
+        """Whether QD-DEC-0009 speaks of our entry at `k`; each time it does, the use is listed in the result."""
+        if uses is None or lab is None or lplans is None:
+            return False
+        desks = lab_own_trades.Desks(
+            lab=lab,
+            lab_plans=lplans_at,
+            lab_entries=lab_keys,
+            ours_at=ours_at,
+            our_trades=[
+                (_key(p), _ts(p.get("filled_at")), _ts(p.get("exit_at")))
+                for p in cplans
+                if p.get("filled") or (p.get("entry_id") and bought(p))
+            ],
+            read=_ts,
+        )
+        use = lab_own_trades.use_of(k, _bar_time(day, k[1]), desks)
+        if use is None:
+            return False
+        rows = [o for o in entry_rows_of(cplans_at[k][0]) if o.get("event") == "rejected"]
+        uses.append(
+            {
+                "chain": chain[k[0]],
+                "bar": k[1],
+                "blocks": use.blocks,
+                "codes": sorted({c for o in rows for c in _codes(o)[0]}),
+                "trades": [
+                    {"chain": chain[t.key[0]], "bar": t.key[1], "ours": t.ours}
+                    | ({"contract": "not compared"} if t.ours == lab_own_trades.REFUSED else {})
+                    for t in use.trades
+                ],
+            }
+        )
+        uses.sort(key=lambda u: (u["bar"], u["chain"]))
+        return True
+
     def compare(k: tuple[str, str, str, str], qp: Mapping[str, Any] | None, lp: Mapping[str, Any] | None) -> None:
         """One QuantDesk entry at `k` (its plan `qp`) against the paper desk's entry of the same rank (`lp`)."""
         ev = entry_rows_of(qp) if qp is not None else []
@@ -694,7 +752,7 @@ def score(
             add(k, "entry", st, one_sided=True)  # the paper desk's entry alone
             return
         if qp is not None and k not in lab_keys:
-            add(k, "entry", "unexplained", one_sided=True)  # QuantDesk only
+            add(k, "entry", "unknown" if by_its_own_trades(k) else "unexplained", one_sided=True)  # QuantDesk only
             return
         if rejected and not qd_filled:  # an explained refusal explains only a missing entry
             st = refusal_of[k]
@@ -968,6 +1026,15 @@ def write_once(path: Path, doc: Mapping[str, Any]) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _uses_line(doc: Mapping[str, Any]) -> str:
+    """How often QD-DEC-0009 was used, on a session where it counts; "" on any other."""
+    if "lab_own_trades" not in doc:
+        return ""
+    n = len(doc["lab_own_trades"]["uses"])
+    said = f"; {lab_own_trades.RECORD} used {n} time{'' if n == 1 else 's'}"
+    return said + (": read the session by hand" if n else "")
+
+
 def run(
     data: Path,
     out: Path,
@@ -1019,4 +1086,5 @@ def run(
             if doc.get("owner_values", {}).get("from") == EXPERIMENT
             else ""
         )
+        + _uses_line(doc)
     )
