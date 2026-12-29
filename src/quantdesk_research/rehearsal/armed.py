@@ -966,15 +966,10 @@ def verdict(
 
 # ---- R1 to R5 (infra design section 19.2), from execution #47's evidence ---------------------------------------------
 
-# Execution builds (image digests, as `LATCH_BUILDS`) that write eod/<date>.json every run (execution #47, PR 7b).
-# It holds the same digests as `LATCH_BUILDS`: both images carry #47 (e475458). On any other build a missing end-of-day
-# result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
-EVIDENCE_BUILDS: frozenset[str] = frozenset(
-    {
-        "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",
-        "sha256:3020a711ed037d0002763c4d8b24857fdaee01783840d1c2b1ddcfbffded9c95",
-    }
-)
+# Execution builds that write eod/<date>.json every run (execution #47, merged as e475458, PR 7b): every image in
+# `LATCH_BUILDS` carries it too, so a new release's digest is added in that one place. On any other build a missing
+# end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
+EVIDENCE_BUILDS: frozenset[str] = LATCH_BUILDS
 
 LEG_RE = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 # A stop is working (resting) in these broker statuses (execution broker/statuses.py RESTING); a `held` OTO leg is not.
