@@ -70,8 +70,9 @@ A pause was *surely due* when it follows in every reading of the words, and of t
 known: 3 sales in a row lost at any time that day, which ends our bot's day; or our last 2 lost and the later was less
 than 30 minutes before the ask; or a trade of the same name lost less than 20 minutes before it. The sale's time is the
 broker's and the ask's time the order service's, so 2 seconds are left between them. A word counts only when its row
-stood in the order service's journal before the ask: later, our bot could not know it. With a sale time missing, or two
-the same, the order of the sales is not known. Two words on one trade, or an entry two plans name, are no word.
+stood in the order service's journal before the ask: later, our bot could not know it. A trade with no word, such as one that only
+a stop made by the broker closed, is `unknown`. With a sale time missing, or two the same, the order of
+the sales is not known. Two words on one trade, or an entry two plans name, are no word.
 
 **A word can only make an answer harder.** `yes` can turn an unknown entry back into an unexplained one. `no` and `unknown`
 never excuse anything. A session staged without the words is read as before them.
@@ -159,7 +160,8 @@ scorer. This record reads it that way: **a refused ask is an entry of ours.**
   our own trades with their words and the pauses of our own that were possible. With no use the list is empty.
   The line the evening command prints gives the number of uses.
 - **QD-DEC-0008 goes first.** This record is built on it and its number follows it. On a later automatic night a refusal
-  under the limit of one entry is `explained` only through QD-DEC-0008, and without that point 1 cannot hold for it.
+  under the limit of one entry is `explained` only through QD-DEC-0008, and without that point 1 cannot hold for it. So on a night whose own record is
+  "not known" there, such a refusal is `unknown`, this record is not used, and the ask stays unexplained: the night fails.
 - **The accepted record must be in the research release on the server before that evening's command runs.** The records are
   part of that release: accepted in time but not installed, it is not read, and that session's result stays.
 - **The words come from the evening command** on the server, which is released apart from research. Until it stages them,
