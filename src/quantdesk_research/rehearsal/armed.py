@@ -572,6 +572,7 @@ def _names_no_account(row: Mapping[str, Any]) -> bool:
 # and the record that says when it is explained.
 FIRST_NIGHT_RECORD = "QD-DEC-0007"
 FIRST_NIGHT_CAP = "AUTO_FIRST_NIGHT_ONE_ENTRY"
+LATER_NIGHT_RECORD = "QD-DEC-0008"  # the same code on a later automatic night
 
 
 def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
@@ -588,6 +589,25 @@ def first_night(evidence: Mapping[str, Any] | None, close: dt.datetime) -> str:
     if passed is None:
         return "unreadable"
     return "first" if passed > close else "passed"
+
+
+def later_night(evidence: Mapping[str, Any] | None, day: dt.date, arms: Sequence[Mapping[str, Any]]) -> str:
+    """Whether the order service held an automatic night after the first one to one entry and one contract, by its own
+    record of that night (`auto_night`, QD-DEC-0008): `held`, `not_held` or `unknown`. The record speaks only when it is
+    of `day` and of the session's one automatic arming (`arms`, the api's rows), and the arming was in force (`taken` or
+    `ended`: while it still says `judging`, `capped` is true by default). Only a literal true or false is an answer. The
+    order service reads a missing `capped` as true, the safe side for an order; here it is no proof. `unknown` too:
+    nothing staged, and the record of another night, which the next automatic arming writes over this one."""
+    night = evidence.get("auto_night") if isinstance(evidence, Mapping) else None
+    if not isinstance(night, Mapping) or len(arms) != 1:
+        return "unknown"
+    issued = _utc(night.get("issued_at"))
+    if issued is None or issued != _utc(arms[0].get("issued_at")) or night.get("ny_date") != day.isoformat():
+        return "unknown"
+    if night.get("status") not in ("taken", "ended"):
+        return "unknown"
+    capped = night.get("capped")
+    return "held" if capped is True else "not_held" if capped is False else "unknown"
 
 
 def first_night_capped(orders: Sequence[Mapping[str, Any]]) -> bool:
@@ -946,15 +966,10 @@ def verdict(
 
 # ---- R1 to R5 (infra design section 19.2), from execution #47's evidence ---------------------------------------------
 
-# Execution builds (image digests, as `LATCH_BUILDS`) that write eod/<date>.json every run (execution #47, PR 7b).
-# It holds the same digests as `LATCH_BUILDS`: both images carry #47 (e475458). On any other build a missing end-of-day
-# result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
-EVIDENCE_BUILDS: frozenset[str] = frozenset(
-    {
-        "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",
-        "sha256:3020a711ed037d0002763c4d8b24857fdaee01783840d1c2b1ddcfbffded9c95",
-    }
-)
+# Execution builds that write eod/<date>.json every run (execution #47, merged as e475458, PR 7b): every image in
+# `LATCH_BUILDS` carries it too, so a new release's digest is added in that one place. On any other build a missing
+# end-of-day result is UNKNOWN (design: "UNKNOWN before 7b, FAIL after").
+EVIDENCE_BUILDS: frozenset[str] = LATCH_BUILDS
 
 LEG_RE = re.compile(r"^(?P<intent>.+)-(?P<leg>[epxf])\d+$")
 # A stop is working (resting) in these broker statuses (execution broker/statuses.py RESTING); a `held` OTO leg is not.
