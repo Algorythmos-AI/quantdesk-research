@@ -49,7 +49,7 @@ status `unknown` is not enough. An entry that two plans name counts for neither.
    end, by `exit_at`; a trade closed at that very time counts as closed.
 7. **Nothing that can be read says our own bot broke its rules.** The entry stays unexplained when, at the bar's end:
    - the chain of the order service's journal is not verified: our refusals, orders and sales are all read from it;
-   - a trade of ours is in a name in which our bot has no entry with a readable key that night;
+   - a trade of ours is in a name in which neither desk has an entry with a readable key that night;
    - a trade of ours that filled by then, or whose fill time cannot be read, was not closed;
    - we had already filled 2 entries in that name, or 5 that day, which is all our bot may do;
    - an entry order of ours, sent before this ask, had not ended when the ask came in, or nobody can say. It ends
