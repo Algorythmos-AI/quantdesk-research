@@ -328,11 +328,15 @@ def test_the_ask_is_timed_by_its_arrival_not_by_its_refusal(tmp_path: Path) -> N
     assert used(judge(tmp_path, night)[1]) == []
 
 
-def test_a_word_from_a_journal_whose_chain_is_broken_is_no_word(tmp_path: Path) -> None:
-    broken = {**evidence({**NIGHT, "capped": False}), "journal_chain_ok": False}
-    _, doc = score(tmp_path, two_of_ours("yes", "yes"), evidence=broken)
-    (use,) = doc["lab_own_trades"]["uses"]
-    assert {t["lost"] for t in use["our_trades"]} == {"unknown"}
+@pytest.mark.parametrize("words", [(), ("yes", "yes"), ("no", "no")])
+@pytest.mark.parametrize("chain", [False, None, "true", "no key"])
+def test_a_journal_whose_chain_is_not_verified_excuses_nothing(tmp_path: Path, chain: Any, words: Any) -> None:
+    """The refusal, the end of an order and a sale are all read from that journal: such a night fails, as before."""
+    ev = {**evidence({**NIGHT, "capped": False}), "journal_chain_ok": chain}
+    if chain == "no key":
+        del ev["journal_chain_ok"]
+    got, doc = score(tmp_path, two_of_ours(*words), evidence=ev)
+    assert got == FAIL and used(doc) == [] and "10:40" in bars_of(doc, "unexplained")
 
 
 def test_a_trade_of_ours_nobody_can_place_is_a_no_and_no_crash(tmp_path: Path) -> None:

@@ -688,10 +688,7 @@ def score(
 
     def the_word(p: Mapping[str, Any], before: Any) -> tuple[str, dt.datetime | None]:
         """Whether a trade of ours lost, and when it was sold, by the one word staged on its closing fill, if that row
-        stood in the order service's journal before the row `before`: later, the bot could not know it. A journal whose
-        chain is not whole says nothing."""
-        if (_evidence(base) or {}).get("journal_chain_ok") is not True:
-            return lab_own_trades.UNKNOWN, None
+        stood in the order service's journal before the row `before`: later, the bot could not know it."""
         rows = [o for o in by_intent.get(str(p.get("entry_id")), []) if o.get("lost") is not None]
         if len(rows) != 1 or str(p.get("entry_id")) in shared:
             return lab_own_trades.UNKNOWN, None
@@ -725,6 +722,8 @@ def score(
         """Whether QD-DEC-0009 speaks of our entry at `k`; each time it does, the use is listed in the result."""
         if uses is None or lab is None or lplans is None:
             return False
+        if (_evidence(base) or {}).get("journal_chain_ok") is not True:
+            return False  # the refusal, the end of an order and a sale are all read from that journal
         rows = entry_rows_of(cplans_at[k][0])
         received = next((o for o in rows if o.get("event") == "intent_received"), {})
         first = received.get("seq")

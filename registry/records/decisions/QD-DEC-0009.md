@@ -48,12 +48,14 @@ status `unknown` is not enough. An entry that two plans name counts for neither.
 6. **Each block in the list has a trade we were refused that can have caused it,** by the table. It is read at the bar's
    end, by `exit_at`; a trade closed at that very time counts as closed.
 7. **Nothing that can be read says our own bot broke its rules.** The entry stays unexplained when, at the bar's end:
+   - the chain of the order service's journal is not verified: our refusals, orders and sales are all read from it;
+   - a trade of ours is in a name in which our bot has no entry with a readable key that night;
    - a trade of ours that filled by then, or whose fill time cannot be read, was not closed;
    - we had already filled 2 entries in that name, or 5 that day, which is all our bot may do;
    - an entry order of ours, sent before this ask, had not ended when the ask came in, or nobody can say. It ends
      when it is filled, cancelled or rejected. One the broker was found not to have has not ended: our bot reads that
      as unknown and asks for nothing more;
-   - an entry of ours had bought when the ask came in, and the order service had written no full sale of it;
+   - an entry of ours had bought when the ask came in, and no sale order of it was written as filled whole;
    - **our own losses surely called for a pause,** by the word described below;
    - the list holds `off`, we filled at least 2 of the paper desk's last 3 closed trades, and the later of ours closed less
      than 30 minutes before. Those were losses there, so our own pause was due.
@@ -68,9 +70,8 @@ A pause was *surely due* when it follows in every reading of the words, and of t
 known: 3 sales in a row lost at any time that day, which ends our bot's day; or our last 2 lost and the later was less
 than 30 minutes before the ask; or a trade of the same name lost less than 20 minutes before it. The sale's time is the
 broker's and the ask's time the order service's, so 2 seconds are left between them. A word counts only when its row
-stood in the order service's journal before the ask: later, our bot could not know it. When that journal's chain cannot
-be verified, every word is `unknown`. With a sale time missing, or two the same, the order of the sales is not known.
-Two words on one trade, or an entry two plans name, are no word.
+stood in the order service's journal before the ask: later, our bot could not know it. With a sale time missing, or two
+the same, the order of the sales is not known. Two words on one trade, or an entry two plans name, are no word.
 
 **A word can only make an answer harder.** `yes` can turn an unknown entry back into an unexplained one. `no` and `unknown`
 never excuse anything. A session staged without the words is read as before them.
