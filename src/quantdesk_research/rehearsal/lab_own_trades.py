@@ -11,6 +11,7 @@ import datetime as dt
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import permutations
 from typing import Any
 
 from quantdesk_research.rehearsal.session import LAB_ENTRY_ACTIONS
@@ -165,19 +166,32 @@ def our_blocks_possible(own: Sequence[Own], root: str, end: dt.datetime) -> list
     """The blocks our own trades can have called for, by their number, their times and their words."""
     done = sorted((t.closed, t.lost != WON, t.key[0]) for t in own if t.closed is not None and t.closed <= end)
 
-    def all_lost(n: int) -> bool:
-        """Whether the last `n` can all have lost, in whatever order equal times are read."""
-        if len(done) < n:
+    def all_lost(n: int, by: dt.datetime) -> bool:
+        """Whether the last `n` closed by then can all have lost, in whatever order equal times are read."""
+        so_far = [(at, may) for at, may, _ in done if at <= by]
+        if len(so_far) < n:
             return False
-        edge = done[-n][0]
-        after = [may for at, may, _ in done if at > edge]
-        return all(after) and sum(may for at, may, _ in done if at == edge) >= n - len(after)
+        edge = so_far[-n][0]
+        after = [may for at, may in so_far if at > edge]
+        return all(after) and sum(may for at, may in so_far if at == edge) >= n - len(after)
 
-    out = [DONE] if all_lost(DONE_AFTER) else []
-    if all_lost(PAUSE_AFTER) and end - done[-1][0] <= PAUSE:
+    # three in a row end the day, whatever came after them
+    out = [DONE] if any(all_lost(DONE_AFTER, at) for at, _, _ in done) else []
+    if done and all_lost(PAUSE_AFTER, end) and end - done[-1][0] <= PAUSE:
         out.append(LOSS_PAUSE)
     if any(may and name == root and end - at <= NAME_WAIT for at, may, name in done):
         out.append(COOLDOWN)
+    return out
+
+
+def _orders(own: Sequence[Own]) -> list[list[bool]]:
+    """Whether each trade surely lost, first sale first, in every order the known sale times allow. `use_of` lets at
+    most four trades through, so there are at most 24."""
+    out = []
+    for one in permutations(own):
+        times = [t.sold for t in one if t.sold is not None]
+        if times == sorted(times):
+            out.append([t.lost == LOST for t in one])
     return out
 
 
@@ -186,21 +200,18 @@ def our_pause_was_due(own: Sequence[Own], root: str, asked: dt.datetime | None) 
     known. The bot counts a pause from when it noticed the sale, never before the sale itself."""
     if asked is None:
         return False
-    times = [t.sold for t in own]
-    if all(t.lost == LOST for t in own):
-        row = len(own)  # their order says nothing
-    elif None in times or len(set(times)) != len(times):
-        row = 0
-    else:
-        latest = sorted(((t.sold, t.lost) for t in own if t.sold is not None), reverse=True)
-        row = next(n for n, (_, word) in enumerate(latest) if word != LOST)
-    if row >= DONE_AFTER:
-        return True
-    known = [at for at in times if at is not None]
-    if row >= PAUSE_AFTER and len(known) == len(times) and asked < max(known) + PAUSE - CLOCKS:
-        return True
+    known = [t.sold for t in own if t.sold is not None]
+    # the last sale of all, in any order, was not before the last one with a known time
+    in_time = bool(known) and asked < max(known) + PAUSE - CLOCKS
+
+    def due(lost: list[bool]) -> bool:
+        done = any(all(lost[n : n + DONE_AFTER]) for n in range(len(lost) - DONE_AFTER + 1))
+        return done or (in_time and len(lost) >= PAUSE_AFTER and all(lost[-PAUSE_AFTER:]))
+
     wait = NAME_WAIT - CLOCKS
-    return any(t.key[0] == root and t.lost == LOST and t.sold is not None and asked < t.sold + wait for t in own)
+    return all(due(lost) for lost in _orders(own)) or any(
+        t.key[0] == root and t.lost == LOST and t.sold is not None and asked < t.sold + wait for t in own
+    )
 
 
 def lab_trades(

@@ -50,7 +50,10 @@ status `unknown` is not enough. An entry that two plans name counts for neither.
 7. **Nothing that can be read says our own bot broke its rules.** The entry stays unexplained when, at the bar's end:
    - a trade of ours that filled by then, or whose fill time cannot be read, was not closed;
    - we had already filled 2 entries in that name, or 5 that day, which is all our bot may do;
-   - an entry order of ours, sent before this ask, had not ended when the ask came in, or nobody can say;
+   - an entry order of ours, sent before this ask, had not ended when the ask came in, or nobody can say. It ends
+     when it is filled, cancelled or rejected. One the broker was found not to have has not ended: our bot reads that
+     as unknown and asks for nothing more;
+   - an entry of ours had bought when the ask came in, and the order service had written no full sale of it;
    - **our own losses surely called for a pause,** by the word described below;
    - the list holds `off`, we filled at least 2 of the paper desk's last 3 closed trades, and the later of ours closed less
      than 30 minutes before. Those were losses there, so our own pause was due.
@@ -61,11 +64,13 @@ booking, and no price or amount leaves the server with it. Sold at the buying pr
 for a cent a share more, or better, is `no`. All else is `unknown`: a missing or odd fill, less sold than bought, or a price
 that is not the broker's own.
 
-A pause was *surely due* when it follows in every reading of the words that are not known: our last 3 sales lost; or our
-last 2 lost and the later was less than 30 minutes before the ask; or a trade of the same name lost less than 20 minutes
-before it. The sale's time is the broker's and the ask's time the order service's, so 2 seconds are left between them. A
-word counts only when its row stood in the order service's journal before the ask: later, our bot could not know it. With a
-sale time missing, or two the same, the order of the sales is not known.
+A pause was *surely due* when it follows in every reading of the words, and of the order of the sales, that are not
+known: 3 sales in a row lost at any time that day, which ends our bot's day; or our last 2 lost and the later was less
+than 30 minutes before the ask; or a trade of the same name lost less than 20 minutes before it. The sale's time is the
+broker's and the ask's time the order service's, so 2 seconds are left between them. A word counts only when its row
+stood in the order service's journal before the ask: later, our bot could not know it. When that journal's chain cannot
+be verified, every word is `unknown`. With a sale time missing, or two the same, the order of the sales is not known.
+Two words on one trade, or an entry two plans name, are no word.
 
 **A word can only make an answer harder.** `yes` can turn an unknown entry back into an unexplained one. `no` and `unknown`
 never excuse anything. A session staged without the words is read as before them.
@@ -113,7 +118,8 @@ Our bot counts a trade as a loss when it closes below zero after fees, so one so
   names it. The fourth check is the only guard;
 - a pause that rests on a word that is `unknown`, or on the last seconds or minutes before a pause ends. The bot counts a
   pause from when it notices the sale, a little later than the sale itself, and longer if it was down;
-- our bot's other stops: a feed that is not fit, a journal that failed, a trade whose result it does not know;
+- our bot's other stops: the owner's own switch that keeps it from buying, its 40 orders a day, a feed that is not fit, a
+  journal that failed, a trade whose result it does not know;
 - a trade closed outside our own orders, and whether the contract of the ask itself was the paper desk's.
 
 A session with such a fault failed before this record, and can be `insufficient` with it. Each use therefore names, under

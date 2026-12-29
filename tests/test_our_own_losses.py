@@ -36,6 +36,7 @@ from tests.test_lab_own_trades import (
     our_plan,
     score,
     the_night,
+    wait_of_one_name,
 )
 from tests.test_later_capped_night import NIGHT, evidence
 from tests.test_rehearsal import lab_entry
@@ -127,12 +128,25 @@ def test_an_ask_in_the_name_that_just_lost_fails_the_night(tmp_path: Path) -> No
     assert got == UNKNOWN and used(doc) == ["10:40"]
 
 
-UNREADABLE: dict[str, dict[str, Any]] = {
+# our own records show no whole sale before the ask: we may still have held the trade
+STILL_HELD: dict[str, dict[str, Any]] = {
     "the order service learned of the sale after the ask": {"seq": 500},
     "no number on the row": {"seq": None},
+    "on the purchase's own leg": {"client_order_id": f"{T.I1}-e1"},
+}
+
+
+@pytest.mark.parametrize("name", STILL_HELD)
+def test_an_ask_before_our_records_show_the_sale_stays_unexplained(tmp_path: Path, name: str) -> None:
+    night = two_of_ours("yes", "yes")
+    say(night, T.I1, "yes", **STILL_HELD[name])
+    got, doc = judge(tmp_path, night)
+    assert got == FAIL and "10:40" not in used(doc) and "10:40" in bars_of(doc, "unexplained")
+
+
+UNREADABLE: dict[str, dict[str, Any]] = {
     "no fill time on the row": {"broker_filled_at": None},
     "a fill time that is none": {"broker_filled_at": "soon"},
-    "on the purchase's own leg": {"client_order_id": f"{T.I1}-e1"},
 }
 
 
@@ -253,7 +267,7 @@ def test_with_two_trades_of_ours_no_pair_of_words_makes_an_answer_milder(
         ("cancel_confirmed", 95, True),
         ("rejected", 95, True),
         ("resolved", 95, False),  # found at the broker
-        ("ABSENT_AFTER_WINDOW", 95, True),  # the broker never had it
+        ("ABSENT_AFTER_WINDOW", 95, False),  # our bot reads that as unknown, and asks for nothing more
         ("cancel_confirmed", None, False),
     ],
 )
@@ -270,6 +284,69 @@ def test_an_ask_while_an_order_of_ours_works_stays_unexplained(
         leg["reason_code"] = code
         night["orders"].append({**T.ev(ended, 0, None, "2026-12-23T16:15:00Z"), **leg, "seq": seq, "qty_filled": 0})
     assert ("11:16" in used(score(tmp_path, night)[1])) is want
+
+
+@pytest.mark.parametrize(("engine", "want"), [("options_clone", False), (None, False), ("gap_hunter", True)])
+def test_only_an_order_of_our_own_bot_counts_as_working(tmp_path: Path, engine: str | None, want: bool) -> None:
+    night, who = the_night(), intent_of(30)
+    row = T.ev("sent", 94, None, "2026-12-23T16:14:21Z", order_type="limit", engine=engine)
+    night["orders"].append({**row, "intent_id": who, "client_order_id": f"{who}-e1", "qty": 1})
+    assert ("11:16" in used(score(tmp_path, night)[1])) is want
+
+
+def test_an_order_sent_again_after_its_refusal_works_again(tmp_path: Path) -> None:
+    night, who = the_night(), intent_of(30)
+    leg = {"intent_id": who, "client_order_id": f"{who}-e1"}
+    night["cplans"].append(our_plan(30, "EEE", "11:14", state="cancelled"))
+    for n, event in ((93, "sent"), (94, "rejected"), (95, "sent")):
+        night["orders"].append({**T.ev(event, n, None, "2026-12-23T16:14:21Z"), **leg, "qty": 1})
+    assert "11:16" not in used(score(tmp_path, night)[1])
+
+
+def test_an_ask_just_after_another_entry_of_ours_was_bought_stays_unexplained(tmp_path: Path) -> None:
+    """Wanted: bought after the bar's end, so the bot's plan says nothing of it at that time, and not sold when we asked."""
+    for sold, want in ((300, False), (96, True)):
+        night, who = the_night(), intent_of(30)
+        done = {"state": "closed", "filled": True, "filled_at": ny("11:16:05"), "exit_at": ny("11:16:15")}
+        night["cplans"].append(our_plan(30, "EEE", "11:14", **done))
+        for n, event, leg in ((93, "sent", "e1"), (94, "fill", "e1"), (sold, "fill", "x1")):
+            row = T.ev(event, n, None, "2026-12-23T16:16:05Z", "2026-12-23T16:16:05Z")
+            night["orders"].append({**row, "intent_id": who, "client_order_id": f"{who}-{leg}", "qty": 1})
+        assert ("11:16" in used(score(tmp_path / str(sold), night)[1])) is want
+
+
+def test_the_ask_is_timed_by_its_arrival_not_by_its_refusal(tmp_path: Path) -> None:
+    """Our later loss was sold at 10:30:10: the ask came in 29:55 after it, and was refused 6 seconds later."""
+    night = two_of_ours("yes", "yes")
+    night["lab"] = [r for r in night["lab"] if r["bar"] != "10:40"]
+    night["cplans"] = [p for p in night["cplans"] if p["entry_id"] != intent_of(22)]
+    night["orders"] = [r for r in night["orders"] if r["intent_id"] != intent_of(22)]
+    ask(night, 22, "CCC", "11:00", "loss-pause", codes=["MAX_POSITIONS"])
+    for r in night["orders"]:
+        if r["intent_id"] == intent_of(22):
+            r["ts"] = "2026-12-23T16:00:05Z" if r["event"] == "intent_received" else "2026-12-23T16:00:11Z"
+    assert used(judge(tmp_path, night)[1]) == []
+
+
+def test_a_word_from_a_journal_whose_chain_is_broken_is_no_word(tmp_path: Path) -> None:
+    broken = {**evidence({**NIGHT, "capped": False}), "journal_chain_ok": False}
+    _, doc = score(tmp_path, two_of_ours("yes", "yes"), evidence=broken)
+    (use,) = doc["lab_own_trades"]["uses"]
+    assert {t["lost"] for t in use["our_trades"]} == {"unknown"}
+
+
+def test_a_trade_of_ours_nobody_can_place_is_a_no_and_no_crash(tmp_path: Path) -> None:
+    """A plan with no entry id, bought and sold, in a name found nowhere else that night."""
+    night = the_night()
+    done = {"state": "closed", "filled": True, "filled_at": ny("10:10:00"), "exit_at": ny("10:20:00")}
+    night["cplans"].append({**our_plan(40, "ZZZ", "10:08", **done), "entry_id": ""})
+    got, doc = score(tmp_path, night)
+    assert got == FAIL and used(doc) == []
+
+
+def test_a_trade_we_made_after_the_ask_is_not_listed_with_it(tmp_path: Path) -> None:
+    (use,) = score(tmp_path, wait_of_one_name("10:31:00", "10:02"))[1]["lab_own_trades"]["uses"]
+    assert use["our_trades"] == []
 
 
 # ---- when our own pause was surely due, at the scorer's own function ----------------------------------------------------------------
@@ -297,7 +374,15 @@ DUE: dict[str, tuple[list[Any], bool]] = {
     "one not known before the two": ([own("12:00:00", "unknown"), own("12:20:00"), own("12:50:00")], True),
     "three, hours before": ([own("10:10:00"), own("10:20:00"), own("10:30:00")], True),
     "three, and one with no time": ([own("10:10:00"), own(None), own("10:30:00")], True),
-    "two, and one of them with no time": ([own("12:50:00"), own(None)], False),
+    "two, one with no time: the later was not before 12:50": ([own("12:50:00"), own(None)], True),
+    "two, neither with a time": ([own(None), own(None)], False),
+    "two, over, one with no time": ([own("12:20:00"), own(None)], False),
+    "three, and a win since": ([own("10:10:00"), own("10:20:00"), own("10:30:00"), own("10:40:00", "no")], True),
+    "two, a win, and one": (
+        [own("10:10:00"), own("10:20:00"), own("10:30:00", "no"), own("10:40:00")],
+        False,
+    ),
+    "a win first, then two at one time": ([own("10:00:00", "no"), own("12:50:00"), own("12:50:00")], True),
     "two at one time": ([own("12:50:00"), own("12:50:00")], True),
     "a win and a loss at one time": ([own("12:20:00"), own("12:50:00", "no"), own("12:50:00")], False),
     "two losses and a win at one time": ([own("12:50:00"), own("12:50:00", "no"), own("12:50:00")], False),
@@ -325,7 +410,8 @@ def test_the_list_of_possible_pauses_leaves_out_what_a_win_rules_out() -> None:
 
     lost = [own("12:35:00"), own("12:40:00"), own("12:45:00", root="CCC")]
     assert possible(*lost) == ["off", "loss-pause", "cooldown"]
-    assert possible(*lost, own("12:50:00", "no")) == ["cooldown"]
+    assert possible(*lost, own("12:50:00", "no")) == ["off", "cooldown"]  # three in a row had ended the day
+    assert possible(*lost[1:], own("12:50:00", "no")) == ["cooldown"]
     assert possible(own("12:30:00", "no"), *lost[1:]) == ["loss-pause", "cooldown"]
     assert possible(own("12:45:00"), own("12:45:00", "no"), own("12:45:00")) == ["loss-pause"]  # nobody can tell which
     assert possible(own("12:45:00", "no", root="CCC")) == []

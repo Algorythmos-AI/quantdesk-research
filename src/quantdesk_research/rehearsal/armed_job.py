@@ -688,7 +688,10 @@ def score(
 
     def the_word(p: Mapping[str, Any], before: Any) -> tuple[str, dt.datetime | None]:
         """Whether a trade of ours lost, and when it was sold, by the one word staged on its closing fill, if that row
-        stood in the order service's journal before the row `before`: later, the bot could not know it."""
+        stood in the order service's journal before the row `before`: later, the bot could not know it. A journal whose
+        chain is not whole says nothing."""
+        if (_evidence(base) or {}).get("journal_chain_ok") is not True:
+            return lab_own_trades.UNKNOWN, None
         rows = [o for o in by_intent.get(str(p.get("entry_id")), []) if o.get("lost") is not None]
         if len(rows) != 1 or str(p.get("entry_id")) in shared:
             return lab_own_trades.UNKNOWN, None
@@ -698,20 +701,25 @@ def score(
             return lab_own_trades.UNKNOWN, None
         return str(o["lost"]), _ts(o.get("broker_filled_at"))
 
+    def we_held_a_trade(before: Any) -> bool:
+        """Whether an entry of ours bought before the row `before`, and nothing of it had been sold whole by then."""
+        early = [o for o in orders if o.get("engine") in (None, "options_clone") and is_number(o.get("seq"))]
+        fills = [o for o in early if o.get("event") in ("fill", "partial_fill") and o["seq"] < before]
+        sold = {str(o.get("intent_id")) for o in fills if o["event"] == "fill" and _leg(o) != "e"}
+        return any(_leg(o) == "e" and str(o.get("intent_id")) not in sold for o in fills)
+
     def an_order_of_ours_worked(before: Any) -> bool:
-        """Whether an entry order of ours, sent before the row `before`, had not ended there; true if nobody can say."""
+        """Whether an entry order of ours, sent before the row `before`, had not ended there; true if nobody can say.
+        One the broker was found not to have (`ABSENT_AFTER_WINDOW`) has not ended: the bot reads it as unknown and asks
+        for nothing more. One sent again after its end works again."""
         over = ("fill", "cancel_confirmed", "rejected")
         ours = [o for o in orders if _leg(o) == "e" and o.get("engine") in (None, "options_clone")]
         if not is_number(before) or not all(is_number(o.get("seq")) for o in ours):
             return True
         early = [o for o in ours if o["seq"] < before]
-        never_there = ("resolved", "ABSENT_AFTER_WINDOW")
-        ended = {
-            str(o["client_order_id"])
-            for o in early
-            if o.get("event") in over or (o.get("event"), o.get("reason_code")) == never_there
-        }
-        return any(o.get("event") == "sent" and str(o["client_order_id"]) not in ended for o in early)
+        ended = [(str(o["client_order_id"]), o["seq"]) for o in early if o.get("event") in over]
+        sent = [(str(o["client_order_id"]), o["seq"]) for o in early if o.get("event") == "sent"]
+        return any(not any(e == cid and after > seq for e, after in ended) for cid, seq in sent)
 
     def by_its_own_trades(k: tuple[str, str, str, str]) -> bool:
         """Whether QD-DEC-0009 speaks of our entry at `k`; each time it does, the use is listed in the result."""
@@ -744,7 +752,16 @@ def score(
         asked = bool(said) and all(x.chosen and x.action in LAB_ENTRY_ACTIONS for x in said)
         times = [_ts(o.get("ts")) for o in rows]
         in_time = all(t is not None and end <= t <= end + lab_own_trades.BAR for t in times)
-        if use is None or not asked or not in_time or an_order_of_ours_worked(first):
+        ours = [t for t in desks.our_trades if t.filled is None or t.filled <= end]
+        placed = all(t.key[0] in chain for t in ours)
+        if (
+            use is None
+            or not asked
+            or not in_time
+            or not placed
+            or an_order_of_ours_worked(first)
+            or we_held_a_trade(first)
+        ):
             return False
         uses.append(
             {
@@ -760,8 +777,7 @@ def score(
                 "our_own_blocks_possible": use.ours_possible,
                 "our_trades": [
                     {"chain": chain[t.key[0]], "bar": t.key[1], "lost": t.lost}
-                    for t in sorted(desks.our_trades, key=lambda t: t.key[1])
-                    if t.filled is None or t.filled <= end
+                    for t in sorted(ours, key=lambda t: t.key[1])
                 ],
             }
         )
