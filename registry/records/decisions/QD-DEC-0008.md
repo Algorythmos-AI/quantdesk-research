@@ -1,9 +1,9 @@
 ---
 id: QD-DEC-0008
 title: The refusal of a second entry on a later automatic night that was held to one entry is the owner's limit
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-26"
-accepted_at: null
+accepted_at: "2026-12-29T11:48:00+11:00"
 explained_refusals:
 - code: AUTO_FIRST_NIGHT_ONE_ENTRY
   why: "the owner keeps the limit of one entry on later automatic nights; only when the order service's own record of that night says so, and only after an earlier entry of that night"

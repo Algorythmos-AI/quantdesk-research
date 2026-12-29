@@ -1,9 +1,9 @@
 ---
 id: QD-DEC-0009
 title: A refused entry of ours while the paper desk was silent through its own trades that we were refused is unknown
-status: PROPOSED
+status: ACCEPTED
 date: "2026-12-29"
-accepted_at: null
+accepted_at: "2026-12-29T11:48:00+11:00"
 ---
 
 ## Context
