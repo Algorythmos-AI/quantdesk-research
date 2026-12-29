@@ -4,6 +4,7 @@ and the verdict. Pure functions over staged facts; times are placeholders, and n
 from __future__ import annotations
 
 import datetime as dt
+import re
 from pathlib import Path
 from typing import Any
 
@@ -484,15 +485,21 @@ def test_both_known_build_sets_name_the_same_execution_image() -> None:
     assert LATCH_BUILDS == EVIDENCE_BUILDS
 
 
-def test_the_next_execution_image_stands_beside_the_first() -> None:
-    """QD-EXP-0005 rule 13: a new release's digest is added beside the old one, never in its place, so that a night held
-    on the old image is still scored as it was."""
+# Every execution image the scorer knows, oldest first. A new release adds one line here and one in LATCH_BUILDS.
+KNOWN_IMAGES = (
+    "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",  # 06194b5
+    "sha256:3020a711ed037d0002763c4d8b24857fdaee01783840d1c2b1ddcfbffded9c95",  # 30b4d4c4
+)
+
+
+def test_a_new_execution_image_stands_beside_the_earlier_ones() -> None:
+    """QD-EXP-0005 rule 13: a new release's digest is added beside the old ones, never in their place, so that a night
+    held on an old image is still scored as it was."""
     from quantdesk_research.rehearsal.armed import EVIDENCE_BUILDS, LATCH_BUILDS
 
-    first = "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07"
     for builds in (LATCH_BUILDS, EVIDENCE_BUILDS):
-        assert first in builds
-        assert len(builds) == 2
+        assert builds == set(KNOWN_IMAGES)
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in KNOWN_IMAGES)
 
 
 # ---- disarms ---------------------------------------------------------------------------------------------------------

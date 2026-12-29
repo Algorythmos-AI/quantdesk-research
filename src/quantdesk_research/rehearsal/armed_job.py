@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from quantdesk_research.registry import decision_changes, execution_differences, explained_refusals
+from quantdesk_research.rehearsal import lab_own_trades
 from quantdesk_research.rehearsal.armed import (
     BROKER_STOP,
     EVIDENCE_BUILDS,
@@ -43,6 +44,7 @@ from quantdesk_research.rehearsal.armed import (
     FIRST_NIGHT_CAP,
     FIRST_NIGHT_RECORD,
     LATCH_BUILDS,
+    LATER_NIGHT_RECORD,
     NY,
     SUCCESSOR,
     ArmedError,
@@ -65,6 +67,7 @@ from quantdesk_research.rehearsal.armed import (
     is_automatic,
     known_actor,
     latch_loss,
+    later_night,
     named_day,
     of_day,
     order_not_ours,
@@ -84,6 +87,7 @@ from quantdesk_research.rehearsal.armed import (
 )
 from quantdesk_research.rehearsal.calendar import Calendar, CalendarError, read_calendar
 from quantdesk_research.rehearsal.session import (
+    LAB_ENTRY_ACTIONS,
     Insufficient,
     clone_keys,
     key_explanation,
@@ -383,12 +387,20 @@ def score(
     # The first automatic night's one-entry refusal is explained by QD-DEC-0007 alone, on such a night, and for each
     # refusal only after an entry of that night (`entry_before`): the order service sends the code for a fault too. The
     # record counts only when it was accepted before the session opened, by its own `accepted_at`.
-    capped = (
-        any(granted != "no" for _, granted in automatic)
-        and first_night(_evidence(base), span[1]) != "passed"
-        and FIRST_NIGHT_CAP in explained_refusals(records, FIRST_NIGHT_RECORD)
-        and any(r.id == FIRST_NIGHT_RECORD and accepted_in_time(r, day) for r in records)
-    )
+    under_yes = any(granted != "no" for _, granted in automatic)
+    passed = first_night(_evidence(base), span[1]) == "passed"
+
+    def explains_the_cap(rid: str) -> bool:
+        return FIRST_NIGHT_CAP in explained_refusals(records, rid) and any(
+            r.id == rid and accepted_in_time(r, day) for r in records
+        )
+
+    capped = under_yes and not passed and explains_the_cap(FIRST_NIGHT_RECORD)
+    # On an automatic night after the first one the order service's own record of the night says whether the limit still
+    # held (QD-DEC-0008). None: that record does not speak of this session, and nothing below differs from before it.
+    later: str | None = None
+    if under_yes and passed and explains_the_cap(LATER_NIGHT_RECORD):
+        later = later_night(_evidence(base), day, [r for r, _ in automatic])
     by_intent: dict[str, list[Mapping[str, Any]]] = {}
     for o in orders:
         by_intent.setdefault(str(o.get("intent_id")), []).append(o)
@@ -419,13 +431,15 @@ def score(
         k = key_of.get(str(o.get("intent_id")))
         got, complete = _codes(o)
         at = _ts(o.get("ts"))
+        limit = FIRST_NIGHT_CAP in got and (capped or later in ("held", "unknown")) and entry_before(orders, o)
         here = explained_at(
-            explained | {FIRST_NIGHT_CAP} if capped and entry_before(orders, o) else explained,
+            explained | {FIRST_NIGHT_CAP} if limit else explained,
             owner_disarmed=at is not None and owner_disarmed_before(audit, at, amended=amended),
             execution_version=version,
             latch_builds=LATCH_BUILDS,
         )
-        st = refusal_status(got, here, complete=complete)
+        # the night's record not known: the limit cannot be told from a fault; `unknown`, unless another code fails it
+        st = refusal_status(got, here, complete=complete and not (limit and later == "unknown"))
         if _leg(o) not in ("", "e"):
             st = "unexplained"  # a protect, exit or flatten leg refused: no owner limit may block an exit
         refused_runs.append(st)  # every refusal counts: unexplained fails, unknown is at best insufficient
@@ -506,14 +520,17 @@ def score(
     if amended and unread_page(_evidence(base), span):
         doubts.append("unread_page")
     # The first automatic night is one contract and one entry (the owner's limit): more of either fails the session.
+    # So is a later one that the order service's record of the night says was held to the limit (QD-DEC-0008).
     # An automatic night that nothing readable places before or after the first one is not judged. Where the mark is
     # staged but not readable the limit is read as in force, as the order service itself reads such a mark.
     over: list[str] = []
-    if any(granted != "no" for _, granted in automatic):
+    if under_yes:
         mark = first_night(_evidence(base), span[1])
         if mark in ("missing", "unreadable"):
             doubts.append("first_night_mark")
-        if mark in ("first", "unreadable") or first_night_capped(orders):
+        if later == "unknown":
+            doubts.append("auto_night")
+        if mark in ("first", "unreadable") or later == "held" or first_night_capped(orders):
             over, readable = over_one_contract(orders)
             if not readable:
                 doubts.append("first_night_quantity")
@@ -534,6 +551,15 @@ def score(
             "stop_fill_decides_exit": owner.stop_fill_decides,
             "stale_refusal_is_quote_age": owner.stale_refusals,
         }
+    if later is not None:
+        read = next(r.meta.get("accepted_at") for r in records if r.id == LATER_NIGHT_RECORD)
+        doc["later_night"] = {"record": LATER_NIGHT_RECORD, "accepted_at": as_read(read), "limit": later}
+    # An entry of ours the paper desk could not make because of trades of its own that we were refused (QD-DEC-0009)
+    silent = next((r for r in records if r.id == lab_own_trades.RECORD and r.status == "ACCEPTED"), None)
+    uses: list[dict[str, Any]] | None = [] if amended and silent and accepted_in_time(silent, day) else None
+    if silent is not None and uses is not None:
+        when = as_read(silent.meta.get("accepted_at"))
+        doc["lab_own_trades"] = {"record": silent.id, "accepted_at": when, "uses": uses}
     if doubts:
         doc["unjudged"] = doubts
     if unplanned:
@@ -645,6 +671,118 @@ def score(
         key_t = _bar_time(day, k[1])
         diffs.append(Diff(k[0], t, kind, status, key_t, coded=coded, seq=seq, key=(k[2], k[3]), one_sided=one_sided))
 
+    def bought(p: Mapping[str, Any]) -> bool:
+        return any(o.get("event") in ("fill", "partial_fill") and _leg(o) == "e" for o in entry_rows_of(p))
+
+    def ours_at(k: tuple[str, str, str, str]) -> str | None:
+        """What became of our entry at `k`, where the bot has exactly one plan and its entry is no other plan's."""
+        at_key = [p for p in cplans if (p.get("root"), p.get("signal_bar"), p.get("setup"), p.get("side")) == k]
+        if len(at_key) != 1 or not at_key[0].get("entry_id") or str(at_key[0]["entry_id"]) in shared:
+            return None
+        (p,) = at_key
+        if bought(p):
+            return lab_own_trades.FILLED
+        rows = by_intent.get(str(p["entry_id"]), [])
+        sent = any(o.get("event") in ("sent", "fill", "partial_fill") or _leg(o) != "" for o in rows)
+        return lab_own_trades.REFUSED if refusal_of.get(k) == "explained" and not sent and not p.get("filled") else None
+
+    def the_word(p: Mapping[str, Any], before: Any) -> tuple[str, dt.datetime | None]:
+        """Whether a trade of ours lost, and when it was sold, by the one word staged on its closing fill, if that row
+        stood in the order service's journal before the row `before`: later, the bot could not know it."""
+        rows = [o for o in by_intent.get(str(p.get("entry_id")), []) if o.get("lost") is not None]
+        if len(rows) != 1 or str(p.get("entry_id")) in shared:
+            return lab_own_trades.UNKNOWN, None
+        (o,) = rows
+        known = o["lost"] in (lab_own_trades.LOST, lab_own_trades.WON) and _leg(o) in ("p", "x", "f")
+        if not known or not is_number(o.get("seq")) or not is_number(before) or o["seq"] >= before:
+            return lab_own_trades.UNKNOWN, None
+        return str(o["lost"]), _ts(o.get("broker_filled_at"))
+
+    def we_held_a_trade(before: Any) -> bool:
+        """Whether an entry of ours bought before the row `before`, and nothing of it had been sold whole by then."""
+        early = [o for o in orders if o.get("engine") in (None, "options_clone") and is_number(o.get("seq"))]
+        fills = [o for o in early if o.get("event") in ("fill", "partial_fill") and o["seq"] < before]
+        sold = {str(o.get("intent_id")) for o in fills if o["event"] == "fill" and _leg(o) != "e"}
+        return any(_leg(o) == "e" and str(o.get("intent_id")) not in sold for o in fills)
+
+    def an_order_of_ours_worked(before: Any) -> bool:
+        """Whether an entry order of ours, sent before the row `before`, had not ended there; true if nobody can say.
+        One the broker was found not to have (`ABSENT_AFTER_WINDOW`) has not ended: the bot reads it as unknown and asks
+        for nothing more. One sent again after its end works again."""
+        over = ("fill", "cancel_confirmed", "rejected")
+        ours = [o for o in orders if _leg(o) == "e" and o.get("engine") in (None, "options_clone")]
+        if not is_number(before) or not all(is_number(o.get("seq")) for o in ours):
+            return True
+        early = [o for o in ours if o["seq"] < before]
+        ended = [(str(o["client_order_id"]), o["seq"]) for o in early if o.get("event") in over]
+        sent = [(str(o["client_order_id"]), o["seq"]) for o in early if o.get("event") == "sent"]
+        return any(not any(e == cid and after > seq for e, after in ended) for cid, seq in sent)
+
+    def by_its_own_trades(k: tuple[str, str, str, str]) -> bool:
+        """Whether QD-DEC-0009 speaks of our entry at `k`; each time it does, the use is listed in the result."""
+        if uses is None or lab is None or lplans is None:
+            return False
+        if (_evidence(base) or {}).get("journal_chain_ok") is not True:
+            return False  # the refusal, the end of an order and a sale are all read from that journal
+        rows = entry_rows_of(cplans_at[k][0])
+        received = next((o for o in rows if o.get("event") == "intent_received"), {})
+        first = received.get("seq")
+        desks = lab_own_trades.Desks(
+            lab=lab,
+            lab_plans=lplans_at,
+            ours_at=ours_at,
+            our_trades=[
+                lab_own_trades.Own(
+                    (str(p.get("root")), str(p.get("signal_bar")), str(p.get("setup")), str(p.get("side"))),
+                    _ts(p.get("filled_at")),
+                    _ts(p.get("exit_at")) if p.get("state") == "closed" else None,
+                    *the_word(p, first),
+                )
+                for p in cplans
+                if p.get("filled") or (p.get("entry_id") and bought(p))
+            ],
+            read=_ts,
+            asked=_ts(received.get("ts")),
+        )
+        end = _bar_time(day, k[1])
+        use = lab_own_trades.use_of(k, end, desks)
+        # our own decision line must say that the bot asked there, and the order service that it asked at that time
+        said = seen.get(k, [])
+        asked = bool(said) and all(x.chosen and x.action in LAB_ENTRY_ACTIONS for x in said)
+        times = [_ts(o.get("ts")) for o in rows]
+        in_time = all(t is not None and end <= t <= end + lab_own_trades.BAR for t in times)
+        ours = [t for t in desks.our_trades if t.filled is None or t.filled <= end]
+        placed = all(t.key[0] in chain for t in ours)
+        if (
+            use is None
+            or not asked
+            or not in_time
+            or not placed
+            or an_order_of_ours_worked(first)
+            or we_held_a_trade(first)
+        ):
+            return False
+        uses.append(
+            {
+                "chain": chain[k[0]],
+                "bar": k[1],
+                "blocks": use.blocks,
+                "codes": sorted({c for o in rows if o.get("event") == "rejected" for c in _codes(o)[0]}),
+                "trades": [
+                    {"chain": chain[t.key[0]], "bar": t.key[1], "ours": t.ours}
+                    | ({"contract": "not compared"} if t.ours == lab_own_trades.REFUSED else {})
+                    for t in use.trades
+                ],
+                "our_own_blocks_possible": use.ours_possible,
+                "our_trades": [
+                    {"chain": chain[t.key[0]], "bar": t.key[1], "lost": t.lost}
+                    for t in sorted(ours, key=lambda t: t.key[1])
+                ],
+            }
+        )
+        uses.sort(key=lambda u: (u["bar"], u["chain"]))
+        return True
+
     def compare(k: tuple[str, str, str, str], qp: Mapping[str, Any] | None, lp: Mapping[str, Any] | None) -> None:
         """One QuantDesk entry at `k` (its plan `qp`) against the paper desk's entry of the same rank (`lp`)."""
         ev = entry_rows_of(qp) if qp is not None else []
@@ -676,7 +814,7 @@ def score(
             add(k, "entry", st, one_sided=True)  # the paper desk's entry alone
             return
         if qp is not None and k not in lab_keys:
-            add(k, "entry", "unexplained", one_sided=True)  # QuantDesk only
+            add(k, "entry", "unknown" if by_its_own_trades(k) else "unexplained", one_sided=True)  # QuantDesk only
             return
         if rejected and not qd_filled:  # an explained refusal explains only a missing entry
             st = refusal_of[k]
@@ -950,6 +1088,15 @@ def write_once(path: Path, doc: Mapping[str, Any]) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _uses_line(doc: Mapping[str, Any]) -> str:
+    """How often QD-DEC-0009 was used, on a session where it counts; "" on any other."""
+    if "lab_own_trades" not in doc:
+        return ""
+    n = len(doc["lab_own_trades"]["uses"])
+    said = f"; {lab_own_trades.RECORD} used {n} time{'' if n == 1 else 's'}"
+    return said + (": read the session by hand" if n else "")
+
+
 def run(
     data: Path,
     out: Path,
@@ -1001,4 +1148,5 @@ def run(
             if doc.get("owner_values", {}).get("from") == EXPERIMENT
             else ""
         )
+        + _uses_line(doc)
     )
