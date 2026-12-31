@@ -489,6 +489,7 @@ def test_both_known_build_sets_name_the_same_execution_image() -> None:
 KNOWN_IMAGES = (
     "sha256:4c3ef265c7fb5b0f6c3f1a74a97cb1f3c8076ead884068a186515ffcbad47d07",  # 06194b5
     "sha256:3020a711ed037d0002763c4d8b24857fdaee01783840d1c2b1ddcfbffded9c95",  # 30b4d4c4
+    "sha256:d4e0bce896d1b149faa241b065a39dc0295255d1f65725733a99c27f0d88c47a",  # a7a76338
 )
 
 
